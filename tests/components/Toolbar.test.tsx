@@ -79,6 +79,15 @@ describe('Toolbar breadcrumb, suggestions, and overflow', () => {
     expect(onOpenRecentFolder).toHaveBeenLastCalledWith('/work/projects')
   })
 
+  it('selects a theme from the popover', () => {
+    const onThemeChange = vi.fn()
+    render(<Toolbar {...baseProps} theme="obsidian" onThemeChange={onThemeChange} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch theme' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Mid-Gray/ }))
+    expect(onThemeChange).toHaveBeenCalledWith('midgray')
+  })
+
   it('collapses the action group into a More menu below the wrap threshold', () => {
     Object.defineProperty(window, 'matchMedia', {
       value: (query: string) => ({

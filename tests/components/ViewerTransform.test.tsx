@@ -9,9 +9,11 @@ beforeEach(() => {
 function makeStage(overrides: Partial<HTMLDivElement> = {}) {
   const classes = new Set<string>()
   const captured = new Set<number>()
+  const clientWidth = overrides.clientWidth ?? 800
+  const clientHeight = overrides.clientHeight ?? 600
   const stage = {
-    clientWidth: 800,
-    clientHeight: 600,
+    clientWidth,
+    clientHeight,
     scrollWidth: 800,
     scrollHeight: 600,
     scrollLeft: 0,
@@ -37,6 +39,17 @@ function makeStage(overrides: Partial<HTMLDivElement> = {}) {
     setPointerCapture: vi.fn((id: number) => captured.add(id)),
     hasPointerCapture: vi.fn((id: number) => captured.has(id)),
     releasePointerCapture: vi.fn((id: number) => captured.delete(id)),
+    getBoundingClientRect: () => ({
+      left: 0,
+      top: 0,
+      width: clientWidth,
+      height: clientHeight,
+      right: clientWidth,
+      bottom: clientHeight,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    }),
     addEventListener: vi.fn(),
     removeEventListener: vi.fn(),
     ...overrides,
@@ -68,6 +81,30 @@ function setup(
     }),
   )
   return { result, stage, classes, stageRef, renderedWidthRef }
+}
+
+function getWheelListener(stage: HTMLDivElement) {
+  const calls = (stage.addEventListener as unknown as ReturnType<typeof vi.fn>).mock.calls
+  const call = calls.find((entry) => entry[0] === 'wheel')
+  if (!call) throw new Error('no wheel listener bound to the stage')
+  return call[1] as (event: WheelEvent) => void
+}
+
+function stubImgRect(img: HTMLImageElement, size = { width: 800, height: 600 }) {
+  Object.defineProperty(img, 'getBoundingClientRect', {
+    value: () => ({
+      left: 100,
+      top: 50,
+      width: size.width,
+      height: size.height,
+      right: 100 + size.width,
+      bottom: 50 + size.height,
+      x: 100,
+      y: 50,
+      toJSON: () => ({}),
+    }),
+  })
+  return size
 }
 
 function pointer(event: Record<string, unknown>) {
@@ -240,6 +277,77 @@ describe('useViewerTransform unified pointer pan', () => {
     expect(result.current.picturePan).toEqual({ x: -100, y: -80 })
 
     vi.unstubAllGlobals()
+  })
+})
+
+describe('useViewerTransform anchored wheel zoom', () => {
+  it('ctrl+wheel zoom anchors the cursor point and enters custom mode', () => {
+    const img = document.createElement('img')
+    const imgSize = stubImgRect(img)
+    const { result, stage } = setup({ scrollWidth: 2000, scrollHeight: 2000 }, {}, img)
+    const wheelListener = getWheelListener(stage)
+    const rafCallbacks: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb)
+      return rafCallbacks.length
+    })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+
+    act(() => {
+      wheelListener({
+        ctrlKey: true,
+        deltaY: -100,
+        clientX: 500,
+        clientY: 350,
+        timeStamp: 1,
+        preventDefault: vi.fn(),
+      } as unknown as WheelEvent)
+    })
+    expect(result.current.fitMode).toBe('custom')
+    expect(result.current.customZoomPercent).toBeGreaterThan(20)
+
+    // Simulate the relayout the commit produces: the 30% render is 1200x900.
+    imgSize.width = 1200
+    imgSize.height = 900
+    act(() => {
+      for (const cb of rafCallbacks.splice(0)) cb(16)
+    })
+    // Cursor sits at the image centre: the anchor keeps that point under
+    // (500, 350), so scroll lands at 100 + 600 - 500 = 200 and 50 + 450 - 350
+    // = 150.
+    expect(stage.scrollLeft).toBe(200)
+    expect(stage.scrollTop).toBe(150)
+    vi.unstubAllGlobals()
+  })
+
+  it('ctrl+wheel in picture mode anchors the pan at the cursor', () => {
+    const img = document.createElement('img')
+    stubImgRect(img)
+    const { result, stage } = setup(
+      { clientWidth: 800, clientHeight: 600 },
+      { isPictureMode: true },
+      img,
+    )
+    const wheelListener = getWheelListener(stage)
+
+    // Custom mode first: a fit-mode change resets pan by contract, so the
+    // anchor only survives while the mode is already custom.
+    act(() => {
+      result.current.changeFitMode('custom')
+    })
+    act(() => {
+      wheelListener({
+        ctrlKey: true,
+        deltaY: -100,
+        clientX: 500,
+        clientY: 350,
+        timeStamp: 1,
+        preventDefault: vi.fn(),
+      } as unknown as WheelEvent)
+    })
+    expect(result.current.fitMode).toBe('custom')
+    // 30% render is 1200x900 in an 800x600 viewport; pan clamps to ±200/±150.
+    expect(result.current.picturePan).toEqual({ x: 100, y: 50 })
   })
 })
 

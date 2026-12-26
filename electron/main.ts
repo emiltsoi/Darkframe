@@ -15,6 +15,7 @@ import { installApplicationMenu } from './menu.js'
 import { createScheduler } from './scheduler.js'
 import { createDirectoryWatcher } from './watcher.js'
 import { createPbimgHandler, createPbthumbHandler, createPbprevHandler } from './protocols.js'
+import { mergeTagsIntoIndex } from './tags-write.js'
 import { readExifMetadata } from './exif.js'
 import { renameImageFile, trashImageFile } from './file-ops.js'
 
@@ -521,22 +522,10 @@ if (!gotTheLock) {
       try {
         let index: TagIndex
         try {
-          const parsed = JSON.parse(await fs.readFile(tagsPath, 'utf-8')) as unknown
-          index = isTagIndex(parsed) ? parsed : { version: 1, totalImages: 0, curatedTags: [], images: {} }
+          index = mergeTagsIntoIndex(JSON.parse(await fs.readFile(tagsPath, 'utf-8')), validNames, validTags)
         } catch {
-          index = { version: 1, totalImages: 0, curatedTags: [], images: {} }
+          index = mergeTagsIntoIndex(null, validNames, validTags)
         }
-        for (const name of validNames) {
-          const dot = name.lastIndexOf('.')
-          const key = dot > 0 ? name.slice(0, dot) : name
-          const entry = index.images[key] ?? { tags: [], ext: dot > 0 ? name.slice(dot) : '', sizeKb: 0 }
-          const merged = new Set(entry.tags)
-          for (const tag of validTags) {
-            merged.add(tag)
-          }
-          index.images[key] = { ...entry, tags: [...merged] }
-        }
-        index.totalImages = Object.keys(index.images).length
         await fs.writeFile(tagsPath, JSON.stringify(index, null, 2), 'utf-8')
         return true
       } catch (error) {

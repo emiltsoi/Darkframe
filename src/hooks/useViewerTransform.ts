@@ -80,6 +80,20 @@ export function useViewerTransform({
     }
   }, [])
 
+  // State-identity guard: the clamp/reset effects run on dependency changes
+  // that can fire every render (unstable refs in tests, resize churn in the
+  // app). Returning a fresh object each time re-rendered forever; returning
+  // the current state when the clamped value is unchanged ends the cycle.
+  const setPicturePanIfChanged = useCallback((next: { x: number; y: number }) => {
+    setPicturePan((current) => {
+      if (current.x === next.x && current.y === next.y) {
+        return current
+      }
+      livePanRef.current = next
+      return next
+    })
+  }, [])
+
   const cancelPendingDoubleClickScrollRaf = useCallback(() => {
     if (doubleClickScrollRafRef.current !== null) {
       cancelAnimationFrame(doubleClickScrollRafRef.current)
@@ -194,9 +208,8 @@ export function useViewerTransform({
     cancelPendingZoomAnchorRaf()
     setFitMode(nextFitMode)
     cancelPendingPanRaf()
-    livePanRef.current = { x: 0, y: 0 }
-    setPicturePan({ x: 0, y: 0 })
-  }, [fitMode, selectedPath, getCurrentDisplayZoomPercent, setFitMode, cancelPendingPanRaf, cancelPendingDoubleClickScrollRaf, cancelPendingZoomAnchorRaf])
+    setPicturePanIfChanged({ x: 0, y: 0 })
+  }, [fitMode, selectedPath, getCurrentDisplayZoomPercent, setFitMode, cancelPendingPanRaf, cancelPendingDoubleClickScrollRaf, cancelPendingZoomAnchorRaf, setPicturePanIfChanged])
 
   const zoomIn = useCallback(() => {
     if (fitMode === 'custom') {
@@ -345,7 +358,7 @@ export function useViewerTransform({
         stage.classList.remove('viewer-stage-dragging')
         cancelPendingPanRaf()
         if (isPictureMode) {
-          setPicturePan(livePanRef.current)
+          setPicturePanIfChanged(livePanRef.current)
         }
       }
       const pointers = Array.from(pointerState.activePointers.values())
@@ -434,7 +447,7 @@ export function useViewerTransform({
       stage?.classList.remove('viewer-stage-dragging')
       cancelPendingPanRaf()
       if (isPictureMode) {
-        setPicturePan(livePanRef.current)
+        setPicturePanIfChanged(livePanRef.current)
       }
     }
     if (zoomRafRef.current !== null) {
@@ -596,9 +609,8 @@ export function useViewerTransform({
       setPicturePan(nextPan)
       return
     }
-    livePanRef.current = { x: 0, y: 0 }
-    setPicturePan({ x: 0, y: 0 })
-  }, [selectedIndex, isPictureMode, fitMode, cancelPendingPanRaf])
+    setPicturePanIfChanged({ x: 0, y: 0 })
+  }, [selectedIndex, isPictureMode, fitMode, cancelPendingPanRaf, setPicturePanIfChanged])
 
   // Recompute renderedWidthRef on window resize and fit mode changes
   useEffect(() => {
@@ -625,12 +637,8 @@ export function useViewerTransform({
       stage.scrollTop = 0
     }
 
-    setPicturePan((current) => {
-      const next = getCurrentClampedPicturePan(current.x, current.y)
-      livePanRef.current = next
-      return next
-    })
-  }, [isPictureMode, selectedPath, viewerStageRef, getCurrentClampedPicturePan])
+    setPicturePanIfChanged(getCurrentClampedPicturePan(livePanRef.current.x, livePanRef.current.y))
+  }, [isPictureMode, selectedPath, viewerStageRef, getCurrentClampedPicturePan, setPicturePanIfChanged])
 
   return {
     fitMode,

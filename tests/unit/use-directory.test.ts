@@ -67,6 +67,30 @@ describe('useDirectory', () => {
   beforeEach(() => {
     localStorage.clear()
   })
+
+  it('cancelLoad supersedes an in-flight load without touching the session', async () => {
+    const pending = deferred<DirectoryLoadResult>()
+    const api = makeApi({ loadDirectory: vi.fn(() => pending.promise) })
+    const { result } = renderHook(() => useDirectory({ api }))
+
+    act(() => {
+      void result.current.loadDirectory('/a')
+    })
+    expect(result.current.isLoading).toBe(true)
+
+    act(() => {
+      result.current.cancelLoad()
+    })
+    expect(result.current.isLoading).toBe(false)
+    expect(result.current.images).toEqual([])
+
+    // The stale result must not land after the cancel.
+    await act(async () => {
+      pending.resolve(ok([makeImage('/a/1.jpg')]))
+    })
+    expect(result.current.images).toEqual([])
+    expect(result.current.loadedDirectoryPath).toBe('')
+  })
   it('restores the last opened folder on startup when no file was passed', async () => {
     const images = [makeImage('/last/1.jpg')]
     const api = makeApi({ loadDirectory: vi.fn(async () => ok(images)) })

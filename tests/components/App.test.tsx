@@ -45,6 +45,7 @@ function makeApi(overrides: Partial<ApiType> = {}): ApiType {
     getVersion: vi.fn(async () => '1.4.4-test'),
     getPathForFile: vi.fn(() => '/a/1.jpg'),
     readTagIndex: vi.fn(async () => null),
+    addTags: vi.fn(async () => true),
     readExif: vi.fn(async () => null),
     copyFilePath: vi.fn(async () => true),
     copyImageToClipboard: vi.fn(async () => true),
@@ -190,6 +191,55 @@ describe('App composition', () => {
     await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Move to Trash' }))
     await waitFor(() => expect(api.trashFile).toHaveBeenCalledTimes(2))
+  })
+
+  it('batch renames as a sequence and batch tags through the API', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    const second = document.getElementById('thumbnail-option-1') as HTMLElement
+    // The mount effect already selected the first image; Ctrl-click adds the
+    // second to make a two-image selection.
+    fireEvent.click(second, { ctrlKey: true })
+    await waitFor(() => expect(screen.getByRole('toolbar', { name: 'Batch actions' })).toBeInTheDocument())
+    expect(screen.getByLabelText('Selection size')).toHaveTextContent('2 selected')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rename sequence…' }))
+    await waitFor(() => expect(api.renameFile).toHaveBeenCalledTimes(2))
+    expect(api.renameFile).toHaveBeenNthCalledWith(1, '/a/1.jpg', '1 (1).jpg')
+    expect(api.renameFile).toHaveBeenNthCalledWith(2, '/a/2.jpg', '2 (2).jpg')
+
+    // The rename reload resets the list; rebuild the selection and tag.
+    const firstAfter = document.getElementById('thumbnail-option-0') as HTMLElement
+    const secondAfter = document.getElementById('thumbnail-option-1') as HTMLElement
+    fireEvent.click(firstAfter)
+    fireEvent.click(secondAfter, { ctrlKey: true })
+    await waitFor(() => expect(screen.getByRole('toolbar', { name: 'Batch actions' })).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add tags…' }))
+    fireEvent.change(screen.getByLabelText('Tags to add'), { target: { value: 'nature, sunset' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add to 2' }))
+    await waitFor(() =>
+      expect(api.addTags).toHaveBeenCalledWith('/a', ['1.jpg', '2.jpg'], ['nature', 'sunset']),
+    )
+  })
+
+  it('Escape collapses a multi-selection and Clear empties it', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    const first = document.getElementById('thumbnail-option-0') as HTMLElement
+    const second = document.getElementById('thumbnail-option-1') as HTMLElement
+    fireEvent.click(second, { ctrlKey: true })
+    await waitFor(() => expect(screen.getByRole('toolbar', { name: 'Batch actions' })).toBeInTheDocument())
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('toolbar', { name: 'Batch actions' })).not.toBeInTheDocument())
+
+    fireEvent.click(first, { ctrlKey: true })
+    await waitFor(() => expect(screen.getByRole('toolbar', { name: 'Batch actions' })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    await waitFor(() => expect(screen.queryByRole('toolbar', { name: 'Batch actions' })).not.toBeInTheDocument())
   })
 
   it('shift-click ranges the selection from the anchor', async () => {
