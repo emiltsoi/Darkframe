@@ -14,7 +14,7 @@
   --color-border-strong: rgba(255, 255, 255, 0.18);
   --color-text-primary: #f1f5f9;
   --color-text-secondary: #94a3b8;
-  --color-text-muted: #64748b;
+  --color-text-muted: #7d8b9f;
   --color-accent: #5b8def;
   --color-accent-strong: #3b6fd8;
   --color-accent-soft: rgba(91, 141, 239, 0.14);
@@ -91,7 +91,7 @@
   --color-border-strong: rgba(255, 255, 255, 0.18);
   --color-text-primary: #f4f4f5;
   --color-text-secondary: #a1a1aa;
-  --color-text-muted: #71717a;
+  --color-text-muted: #7e7e87;
   --color-accent: #e5a04d;
   --color-accent-strong: #c27d2e;
   --color-accent-soft: rgba(229, 160, 77, 0.14);
@@ -198,7 +198,7 @@ button {
   justify-content: flex-start;
   gap: var(--spacing-sm);
   height: 32px;
-  padding: 0 140px 0 var(--spacing-md);
+  padding: 0 var(--spacing-md);
   background: var(--color-bg-chrome);
   border-bottom: 1px solid var(--color-border-subtle);
   -webkit-app-region: drag;
@@ -211,6 +211,12 @@ button {
 .titlebar input,
 .titlebar a {
   -webkit-app-region: no-drag;
+}
+
+/* The Windows caption overlay owns the right edge; other platforms keep the
+   full width. data-platform is set in main.tsx from userAgentData. */
+html[data-platform="windows"] .titlebar {
+  padding-right: 140px;
 }
 
 .titlebar-brand {
@@ -795,6 +801,15 @@ button {
   background: var(--color-accent-soft);
 }
 
+/* Narrow sidebars drop the metadata column instead of squeezing it to zero. */
+.thumbnail-list-compact .thumbnail-card {
+  grid-template-columns: var(--thumbnail-width, 80px);
+}
+
+.thumbnail-list-compact .thumbnail-meta {
+  display: none;
+}
+
 .thumbnail-image {
   width: var(--thumbnail-width, 80px);
   height: var(--thumbnail-height, 60px);
@@ -878,6 +893,7 @@ button {
   display: flex;
   flex-direction: column;
   background: var(--color-bg-canvas);
+  container-type: inline-size;
 }
 
 .viewer-stage {
@@ -1392,9 +1408,7 @@ button {
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  background: linear-gradient(90deg, var(--color-bg-elevated) 25%, var(--color-bg-surface) 50%, var(--color-bg-elevated) 75%);
-  background-size: 200% 100%;
-  animation: skeleton-shimmer 1.5s ease-in-out infinite;
+  background: var(--color-bg-elevated);
   border-radius: var(--radius-md);
 }
 
@@ -1457,7 +1471,9 @@ button {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-size: var(--font-size-xs);
@@ -1468,6 +1484,21 @@ button {
 .viewer-info-sep {
   color: var(--color-text-muted);
   user-select: none;
+}
+
+.viewer-info-meta > span:not(.viewer-info-sep) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Narrow viewers drop the least critical metadata instead of clipping it. */
+@container (max-width: 620px) {
+  .viewer-info-date,
+  .viewer-info-sep-date,
+  .viewer-info-anim,
+  .viewer-info-sep-anim {
+    display: none;
+  }
 }
 
 .viewer-tags {
@@ -1555,20 +1586,28 @@ button {
 }
 
 /* Skeleton Utilities */
-@keyframes skeleton-shimmer {
-  0% {
-    background-position: -200% 0;
-  }
-  100% {
-    background-position: 200% 0;
+/* The sweep is a transform on an overlay pseudo-element: compositor-only,
+   no per-frame gradient repaint across every visible skeleton. */
+@keyframes skeleton-sweep {
+  to {
+    transform: translateX(100%);
   }
 }
 
 .skeleton {
-  background: linear-gradient(90deg, var(--color-bg-elevated) 25%, var(--color-bg-surface) 50%, var(--color-bg-elevated) 75%);
-  background-size: 200% 100%;
-  animation: skeleton-shimmer 1.5s ease-in-out infinite;
+  position: relative;
+  overflow: hidden;
+  background: var(--color-bg-elevated);
   border-radius: var(--radius-md);
+}
+
+.skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, var(--color-bg-surface) 50%, transparent);
+  animation: skeleton-sweep 1.5s ease-in-out infinite;
 }
 
 .skeleton-thumbnail {
@@ -1730,11 +1769,7 @@ button {
 
 /* Error Banner */
 .error-banner {
-  position: absolute;
-  left: 20px;
-  right: 20px;
-  bottom: 52px;
-  z-index: var(--z-notification);
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -2287,10 +2322,6 @@ button {
 }
 
 .slideshow-indicator {
-  position: fixed;
-  bottom: 64px;
-  left: 50%;
-  transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -2559,11 +2590,6 @@ button {
 
 /* Floating Confirmation Toast */
 .toast-banner {
-  position: fixed;
-  bottom: 52px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: var(--z-notification);
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -2578,6 +2604,32 @@ button {
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-medium);
   white-space: nowrap;
+  pointer-events: none;
+}
+
+/* Notification Stack — error banner, slideshow indicator, and toasts share
+   one bottom-center column (column-reverse: newest message at the bottom)
+   so simultaneous messages stack instead of overlapping. */
+.notification-stack {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: center;
+  gap: var(--spacing-sm);
+  z-index: var(--z-notification);
+  pointer-events: none;
+  max-width: min(720px, calc(100vw - 32px));
+}
+
+.notification-stack > * {
+  pointer-events: auto;
+}
+
+.notification-stack .slideshow-indicator,
+.notification-stack .toast-banner {
   pointer-events: none;
 }
 
@@ -2610,50 +2662,5 @@ button {
   .toolbar-controls {
     width: 100%;
     flex-wrap: wrap;
-  }
-}
-
-@media (max-width: 800px) {
-  .content-grid {
-    grid-template-columns: 1fr;
-    grid-template-rows: 220px 1fr;
-  }
-
-  .content-grid-sidebar-collapsed {
-    grid-template-columns: 1fr;
-    grid-template-rows: 1fr;
-  }
-
-  .sidebar {
-    width: 100% !important;
-    min-width: 0;
-    border-right: 0;
-    border-bottom: 1px solid var(--color-border-subtle);
-  }
-
-  .sidebar-resize-handle {
-    display: none;
-  }
-
-  .help-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-@media (max-width: 600px) {
-  .toolbar {
-    padding: 8px 10px;
-  }
-
-  .viewer-info-bar {
-    height: auto;
-    min-height: 32px;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 6px 10px;
-  }
-
-  .viewer-tags {
-    max-width: 100%;
   }
 }

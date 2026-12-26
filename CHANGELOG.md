@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-27
+
+UI/UX responsiveness pass, phase 0 — contrast, notification stacking,
+platform-aware chrome, and layout degradation instead of clipping.
+
+### Fixed
+- **WCAG AA muted text**: `--color-text-muted` lifted to `#7d8b9f` (Obsidian)
+  and `#7e7e87` (Darkroom); both now clear 4.5:1 against their canvases
+  (Mid-Gray already passed). A new theme test parses the stylesheet and
+  asserts AA for muted and secondary text in every theme.
+- **Notification stacking**: error banner, slideshow indicator, and toasts
+  now share one bottom-center column (`.notification-stack`, column-reverse)
+  instead of three overlapping fixed surfaces.
+- **Title bar padding**: the 140px caption-button reserve now applies only on
+  Windows (`html[data-platform="windows"]`, set from `userAgentData`); macOS
+  and Linux no longer lose the right edge or double up with the native bar.
+- **Info bar degradation**: metadata segments are classed and ellipsizable;
+  below a 620px viewer container the date and animated segments drop out
+  instead of being clipped with no indication.
+- **Thumbnail sizing**: the sidebar shrinks the thumbnail (and drops the
+  metadata column) when the chosen size exceeds the available width, instead
+  of squeezing the filename to zero at narrow widths.
+- **Empty folder double report**: an empty folder no longer raises both the
+  empty-state card and an identical error banner.
+
+### Changed
+- **Skeleton shimmer** moved from `background-position` to a transform-based
+  overlay sweep (compositor-only).
+- **Responsive breakpoints**: removed the unreachable `max-width: 800px` and
+  `600px` blocks (the window minimum is 960px); the 1100px toolbar wrap stays.
+
 ## [1.6.0] - 2026-12-25
 
 Color & orientation accuracy, on-demand EXIF Photo Info, and daily workflow glue.

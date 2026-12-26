@@ -642,13 +642,13 @@ export default function Viewer({
           <strong>{selectedImage.name}</strong>
         </div>
         <div className="viewer-info-meta">
-          <span>{formatResolution(selectedImage)}</span>
+          <span className="viewer-info-res">{formatResolution(selectedImage)}</span>
           <span className="viewer-info-sep" aria-hidden="true">·</span>
-          <span>{formatFileSize(selectedImage.size)}</span>
-          <span className="viewer-info-sep" aria-hidden="true">·</span>
-          <span>{formatDate(selectedImage.modifiedTime)}</span>
-          <span className="viewer-info-sep" aria-hidden="true">·</span>
-          <span>{selectedImage.isAnimated ? 'Animated' : 'Static'}</span>
+          <span className="viewer-info-size">{formatFileSize(selectedImage.size)}</span>
+          <span className="viewer-info-sep viewer-info-sep-date" aria-hidden="true">·</span>
+          <span className="viewer-info-date">{formatDate(selectedImage.modifiedTime)}</span>
+          <span className="viewer-info-sep viewer-info-sep-anim" aria-hidden="true">·</span>
+          <span className="viewer-info-anim">{selectedImage.isAnimated ? 'Animated' : 'Static'}</span>
         </div>
         {selectedImageTags.length > 0 ? (
           <div className="viewer-tags">

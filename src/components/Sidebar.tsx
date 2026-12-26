@@ -156,6 +156,14 @@ export default function Sidebar({
   const [typeaheadText, setTypeaheadText] = useState('')
   const rowHeight = thumbnailSize.height + CARD_VERTICAL_EXTRA
   const rowStep = rowHeight + ROW_GAP
+  // The metadata column needs room to stay readable. When the sidebar is too
+  // narrow for the chosen thumbnail plus that column, shrink the thumbnail
+  // and eventually drop the metadata entirely instead of clipping it to zero.
+  const metaColumn = 132
+  const effectiveThumbWidth = width
+    ? Math.min(thumbnailSize.width, Math.max(64, width - metaColumn))
+    : thumbnailSize.width
+  const showMeta = !width || width - effectiveThumbWidth >= metaColumn
   // Skeletons, content hiding, and centering invalidation only apply when
   // the content is actually displaced — a different folder loading. A
   // same-folder reload leaves everything on screen truthful and untouched.
@@ -385,7 +393,7 @@ export default function Sidebar({
         <div
           className="thumbnail-list"
           style={{
-            '--thumbnail-width': `${thumbnailSize.width}px`,
+            '--thumbnail-width': `${effectiveThumbWidth}px`,
             '--thumbnail-height': `${thumbnailSize.height}px`,
           } as React.CSSProperties}
         >
@@ -403,9 +411,9 @@ export default function Sidebar({
       ) : (
         <div
           ref={listRef}
-          className="thumbnail-list"
+          className={`thumbnail-list${showMeta ? '' : ' thumbnail-list-compact'}`}
           style={{
-            '--thumbnail-width': `${thumbnailSize.width}px`,
+            '--thumbnail-width': `${effectiveThumbWidth}px`,
             '--thumbnail-height': `${thumbnailSize.height}px`,
           } as React.CSSProperties}
           role="listbox"

@@ -1049,35 +1049,37 @@ export default function App() {
           </div>
         </div>
       )}
-      {error ? (
-        <div className="error-banner" role="alert">
-          <span className="error-banner-text">{error}</span>
-          <button
-            className="error-banner-dismiss"
-            onClick={() => setError('')}
-            aria-label="Dismiss error"
-          >
-            ×
-          </button>
-        </div>
-      ) : null}
-      {isSlideshowPlaying && (
-        <div className="slideshow-indicator" role="status">
-          <Play size={13} strokeWidth={1.75} aria-hidden="true" />
-          Slideshow playing
-        </div>
-      )}
-      {showPausedFlash && (
-        <div className="slideshow-indicator slideshow-indicator-flash" role="status">
-          <Pause size={13} strokeWidth={1.75} aria-hidden="true" />
-          Slideshow paused
-        </div>
-      )}
-      {toastMessage ? (
-        <div className="toast-banner" role="status">
-          {toastMessage}
-        </div>
-      ) : null}
+      <div className="notification-stack">
+        {toastMessage ? (
+          <div className="toast-banner" role="status">
+            {toastMessage}
+          </div>
+        ) : null}
+        {error ? (
+          <div className="error-banner" role="alert">
+            <span className="error-banner-text">{error}</span>
+            <button
+              className="error-banner-dismiss"
+              onClick={() => setError('')}
+              aria-label="Dismiss error"
+            >
+              ×
+            </button>
+          </div>
+        ) : null}
+        {isSlideshowPlaying && (
+          <div className="slideshow-indicator" role="status">
+            <Play size={13} strokeWidth={1.75} aria-hidden="true" />
+            Slideshow playing
+          </div>
+        )}
+        {showPausedFlash && (
+          <div className="slideshow-indicator slideshow-indicator-flash" role="status">
+            <Pause size={13} strokeWidth={1.75} aria-hidden="true" />
+            Slideshow paused
+          </div>
+        )}
+      </div>
 
       <ContextMenu
         isOpen={contextMenu !== null}

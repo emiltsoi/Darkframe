@@ -255,10 +255,6 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
       onLoadedRef.current?.(pathToLoad)
       setSelectedIndex(preferredFilePath ? getSelectedImageIndex(loadedImages, preferredFilePath) : 0)
 
-      if (loadedImages.length === 0) {
-        setError('No supported images found in this folder.')
-      }
-
       void fillMetadata(api, loadedImages, requestId, loadRequestIdRef, setImages)
     } catch (loadError) {
       if (requestId !== loadRequestIdRef.current) {
