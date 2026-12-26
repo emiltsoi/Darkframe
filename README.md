@@ -1,6 +1,6 @@
 # Picture Browser
 
-![Version](https://img.shields.io/badge/version-1.6.0-blue)
+![Version](https://img.shields.io/badge/version-1.9.0-blue)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 Picture Browser is a fast desktop image viewer built with Electron, React, TypeScript, and Vite. It is designed for quick browsing of large local folders and Windows network shares, with disk-cached previews, background warming, thumbnail navigation, fullscreen viewing, and precise zoom/pan control.
@@ -36,7 +36,11 @@ Grab the latest installer from [GitHub Releases](https://github.com/emiltsoi/Pic
 - Browse local folders and Windows network share paths (`\\server\share\photos`) with live folder watching
 - Drag and drop a folder or image anywhere to open it, with a live full-window drop overlay
 - Open a single picture and automatically browse the rest of its folder
-- Resizable, collapsible thumbnail sidebar with virtualization, quick filename filtering (`/`), sidebar-focused typeahead, auto-scroll to selection, and live metadata streaming
+- Resizable, collapsible thumbnail sidebar with virtualization, quick filename filtering (`/`), sidebar-focused typeahead, arrow-key list navigation, auto-scroll to selection, and live metadata streaming
+- Multi-select in the filmstrip (Ctrl/Cmd-click toggles, Shift-click ranges) with a batch bar: copy, add tags to the folder's `_tags.json`, rename as a sequence (`name (1..N).ext`), and batch Move to Trash with confirmation
+- Breadcrumb navigation in the path bar: up-one-level button and clickable folder segments
+- Path bar suggestions filter recent folders while you type, with arrow-key selection
+- Cancel in-flight folder loads from the sidebar header; the session on screen is never destroyed by a failed or cancelled load
 - Recent folders in the File menu, path bar history popover, and empty state
 - Right-click context menu & daily file actions: copy image (`Ctrl+C`, EXIF-rotated), copy file path, reveal in Explorer, validated rename (`F2`), recoverable Move to Trash (`Del`), and native drag-out to other apps
 - Sort by name, file size, resolution, or modified date, ascending/descending
@@ -45,10 +49,10 @@ Grab the latest installer from [GitHub Releases](https://github.com/emiltsoi/Pic
 
 **Viewing**
 
-- Fullscreen and distraction-free picture mode
-- Three built-in dark themes (**Obsidian**, **Darkroom**, and **Mid-Gray**) with an integrated dark Windows title bar and custom thin dark scrollbars
+- Fullscreen and distraction-free picture mode with an exit pill that fades in on pointer movement
+- Three built-in dark themes (**Obsidian**, **Darkroom**, and **Mid-Gray**) with an integrated dark Windows title bar (caption-button space reserved only on Windows) and custom thin dark scrollbars; the theme picker is a swatch popover
 - Fit modes: actual size, fit width, fit height, fit screen, and custom zoom with a floating frosted-glass Zoom HUD and transparency checkerboard toggle for PNG/WebP/SVG
-- Ctrl+wheel zoom, true double-click zoom-at-cursor, pinch zoom, hover-revealed prev/next edge chevrons, wheel/Shift+wheel panning while zoomed, unified mouse and touch drag panning with edge clamping
+- Ctrl+wheel zoom anchored to the cursor, true double-click zoom-at-cursor, pinch zoom (coalesced to one commit per frame), hover-revealed prev/next edge chevrons (always visible on touch), horizontal swipe navigation when the image fits, wheel/Shift+wheel panning while zoomed, unified mouse and touch drag panning with edge clamping
 - Zooming into detail hot-swaps the preview for the full original without blanking the viewer
 - Slideshow with configurable interval, order (forward/reverse/shuffle), direction-aware transitions (crossfade/slide), an on-screen state indicator, and cursor auto-hide
 - On-demand **Photo Info (`I`)** drawer displaying EXIF camera, lens, focal length, aperture, shutter speed, ISO, exposure bias, date taken, color profile, and file details
@@ -57,7 +61,8 @@ Grab the latest installer from [GitHub Releases](https://github.com/emiltsoi/Pic
 
 **Integration**
 
-- Integrated dark Windows title bar with compact single-row icon toolbar (`lucide-react`)
+- Integrated dark Windows title bar with compact single-row icon toolbar (`lucide-react`); below 1100px the action group collapses into a More menu
+- Error banners, toasts, and the slideshow indicator share one stacking notification column instead of overlapping
 - Native menu bar (File / Edit / View / Help) with About dialog
 - Window title shows the current file or folder
 - Keyboard-first navigation with a modernized `<kbd>` keycap help overlay (F1 or ?)
@@ -81,6 +86,8 @@ Animated GIF and animated WebP files are displayed through Chromium's native ima
 - Use File → Open Folder / Open Image, or the toolbar buttons
 - Right-click an image in Explorer → Open with → Picture Browser (after installing)
 - Click thumbnails to switch images; the filmstrip follows your position
+- Ctrl/Cmd-click or Shift-click thumbnails to build a selection; the batch bar appears for copy, tagging, renaming, and trashing
+- Click a breadcrumb segment or the up button to move between folders without retyping paths
 
 ## Keyboard and mouse controls
 
@@ -91,7 +98,10 @@ Animated GIF and animated WebP files are displayed through Chromium's native ima
 | F | Toggle fullscreen |
 | P | Toggle picture mode |
 | Space | Start / pause slideshow |
-| Esc | Stop slideshow, exit fullscreen, or exit picture mode |
+| Esc | Collapse multi-selection; then stop slideshow, exit fullscreen, or exit picture mode |
+| Up / Down (filmstrip focused) | Move within the thumbnail list |
+| Ctrl / Cmd + click thumbnail | Add or remove from selection |
+| Shift + click thumbnail | Select the range from the anchor |
 | 1 / 2 / 3 / 4 | Actual size / fit width / fit height / fit screen |
 | I | Toggle Photo Info (EXIF metadata) drawer |
 | / | Expand sidebar and focus filename filter |
@@ -101,7 +111,8 @@ Animated GIF and animated WebP files are displayed through Chromium's native ima
 | Right-click | Open image actions context menu |
 | F1 or ? | Help overlay |
 | Mouse wheel | Previous / next image (pans when zoomed in) |
-| Ctrl + mouse wheel | Zoom in / out |
+| Horizontal swipe | Previous / next image when the image fits |
+| Ctrl + mouse wheel | Zoom in / out anchored at the cursor |
 | Shift + mouse wheel | Pan horizontally when zoomed in |
 | Double-click | Toggle zoom at cursor |
 | Left click + drag or one-finger drag | Pan oversized image |
