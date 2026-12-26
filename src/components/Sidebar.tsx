@@ -37,7 +37,7 @@ function computeVisibleRange(
 interface SidebarProps {
   images: ImageItem[]
   selectedIndex: number
-  onImageSelect: (index: number) => void
+  onImageSelect: (index: number, event?: ReactMouseEvent<HTMLButtonElement>) => void
   thumbnailSize: { width: number; height: number }
   statusText: string
   isLoading: boolean
@@ -53,6 +53,7 @@ interface SidebarProps {
   width?: number
   onResizeWidth?: (width: number) => void
   onCancelLoad?: () => void
+  selectedPaths?: Set<string>
   onItemContextMenu?: (image: ImageItem, event: ReactMouseEvent<HTMLButtonElement>) => void
   onItemDragStart?: (image: ImageItem) => void
 }
@@ -61,8 +62,9 @@ interface ThumbnailItemProps {
   image: ImageItem
   index: number
   isSelected: boolean
+  isMultiSelected: boolean
   thumbnailUrl: string
-  onSelect: (index: number) => void
+  onSelect: (index: number, event: ReactMouseEvent<HTMLButtonElement>) => void
   tagIndex?: TagIndex | null
   onContextMenu?: (image: ImageItem, event: ReactMouseEvent<HTMLButtonElement>) => void
   onDragStart?: (image: ImageItem) => void
@@ -72,6 +74,7 @@ const ThumbnailItem = memo(function ThumbnailItem({
   image,
   index,
   isSelected,
+  isMultiSelected,
   thumbnailUrl,
   onSelect,
   tagIndex,
@@ -83,10 +86,10 @@ const ThumbnailItem = memo(function ThumbnailItem({
 
   return (
     <button
-      className={`thumbnail-card${isSelected ? ' thumbnail-card-selected' : ''}`}
+      className={`thumbnail-card${isSelected ? ' thumbnail-card-selected' : ''}${isMultiSelected ? ' thumbnail-card-multi-selected' : ''}`}
       id={`thumbnail-option-${index}`}
       tabIndex={-1}
-      onClick={() => onSelect(index)}
+      onClick={(event) => onSelect(index, event)}
       onContextMenu={onContextMenu ? (event) => onContextMenu(image, event) : undefined}
       draggable={Boolean(onDragStart)}
       onDragStart={
@@ -149,6 +152,7 @@ export default function Sidebar({
   width,
   onResizeWidth,
   onCancelLoad,
+  selectedPaths,
   onItemContextMenu,
   onItemDragStart,
 }: SidebarProps) {
@@ -486,6 +490,7 @@ export default function Sidebar({
               image={image}
               index={startIndex + index}
               isSelected={startIndex + index === selectedIndex}
+              isMultiSelected={Boolean(selectedPaths && selectedPaths.size > 1 && selectedPaths.has(image.path))}
               thumbnailUrl={getThumbnailUrl(image)}
               onSelect={onImageSelect}
               tagIndex={tagIndex}

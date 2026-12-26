@@ -1,9 +1,11 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDownWideNarrow,
   ArrowRight,
   ArrowUpNarrowWide,
+  CornerUpLeft,
   FolderOpen,
+  MoreHorizontal,
   HelpCircle,
   History,
   Image as ImageIcon,
@@ -19,6 +21,7 @@ import {
   Tags,
 } from 'lucide-react'
 import type { SortField, SortDirection, FitMode } from '../types'
+import { getParentDirectory } from '../utils/path'
 import { THEMES, type ThemeId } from '../utils/theme'
 import {
   MIN_CUSTOM_ZOOM,
@@ -32,6 +35,8 @@ export type ThemeName = ThemeId
 interface ToolbarProps {
   directoryPath: string
   onDirectoryPathChange: (path: string) => void
+  loadedDirectoryPath?: string
+  onNavigateToFolder?: (path: string) => void
   onOpen: () => void
   onBrowse: () => void
   onOpenPicture: () => void
@@ -76,6 +81,29 @@ function getFolderName(dirPath: string): string {
   return lastSlash >= 0 ? normalized.slice(lastSlash + 1) : normalized
 }
 
+function isRootDirectory(dirPath: string): boolean {
+  const normalized = dirPath.replace(/[\\/]+$/, '')
+  return normalized === '' || normalized === '/' || normalized === '\\' || /^[A-Za-z]:$/.test(normalized)
+}
+
+// Clickable prefix segments of the loaded folder, drive-root included on
+// Windows so "C:" and "C:/work" are distinct targets.
+function breadcrumbSegments(dirPath: string): Array<{ path: string; label: string }> {
+  const normalized = dirPath.replace(/\\/g, '/')
+  const parts = normalized.split('/').filter(Boolean)
+  const segments: Array<{ path: string; label: string }> = []
+  const isWindows = /^[A-Za-z]:/.test(normalized)
+  let current = isWindows ? `${parts[0]}/` : '/'
+  if (isWindows) {
+    segments.push({ path: current, label: parts[0] })
+  }
+  for (let i = isWindows ? 1 : 0; i < parts.length; i++) {
+    current = `${current}${parts[i]}/`
+    segments.push({ path: current.replace(/\/$/, ''), label: parts[i] })
+  }
+  return segments
+}
+
 const sortOptions: Array<{ value: SortField; label: string }> = [
   { value: 'name', label: 'Name' },
   { value: 'size', label: 'File Size' },
@@ -94,6 +122,8 @@ const fitOptions: Array<{ value: FitMode; label: string }> = [
 function Toolbar({
   directoryPath,
   onDirectoryPathChange,
+  loadedDirectoryPath,
+  onNavigateToFolder,
   onOpen,
   onBrowse,
   onOpenPicture,
@@ -198,6 +228,69 @@ function Toolbar({
     }
   }, [hasRecentFolders, isRecentOpen])
 
+  // Compact mode collapses the action group into a More menu below the
+  // toolbar wrap threshold; matchMedia is the source of truth so the menu
+  // and the CSS wrap agree.
+  const [isCompact, setIsCompact] = useState(false)
+  const [isMoreOpen, setIsMoreOpen] = useState(false)
+  const moreWrapRef = useRef<HTMLDivElement>(null)
+  const [pathSuggestionsOpen, setPathSuggestionsOpen] = useState(false)
+  const [pathSuggestionIndex, setPathSuggestionIndex] = useState(0)
+
+  const pathSuggestions = useMemo(() => {
+    const query = directoryPath.trim().toLowerCase()
+    if (!query || !recentFolders || recentFolders.length === 0) return []
+    return recentFolders.filter((dir) => dir.toLowerCase().includes(query)).slice(0, 6)
+  }, [directoryPath, recentFolders])
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return
+    const mql = window.matchMedia('(max-width: 1100px)')
+    const update = () => setIsCompact(mql.matches)
+    update()
+    mql.addEventListener('change', update)
+    return () => mql.removeEventListener('change', update)
+  }, [])
+
+  useEffect(() => {
+    if (!isMoreOpen) return
+    const handlePointerOutside = (event: MouseEvent | PointerEvent) => {
+      if (moreWrapRef.current && !moreWrapRef.current.contains(event.target as Node)) {
+        setIsMoreOpen(false)
+      }
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setIsMoreOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handlePointerOutside)
+    document.addEventListener('pointerdown', handlePointerOutside)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handlePointerOutside)
+      document.removeEventListener('pointerdown', handlePointerOutside)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [isMoreOpen])
+
+  useEffect(() => {
+    if (!pathSuggestionsOpen) return
+    const handlePointerOutside = (event: MouseEvent | PointerEvent) => {
+      if (pathBarRef.current && !pathBarRef.current.contains(event.target as Node)) {
+        setPathSuggestionsOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handlePointerOutside)
+    document.addEventListener('pointerdown', handlePointerOutside)
+    return () => {
+      document.removeEventListener('mousedown', handlePointerOutside)
+      document.removeEventListener('pointerdown', handlePointerOutside)
+    }
+  }, [pathSuggestionsOpen])
+
   if (isHidden) {
     return null
   }
@@ -224,17 +317,74 @@ function Toolbar({
       ) : null}
 
       <div ref={pathBarRef} className="toolbar-path-bar">
+        {onNavigateToFolder && loadedDirectoryPath ? (
+          <div className="toolbar-breadcrumb">
+            <button
+              type="button"
+              className="toolbar-breadcrumb-up"
+              onClick={() => onNavigateToFolder(getParentDirectory(loadedDirectoryPath))}
+              disabled={isRootDirectory(loadedDirectoryPath)}
+              aria-label="Up one level"
+              title="Up one level"
+            >
+              <CornerUpLeft size={14} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+            {breadcrumbSegments(loadedDirectoryPath).map((segment) => (
+              <button
+                key={segment.path}
+                type="button"
+                className="toolbar-breadcrumb-segment"
+                title={segment.path}
+                onClick={() => onNavigateToFolder(segment.path)}
+              >
+                {segment.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
         <input
           className="path-input"
           value={directoryPath}
-          onChange={(event) => onDirectoryPathChange(event.target.value)}
+          onChange={(event) => {
+            onDirectoryPathChange(event.target.value)
+            setPathSuggestionsOpen(true)
+            setPathSuggestionIndex(0)
+          }}
+          onFocus={() => setPathSuggestionsOpen(true)}
           onKeyDown={(event) => {
+            if (pathSuggestionsOpen && pathSuggestions.length > 0) {
+              if (event.key === 'ArrowDown') {
+                event.preventDefault()
+                setPathSuggestionIndex((index) => (index + 1) % pathSuggestions.length)
+                return
+              }
+              if (event.key === 'ArrowUp') {
+                event.preventDefault()
+                setPathSuggestionIndex((index) => (index - 1 + pathSuggestions.length) % pathSuggestions.length)
+                return
+              }
+              if (event.key === 'Escape') {
+                setPathSuggestionsOpen(false)
+                return
+              }
+              if (event.key === 'Enter') {
+                const highlighted = pathSuggestions[pathSuggestionIndex]
+                if (highlighted && highlighted.toLowerCase() !== directoryPath.trim().toLowerCase()) {
+                  event.preventDefault()
+                  setPathSuggestionsOpen(false)
+                  onOpenRecentFolder?.(highlighted)
+                  return
+                }
+              }
+            }
             if (event.key === 'Enter') {
               onOpen()
             }
           }}
           placeholder="Enter folder path or drop a folder here…"
           aria-label="Folder path"
+          aria-autocomplete="list"
+          aria-expanded={pathSuggestionsOpen && pathSuggestions.length > 0}
         />
         <div className="toolbar-path-actions">
           {hasRecentFolders ? (
@@ -301,6 +451,27 @@ function Toolbar({
                 onClick={() => {
                   setIsRecentOpen(false)
                   onOpenRecentFolder!(dir)
+                }}
+              >
+                <span className="recent-folder-name">{getFolderName(dir)}</span>
+                <span className="recent-folder-path">{dir}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {pathSuggestionsOpen && pathSuggestions.length > 0 ? (
+          <div className="path-suggestions" role="listbox" aria-label="Folder suggestions">
+            {pathSuggestions.map((dir, index) => (
+              <button
+                key={dir}
+                type="button"
+                role="option"
+                aria-selected={index === pathSuggestionIndex}
+                className={`path-suggestion${index === pathSuggestionIndex ? ' path-suggestion-active' : ''}`}
+                onMouseEnter={() => setPathSuggestionIndex(index)}
+                onClick={() => {
+                  setPathSuggestionsOpen(false)
+                  onOpenRecentFolder?.(dir)
                 }}
               >
                 <span className="recent-folder-name">{getFolderName(dir)}</span>
@@ -408,6 +579,8 @@ function Toolbar({
             <Maximize2 size={16} strokeWidth={1.75} aria-hidden="true" />
           )}
         </button>
+        {!isCompact ? (
+          <>
         <button
           type="button"
           className={`toolbar-button toolbar-button-secondary toolbar-icon-button${isPictureMode ? ' toolbar-button-active' : ''}`}
@@ -452,6 +625,72 @@ function Toolbar({
         >
           <SlidersHorizontal size={16} strokeWidth={1.75} aria-hidden="true" />
         </button>
+          </>
+        ) : null}
+        {isCompact ? (
+          <div className="toolbar-more-wrap" ref={moreWrapRef}>
+            <button
+              type="button"
+              className={`toolbar-button toolbar-button-secondary toolbar-icon-button${isMoreOpen ? ' toolbar-button-active' : ''}`}
+              onClick={() => setIsMoreOpen((prev) => !prev)}
+              aria-label="More actions"
+              aria-haspopup="menu"
+              aria-expanded={isMoreOpen}
+              title="More actions"
+            >
+              <MoreHorizontal size={16} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+            {isMoreOpen ? (
+              <div className="theme-popover toolbar-more-popover" role="menu" aria-label="More actions">
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!hasSelectedImage}
+                  onClick={() => {
+                    setIsMoreOpen(false)
+                    onTogglePictureMode()
+                  }}
+                >
+                  Picture mode
+                </button>
+                {hasTagIndex ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsMoreOpen(false)
+                      onShowTagFilter()
+                    }}
+                  >
+                    Filter by tags
+                  </button>
+                ) : null}
+                {onToggleExif ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsMoreOpen(false)
+                      onToggleExif()
+                    }}
+                  >
+                    Photo info
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsMoreOpen(false)
+                    onShowSlideshowConfig()
+                  }}
+                >
+                  Slideshow settings
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         {onThemeChange ? (
           <div className="toolbar-theme-wrap" ref={themeWrapRef}>
             <button

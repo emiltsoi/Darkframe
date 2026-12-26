@@ -504,6 +504,47 @@ if (!gotTheLock) {
       }
     })
 
+    // Batch tagging writes through the same _tags.json the scanner reads:
+    // keys are extension-less filenames, matching the renderer's lookup.
+    ipcMain.handle('tags:add', async (_event, directoryPath: unknown, names: unknown, tags: unknown) => {
+      if (typeof directoryPath !== 'string' || !Array.isArray(names) || !Array.isArray(tags)) {
+        return false
+      }
+      const validNames = names.filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
+      const validTags = tags
+        .filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0)
+        .map((tag) => tag.trim())
+      if (validNames.length === 0 || validTags.length === 0) {
+        return false
+      }
+      const tagsPath = path.join(directoryPath, '_tags.json')
+      try {
+        let index: TagIndex
+        try {
+          const parsed = JSON.parse(await fs.readFile(tagsPath, 'utf-8')) as unknown
+          index = isTagIndex(parsed) ? parsed : { version: 1, totalImages: 0, curatedTags: [], images: {} }
+        } catch {
+          index = { version: 1, totalImages: 0, curatedTags: [], images: {} }
+        }
+        for (const name of validNames) {
+          const dot = name.lastIndexOf('.')
+          const key = dot > 0 ? name.slice(0, dot) : name
+          const entry = index.images[key] ?? { tags: [], ext: dot > 0 ? name.slice(dot) : '', sizeKb: 0 }
+          const merged = new Set(entry.tags)
+          for (const tag of validTags) {
+            merged.add(tag)
+          }
+          index.images[key] = { ...entry, tags: [...merged] }
+        }
+        index.totalImages = Object.keys(index.images).length
+        await fs.writeFile(tagsPath, JSON.stringify(index, null, 2), 'utf-8')
+        return true
+      } catch (error) {
+        console.error('Failed to write tags index:', error)
+        return false
+      }
+    })
+
     createWindow()
 
     app.on('activate', () => {

@@ -21,6 +21,8 @@ const api = {
   getVersion: () => ipcRenderer.invoke('app:get-version') as Promise<string>,
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   readTagIndex: (directoryPath: string) => ipcRenderer.invoke('tags:read-index', directoryPath) as Promise<TagIndex | null>,
+  addTags: (directoryPath: string, names: string[], tags: string[]) =>
+    ipcRenderer.invoke('tags:add', directoryPath, names, tags) as Promise<boolean>,
   readExif: (filePath: string) => ipcRenderer.invoke('file:read-exif', filePath) as Promise<ExifMetadata | null>,
   copyFilePath: (filePath: string) => ipcRenderer.invoke('file:copy-path', filePath) as Promise<boolean>,
   copyImageToClipboard: (filePath: string) => ipcRenderer.invoke('file:copy-image', filePath) as Promise<boolean>,

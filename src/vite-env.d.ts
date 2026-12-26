@@ -20,6 +20,7 @@ declare global {
       getVersion: () => Promise<string>
       getPathForFile: (file: File) => string
       readTagIndex: (directoryPath: string) => Promise<TagIndex | null>
+      addTags?: (directoryPath: string, names: string[], tags: string[]) => Promise<boolean>
       readExif?: (filePath: string) => Promise<ExifMetadata | null>
       copyFilePath?: (filePath: string) => Promise<boolean>
       copyImageToClipboard?: (filePath: string) => Promise<boolean>

@@ -1,0 +1,103 @@
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { render, screen, fireEvent, within } from '@testing-library/react'
+import Toolbar from '../../src/components/Toolbar'
+import type { SortDirection, SortField, FitMode } from '../../src/types'
+
+const baseProps = {
+  directoryPath: '/a',
+  onDirectoryPathChange: vi.fn(),
+  onOpen: vi.fn(),
+  onBrowse: vi.fn(),
+  onOpenPicture: vi.fn(),
+  onRefresh: vi.fn(),
+  sortField: 'name' as SortField,
+  onSortFieldChange: vi.fn(),
+  sortDirection: 'asc' as SortDirection,
+  onSortDirectionChange: vi.fn(),
+  fitMode: 'fit-screen' as FitMode,
+  onFitModeChange: vi.fn(),
+  thumbnailSize: { width: 96, height: 72 },
+  onThumbnailSizeChange: vi.fn(),
+  customZoomPercent: 100,
+  onCustomZoomPercentChange: vi.fn(),
+  isFullscreen: false,
+  onToggleFullscreen: vi.fn(),
+  isPictureMode: false,
+  onTogglePictureMode: vi.fn(),
+  onShowHelp: vi.fn(),
+  onShowSlideshowConfig: vi.fn(),
+  hasTagIndex: false,
+  activeTagCount: 0,
+  onShowTagFilter: vi.fn(),
+  isLoading: false,
+  hasSelectedImage: true,
+  isHidden: false,
+}
+
+describe('Toolbar breadcrumb, suggestions, and overflow', () => {
+  afterEach(() => {
+    delete (window as unknown as { matchMedia?: unknown }).matchMedia
+  })
+
+  it('navigates up one level and via breadcrumb segments', () => {
+    const onNavigateToFolder = vi.fn()
+    render(
+      <Toolbar {...baseProps} loadedDirectoryPath="/a/b" onNavigateToFolder={onNavigateToFolder} />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Up one level' }))
+    expect(onNavigateToFolder).toHaveBeenLastCalledWith('/a')
+
+    fireEvent.click(screen.getByRole('button', { name: 'b' }))
+    expect(onNavigateToFolder).toHaveBeenLastCalledWith('/a/b')
+  })
+
+  it('disables the up button at the drive root', () => {
+    render(<Toolbar {...baseProps} loadedDirectoryPath="C:/" onNavigateToFolder={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Up one level' })).toBeDisabled()
+  })
+
+  it('suggests recent folders while typing and opens the highlighted one on Enter', () => {
+    const onOpenRecentFolder = vi.fn()
+    render(
+      <Toolbar
+        {...baseProps}
+        directoryPath="wo"
+        recentFolders={['/work/photos', '/work/projects']}
+        onOpenRecentFolder={onOpenRecentFolder}
+      />,
+    )
+
+    const input = screen.getByLabelText('Folder path')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'wo' } })
+    const listbox = screen.getByRole('listbox', { name: 'Folder suggestions' })
+    expect(within(listbox).getAllByRole('option')).toHaveLength(2)
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onOpenRecentFolder).toHaveBeenLastCalledWith('/work/projects')
+  })
+
+  it('collapses the action group into a More menu below the wrap threshold', () => {
+    Object.defineProperty(window, 'matchMedia', {
+      value: (query: string) => ({
+        matches: query === '(max-width: 1100px)',
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+      configurable: true,
+    })
+    const onToggleExif = vi.fn()
+    render(<Toolbar {...baseProps} onToggleExif={onToggleExif} />)
+
+    expect(screen.getByRole('button', { name: 'More actions' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Photo info' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
+    const menu = screen.getByRole('menu', { name: 'More actions' })
+    expect(menu).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Photo info' }))
+    expect(onToggleExif).toHaveBeenCalledTimes(1)
+  })
+})

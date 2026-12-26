@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.0] - 2026-12-27
+
+UI/UX responsiveness pass, phase 2 — multi-select with batch operations,
+folder navigation, path suggestions, and a compact-mode overflow menu.
+
+### Added
+- **Multi-select and batch operations**: Ctrl/Cmd-click toggles a thumbnail,
+  Shift-click ranges from the anchor; a floating batch bar offers Copy, Add
+  tags…, Rename sequence… (`name (1..N).ext`), and Trash with a confirm
+  dialog. The info bar shows a selection chip; Escape collapses the set
+  before it exits fullscreen or picture mode; navigation outside the
+  filmstrip collapses the selection to the viewed image.
+- **Tag writing**: new `tags:add` IPC merges tags into the folder's
+  `_tags.json` (extension-less keys, matching the scanner's lookup), so
+  batch tagging persists and survives reloads.
+- **Breadcrumb navigation**: an up-one-level button and clickable path
+  segments inside the path bar (drive-root aware on Windows), using the
+  existing `getParentDirectory` helper.
+- **Path suggestions**: typing in the path bar filters recent folders into
+  a dropdown with arrow-key selection; Enter opens the highlighted row when
+  it differs from the typed text, otherwise loads the typed path.
+- **Compact toolbar overflow**: below 1100px the action group collapses into
+  a More menu (picture mode, tags, photo info, slideshow settings) driven by
+  `matchMedia`, keeping fullscreen, theme, and help visible.
+
+### Changed
+- Thumbnail cards show an inset accent outline when part of a multi-selection.
+
 ## [1.8.0] - 2026-12-27
 
 UI/UX responsiveness pass, phase 1 — immersion affordances, gesture

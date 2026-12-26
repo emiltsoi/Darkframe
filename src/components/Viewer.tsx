@@ -61,6 +61,7 @@ interface ViewerProps {
   onTagClick?: (tag: string) => void
   selectedTags?: Set<string>
   positionText?: string
+  selectionCount?: number
   isExifOpen?: boolean
   onToggleExif?: () => void
   exifData?: ExifData | null
@@ -153,6 +154,7 @@ export default function Viewer({
   onTagClick,
   selectedTags,
   positionText,
+  selectionCount,
   isExifOpen,
   onToggleExif,
   exifData,
@@ -637,6 +639,11 @@ export default function Viewer({
       <div className={`viewer-info-bar${isPictureMode ? ' viewer-info-bar-hidden' : ''}`}>
         {positionText ? (
           <span className="viewer-info-pos" aria-label="Image position">{positionText}</span>
+        ) : null}
+        {selectionCount && selectionCount > 1 ? (
+          <span className="viewer-info-pos viewer-info-selection" aria-label="Selection size">
+            {selectionCount} selected
+          </span>
         ) : null}
         <div className="viewer-info-name" title={selectedImage.name}>
           <strong>{selectedImage.name}</strong>

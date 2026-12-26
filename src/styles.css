@@ -279,6 +279,52 @@ html[data-platform="windows"] .titlebar {
   transition: border-color var(--transition-fast), background-color var(--transition-fast);
 }
 
+.toolbar-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 45%;
+  padding-left: 6px;
+  overflow: hidden;
+}
+
+.toolbar-breadcrumb-up,
+.toolbar-breadcrumb-segment {
+  display: inline-flex;
+  align-items: center;
+  max-width: 96px;
+  height: 22px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.toolbar-breadcrumb-up:hover:not(:disabled),
+.toolbar-breadcrumb-segment:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.toolbar-breadcrumb-up:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.toolbar-breadcrumb-up:focus-visible,
+.toolbar-breadcrumb-segment:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
 .toolbar-path-bar:hover {
   border-color: var(--color-border-strong);
   background: var(--color-bg-elevated);
@@ -822,6 +868,14 @@ html[data-platform="windows"] .titlebar {
 
 .thumbnail-card-selected:hover {
   background: var(--color-accent-soft);
+}
+
+.thumbnail-card-multi-selected {
+  box-shadow: inset 0 0 0 1px var(--color-accent-border);
+}
+
+.thumbnail-card-multi-selected.thumbnail-card-selected {
+  box-shadow: inset 0 0 0 1px var(--color-accent-border), inset 2.5px 0 0 0 var(--color-accent);
 }
 
 /* Narrow sidebars drop the metadata column instead of squeezing it to zero. */
@@ -1481,6 +1535,12 @@ html[data-platform="windows"] .titlebar {
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
   white-space: nowrap;
+}
+
+.viewer-info-selection {
+  border-color: var(--color-accent-border);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
 }
 
 .viewer-info-name {
@@ -2572,6 +2632,51 @@ html[data-platform="windows"] .titlebar {
   gap: 2px;
 }
 
+.path-suggestions {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: var(--z-modal);
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-hud-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.path-suggestion {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-primary);
+  text-align: left;
+  transition: background-color var(--transition-fast);
+}
+
+.path-suggestion:hover,
+.path-suggestion-active {
+  background: var(--color-bg-hover);
+}
+
+.path-suggestion:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+
 /* Theme Picker Popover */
 .toolbar-theme-wrap {
   position: relative;
@@ -2663,6 +2768,43 @@ html[data-platform="windows"] .titlebar {
   color: var(--color-text-muted);
 }
 
+.toolbar-more-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.toolbar-more-popover {
+  min-width: 180px;
+}
+
+.toolbar-more-popover > button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+  text-align: left;
+  transition: background-color var(--transition-fast);
+}
+
+.toolbar-more-popover > button:hover:not(:disabled) {
+  background: var(--color-bg-hover);
+}
+
+.toolbar-more-popover > button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.toolbar-more-popover > button:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+
 .recent-folders-header {
   padding: 4px 8px 6px;
   font-size: 10px;
@@ -2741,6 +2883,75 @@ html[data-platform="windows"] .titlebar {
 }
 
 /* Floating Confirmation Toast */
+.batch-bar {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: var(--z-notification);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-hud-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+}
+
+.batch-bar-count {
+  padding: 0 8px 0 6px;
+  color: var(--color-accent);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.batch-bar-btn {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-primary);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.batch-bar-btn:hover {
+  background: var(--color-bg-hover);
+}
+
+.batch-bar-btn:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.batch-bar-btn-danger {
+  color: var(--color-error);
+}
+
+.batch-bar-btn-danger:hover {
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.batch-tags-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.batch-trash-text {
+  margin: 0 0 4px;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-base);
+  line-height: 1.5;
+}
+
 .toast-banner {
   display: inline-flex;
   align-items: center;

@@ -133,6 +133,11 @@ export default function App() {
   const [selectedTags, setSelectedTags] = useState<Set<string>>(new Set())
   const [tagFilterMode, setTagFilterMode] = useState<TagFilterMode>('and')
   const [isTagFilterOpen, setIsTagFilterOpen] = useState(false)
+  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set())
+  const [anchorPath, setAnchorPath] = useState<string | null>(null)
+  const [isBatchTagsOpen, setIsBatchTagsOpen] = useState(false)
+  const [batchTagsInput, setBatchTagsInput] = useState('')
+  const [isBatchTrashOpen, setIsBatchTrashOpen] = useState(false)
   const [slideshowConfig, setSlideshowConfig] = usePersistedState<SlideshowConfig>(
     'slideshowConfig',
     DEFAULT_SLIDESHOW_CONFIG,
@@ -508,6 +513,114 @@ export default function App() {
     }
   }, [api, filteredImages, loadedDirectoryPath, loadDirectory, setError, showToast])
 
+  // Multi-select: Ctrl/Cmd-click toggles, Shift-click ranges from the anchor,
+  // plain click collapses to a single selection. Navigation anywhere else
+  // collapses the set back to the viewed image (effect below).
+  const handleSelectImage = useCallback(
+    (index: number, event?: ReactMouseEvent<HTMLButtonElement>) => {
+      const image = filteredImages[index]
+      if (!image) return
+      const absoluteIndex = images.findIndex((img) => img.path === image.path)
+      if (event?.ctrlKey || event?.metaKey) {
+        setSelectedPaths((prev) => {
+          const next = new Set(prev)
+          if (next.has(image.path)) {
+            next.delete(image.path)
+          } else {
+            next.add(image.path)
+          }
+          return next
+        })
+        setAnchorPath(image.path)
+        if (absoluteIndex >= 0) setSelectedIndex(absoluteIndex)
+        return
+      }
+      if (event?.shiftKey && anchorPath) {
+        const anchorIndex = filteredImages.findIndex((img) => img.path === anchorPath)
+        if (anchorIndex >= 0) {
+          const [from, to] = anchorIndex <= index ? [anchorIndex, index] : [index, anchorIndex]
+          setSelectedPaths(new Set(filteredImages.slice(from, to + 1).map((img) => img.path)))
+          if (absoluteIndex >= 0) setSelectedIndex(absoluteIndex)
+          return
+        }
+      }
+      setSelectedPaths(new Set([image.path]))
+      setAnchorPath(image.path)
+      if (absoluteIndex >= 0) setSelectedIndex(absoluteIndex)
+    },
+    [filteredImages, images, anchorPath, setSelectedIndex],
+  )
+
+  // Keyboard/mouse navigation outside the filmstrip collapses the selection
+  // to whatever image is now on screen.
+  useEffect(() => {
+    if (!selectedImage) return
+    if (selectedPaths.size === 0 || !selectedPaths.has(selectedImage.path)) {
+      setSelectedPaths(new Set([selectedImage.path]))
+      setAnchorPath(selectedImage.path)
+    }
+  }, [selectedImage, selectedPaths])
+
+  const selectedImages = useMemo(
+    () => filteredImages.filter((img) => selectedPaths.has(img.path)),
+    [filteredImages, selectedPaths],
+  )
+
+  const handleBatchCopy = useCallback(async () => {
+    const anchor = selectedImages.find((img) => img.path === anchorPath) ?? selectedImages[0]
+    if (!anchor) return
+    const ok = await api?.copyImageToClipboard?.(anchor.path)
+    showToast(ok ? `Copied ${anchor.name}` : 'Could not copy image')
+  }, [api, anchorPath, selectedImages, showToast])
+
+  const handleBatchRename = useCallback(async () => {
+    if (selectedImages.length === 0) return
+    const sorted = [...selectedImages].sort((a, b) => a.name.localeCompare(b.name))
+    let renamed = 0
+    let firstNewPath: string | null = null
+    for (const [i, image] of sorted.entries()) {
+      const dot = image.name.lastIndexOf('.')
+      const base = dot > 0 ? image.name.slice(0, dot) : image.name
+      const ext = dot > 0 ? image.name.slice(dot) : ''
+      const result = await api?.renameFile?.(image.path, `${base} (${i + 1})${ext}`)
+      if (result?.ok) {
+        renamed++
+        if (firstNewPath === null) firstNewPath = result.newPath
+      }
+    }
+    showToast(renamed > 0 ? `Renamed ${renamed} image${renamed === 1 ? '' : 's'}` : 'Rename failed')
+    if (loadedDirectoryPath) {
+      void loadDirectory(loadedDirectoryPath, firstNewPath ?? undefined)
+    }
+  }, [api, loadedDirectoryPath, loadDirectory, selectedImages, showToast])
+
+  const handleBatchTrash = useCallback(async () => {
+    if (selectedImages.length === 0) return
+    let trashed = 0
+    for (const image of selectedImages) {
+      const result = await api?.trashFile?.(image.path)
+      if (result?.ok) trashed++
+    }
+    setIsBatchTrashOpen(false)
+    setSelectedPaths(new Set())
+    showToast(trashed > 0 ? `Moved ${trashed} image${trashed === 1 ? '' : 's'} to Trash` : 'Could not move files to Trash')
+    if (loadedDirectoryPath) {
+      void loadDirectory(loadedDirectoryPath)
+    }
+  }, [api, loadedDirectoryPath, loadDirectory, selectedImages, showToast])
+
+  const handleBatchTags = useCallback(async () => {
+    const tags = batchTagsInput.split(',').map((tag) => tag.trim()).filter(Boolean)
+    if (tags.length === 0 || selectedImages.length === 0 || !loadedDirectoryPath) return
+    const ok = await api?.addTags?.(loadedDirectoryPath, selectedImages.map((img) => img.name), tags)
+    setIsBatchTagsOpen(false)
+    setBatchTagsInput('')
+    showToast(ok ? `Tagged ${selectedImages.length} image${selectedImages.length === 1 ? '' : 's'}` : 'Could not write tags')
+    if (ok) {
+      void loadDirectory(loadedDirectoryPath)
+    }
+  }, [api, batchTagsInput, loadedDirectoryPath, loadDirectory, selectedImages, showToast])
+
   const handleStageContextMenu = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
     if (!selectedImage) return
     event.preventDefault()
@@ -702,6 +815,14 @@ export default function App() {
           setIsHelpOpen(true)
           return
         case 'Escape': {
+          // First Escape press collapses a multi-selection before it exits
+          // fullscreen or picture mode.
+          if (selectedPaths.size > 1 && selectedImage) {
+            event.preventDefault()
+            setSelectedPaths(new Set([selectedImage.path]))
+            setAnchorPath(selectedImage.path)
+            return
+          }
           event.preventDefault()
           const action = getEscapeAction({ isSlideshowPlaying, isFullscreen, isPictureMode })
           if (action === 'stop-slideshow') {
@@ -958,6 +1079,8 @@ export default function App() {
       <Toolbar
         directoryPath={directoryPath}
         onDirectoryPathChange={setDirectoryPath}
+        loadedDirectoryPath={loadedDirectoryPath}
+        onNavigateToFolder={handleOpenRecentFolder}
         onOpen={handleOpen}
         onBrowse={handleBrowse}
         onOpenPicture={handleOpenPicture}
@@ -998,7 +1121,7 @@ export default function App() {
         <Sidebar
           images={filteredImages}
           selectedIndex={displaySelectedIndex}
-          onImageSelect={selectFilteredIndex}
+          onImageSelect={handleSelectImage}
           thumbnailSize={thumbnailSize}
           statusText={statusText}
           isLoading={isLoading}
@@ -1011,6 +1134,7 @@ export default function App() {
           searchInputRef={sidebarSearchRef}
           width={sidebarWidth}
           onResizeWidth={setSidebarWidth}
+          selectedPaths={selectedPaths}
           onItemContextMenu={handleSidebarItemContextMenu}
           onItemDragStart={handleSidebarItemDragStart}
         />
@@ -1053,6 +1177,7 @@ export default function App() {
             onTagClick={handleTagToggle}
             selectedTags={selectedTags}
             positionText={positionText}
+            selectionCount={selectedPaths.size}
             isExifOpen={isExifOpen}
             onToggleExif={handleToggleExif}
             exifData={exifData}
@@ -1072,6 +1197,35 @@ export default function App() {
           </div>
         </div>
       )}
+      {selectedPaths.size > 1 ? (
+        <div className="batch-bar" role="toolbar" aria-label="Batch actions">
+          <span className="batch-bar-count">{selectedPaths.size} selected</span>
+          <button type="button" className="batch-bar-btn" onClick={handleBatchCopy}>
+            Copy
+          </button>
+          <button type="button" className="batch-bar-btn" onClick={() => setIsBatchTagsOpen(true)}>
+            Add tags…
+          </button>
+          <button type="button" className="batch-bar-btn" onClick={handleBatchRename}>
+            Rename sequence…
+          </button>
+          <button type="button" className="batch-bar-btn batch-bar-btn-danger" onClick={() => setIsBatchTrashOpen(true)}>
+            Trash
+          </button>
+          <button
+            type="button"
+            className="batch-bar-btn"
+            onClick={() => {
+              if (selectedImage) {
+                setSelectedPaths(new Set([selectedImage.path]))
+                setAnchorPath(selectedImage.path)
+              }
+            }}
+          >
+            Clear
+          </button>
+        </div>
+      ) : null}
       {isPictureMode && showModeExit && !isCursorHidden ? (
         <button type="button" className="mode-exit-pill" onClick={handleTogglePictureMode}>
           Exit picture mode <kbd className="kbd">Esc</kbd>
@@ -1141,6 +1295,51 @@ export default function App() {
         isOpen={isSlideshowConfigOpen}
         onClose={() => setIsSlideshowConfigOpen(false)}
       />
+      {isBatchTagsOpen ? (
+        <Modal title="Add tags" onClose={() => setIsBatchTagsOpen(false)}>
+          <div className="batch-tags-form">
+            <input
+              className="rename-input"
+              value={batchTagsInput}
+              onChange={(event) => setBatchTagsInput(event.target.value)}
+              placeholder="tag, tag, tag"
+              aria-label="Tags to add"
+              autoFocus
+            />
+            <div className="rename-actions">
+              <button
+                type="button"
+                className="empty-state-action empty-state-action-secondary"
+                onClick={() => setIsBatchTagsOpen(false)}
+              >
+                Cancel
+              </button>
+              <button type="button" className="empty-state-action" onClick={handleBatchTags}>
+                Add to {selectedPaths.size}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
+      {isBatchTrashOpen ? (
+        <Modal title="Move to Trash" onClose={() => setIsBatchTrashOpen(false)}>
+          <p className="batch-trash-text">
+            Move {selectedPaths.size} images to the Trash? They stay recoverable from the Trash.
+          </p>
+          <div className="rename-actions">
+            <button
+              type="button"
+              className="empty-state-action empty-state-action-secondary"
+              onClick={() => setIsBatchTrashOpen(false)}
+            >
+              Cancel
+            </button>
+            <button type="button" className="empty-state-action" onClick={handleBatchTrash}>
+              Move to Trash
+            </button>
+          </div>
+        </Modal>
+      ) : null}
     </div>
   )
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import App from '../../src/App'
 import type { DirectoryLoadResult, ImageItem } from '../../src/types'
 
@@ -175,6 +175,34 @@ describe('App composition', () => {
     fireEvent.click(screen.getByRole('button', { name: /refresh/i }))
     await waitFor(() => expect(screen.getByText('Permission denied.')).toBeTruthy())
     expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2')
+  })
+
+  it('ctrl-click extends the selection and the batch bar trashes the set', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    const second = document.getElementById('thumbnail-option-1') as HTMLElement
+    fireEvent.click(second, { ctrlKey: true })
+    await waitFor(() => expect(screen.getByRole('toolbar', { name: 'Batch actions' })).toBeInTheDocument())
+    expect(within(screen.getByRole('toolbar', { name: 'Batch actions' })).getByText('2 selected')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Trash' }))
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Move to Trash' }))
+    await waitFor(() => expect(api.trashFile).toHaveBeenCalledTimes(2))
+  })
+
+  it('shift-click ranges the selection from the anchor', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    const first = document.getElementById('thumbnail-option-0') as HTMLElement
+    const second = document.getElementById('thumbnail-option-1') as HTMLElement
+    fireEvent.click(first)
+    fireEvent.click(second, { shiftKey: true })
+    await waitFor(() =>
+      expect(within(screen.getByRole('toolbar', { name: 'Batch actions' })).getByText('2 selected')).toBeInTheDocument(),
+    )
   })
 
   it('switches theme, persists it, updates dataset.theme, and syncs title bar theme', async () => {

@@ -66,7 +66,7 @@ describe('Sidebar Component', () => {
     const firstThumbnail = screen.getByText('image1.jpg').closest('button')
     firstThumbnail?.click()
     
-    expect(mockOnSelect).toHaveBeenCalledWith(0)
+    expect(mockOnSelect).toHaveBeenCalledWith(0, expect.anything())
   })
 
   it('does not render when hidden', () => {
@@ -133,7 +133,7 @@ describe('Sidebar Component', () => {
     const secondThumbnail = screen.getByText('image2.jpg').closest('button')
     secondThumbnail?.click()
     
-    expect(defaultProps.onImageSelect).toHaveBeenCalledWith(1)
+    expect(defaultProps.onImageSelect).toHaveBeenCalledWith(1, expect.anything())
   })
 
   it('does not reverse user scrolls — re-centers only when selection changes', () => {
