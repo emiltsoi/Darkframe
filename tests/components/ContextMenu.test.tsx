@@ -109,4 +109,24 @@ describe('ContextMenu Component', () => {
       Object.defineProperty(window, 'innerHeight', { value: originalHeight, configurable: true })
     }
   })
+
+  it('focuses the first enabled item on open and cycles with arrow keys', () => {
+    const items = createItems()
+    render(<ContextMenu isOpen x={40} y={60} items={items} onClose={vi.fn()} />)
+
+    const copy = screen.getByRole('menuitem', { name: /Copy Image/ })
+    const trash = screen.getByRole('menuitem', { name: /Move to Trash/ })
+    const menu = screen.getByRole('menu')
+
+    expect(document.activeElement).toBe(copy)
+    fireEvent.keyDown(menu, { key: 'ArrowDown' })
+    // The disabled item is skipped.
+    expect(document.activeElement).toBe(trash)
+    fireEvent.keyDown(menu, { key: 'ArrowUp' })
+    expect(document.activeElement).toBe(copy)
+    fireEvent.keyDown(menu, { key: 'End' })
+    expect(document.activeElement).toBe(trash)
+    fireEvent.keyDown(menu, { key: 'Home' })
+    expect(document.activeElement).toBe(copy)
+  })
 })

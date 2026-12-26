@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2026-12-27
+
+UI/UX responsiveness pass, phase 1 — immersion affordances, gesture
+precision, load control, and keyboard coverage.
+
+### Added
+- **Picture-mode exit pill**: fades in on pointer movement while picture mode
+  hides all chrome, so mouse users are not stranded on keyboard-only
+  knowledge; hides together with the auto-hidden cursor.
+- **Load cancel**: a Cancel button in the sidebar header supersedes the
+  in-flight folder load (request-id gating, session untouched); path-bar
+  Open/Browse/Open-picture buttons stay enabled during a load so a different
+  folder can be picked instead of waiting.
+- **Swipe navigation**: horizontal swipes flip images when the image fits and
+  cannot pan; coarse-pointer devices keep the edge chevrons visible instead
+  of hover-only.
+- **Theme picker popover**: the palette button opens a swatch menu (label,
+  description, active check, swatch dot on the button) instead of cycling
+  themes blind.
+- **Keyboard coverage**: the thumbnail listbox navigates with ArrowUp/Down
+  and Home/End via a roving focus index with `aria-activedescendant`; the
+  context menu focuses its first enabled item on open and cycles with
+  ArrowUp/Down/Home/End.
+
+### Changed
+- **Ctrl+wheel zoom anchors to the cursor** — the image point under the
+  pointer stays fixed while zooming, matching the double-click contract.
+- **Pinch zoom commits once per frame** (rAF-coalesced) instead of
+  re-rendering the whole app on every pointermove.
+
 ## [1.7.0] - 2026-12-27
 
 UI/UX responsiveness pass, phase 0 — contrast, notification stacking,

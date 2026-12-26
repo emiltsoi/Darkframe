@@ -298,6 +298,16 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
     }
   }, [api, loadDirectory])
 
+  // Supersede the in-flight load: every completion path checks the request
+  // id, so bumping it here detaches the stale result without touching the
+  // session currently on screen.
+  const cancelLoad = useCallback(() => {
+    loadRequestIdRef.current++
+    activeLoadsRef.current = Math.max(0, activeLoadsRef.current - 1)
+    setIsLoading(false)
+    setContentStale(false)
+  }, [])
+
   const openImageFile = useCallback(async () => {
     if (!api) {
       setError('Desktop bridge is unavailable.')
@@ -382,5 +392,6 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
     loadDirectory,
     browseDirectory,
     openImageFile,
+    cancelLoad,
   }
 }

@@ -43,6 +43,14 @@ export default function ContextMenu({ isOpen, x, y, items, onClose }: ContextMen
     onCloseRef.current = onClose
   })
 
+  // Keyboard entry point: the first enabled item takes focus on open so
+  // arrows and Enter work immediately.
+  useEffect(() => {
+    if (!isOpen) return
+    const first = menuRef.current?.querySelector<HTMLButtonElement>('button:not([disabled])')
+    first?.focus()
+  }, [isOpen])
+
   useLayoutEffect(() => {
     if (!isOpen) return
     const rect = menuRef.current?.getBoundingClientRect()
@@ -99,6 +107,26 @@ export default function ContextMenu({ isOpen, x, y, items, onClose }: ContextMen
       role="menu"
       style={{ left: `${position.left}px`, top: `${position.top}px` }}
       onContextMenu={(event) => event.preventDefault()}
+      onKeyDown={(event) => {
+        const buttons = Array.from(
+          event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not([disabled])'),
+        )
+        if (buttons.length === 0) return
+        const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+        if (event.key === 'ArrowDown') {
+          event.preventDefault()
+          buttons[(index + 1) % buttons.length]?.focus()
+        } else if (event.key === 'ArrowUp') {
+          event.preventDefault()
+          buttons[(index - 1 + buttons.length) % buttons.length]?.focus()
+        } else if (event.key === 'Home') {
+          event.preventDefault()
+          buttons[0]?.focus()
+        } else if (event.key === 'End') {
+          event.preventDefault()
+          buttons[buttons.length - 1]?.focus()
+        }
+      }}
     >
       {items.map((item, index) => {
         if (item.type === 'separator') {

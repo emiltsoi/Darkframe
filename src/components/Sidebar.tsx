@@ -52,6 +52,7 @@ interface SidebarProps {
   searchInputRef?: React.RefObject<HTMLInputElement>
   width?: number
   onResizeWidth?: (width: number) => void
+  onCancelLoad?: () => void
   onItemContextMenu?: (image: ImageItem, event: ReactMouseEvent<HTMLButtonElement>) => void
   onItemDragStart?: (image: ImageItem) => void
 }
@@ -83,6 +84,8 @@ const ThumbnailItem = memo(function ThumbnailItem({
   return (
     <button
       className={`thumbnail-card${isSelected ? ' thumbnail-card-selected' : ''}`}
+      id={`thumbnail-option-${index}`}
+      tabIndex={-1}
       onClick={() => onSelect(index)}
       onContextMenu={onContextMenu ? (event) => onContextMenu(image, event) : undefined}
       draggable={Boolean(onDragStart)}
@@ -145,6 +148,7 @@ export default function Sidebar({
   searchInputRef,
   width,
   onResizeWidth,
+  onCancelLoad,
   onItemContextMenu,
   onItemDragStart,
 }: SidebarProps) {
@@ -154,6 +158,12 @@ export default function Sidebar({
   const typeaheadRef = useRef('')
   const typeaheadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [typeaheadText, setTypeaheadText] = useState('')
+  // Roving focus index for arrow navigation: mirrors the selection but keeps
+  // moving even when the parent has not re-rendered with the new index yet.
+  const [navIndex, setNavIndex] = useState(selectedIndex)
+  useEffect(() => {
+    setNavIndex(selectedIndex)
+  }, [selectedIndex])
   const rowHeight = thumbnailSize.height + CARD_VERTICAL_EXTRA
   const rowStep = rowHeight + ROW_GAP
   // The metadata column needs room to stay readable. When the sidebar is too
@@ -296,6 +306,34 @@ export default function Sidebar({
 
   const handleListKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
+      // Roving arrows inside the listbox: the global handler owns Left/Right
+      // for image navigation, so the list owns Up/Down/Home/End.
+      if (
+        event.key === 'ArrowDown' ||
+        event.key === 'ArrowUp' ||
+        event.key === 'Home' ||
+        event.key === 'End'
+      ) {
+        event.preventDefault()
+        event.stopPropagation()
+        const count = images.length
+        if (count === 0) return
+        let next = navIndex
+        if (event.key === 'ArrowDown') {
+          next = Math.min(count - 1, navIndex + 1)
+        } else if (event.key === 'ArrowUp') {
+          next = Math.max(0, navIndex - 1)
+        } else if (event.key === 'Home') {
+          next = 0
+        } else {
+          next = count - 1
+        }
+        if (next !== navIndex) {
+          setNavIndex(next)
+          onImageSelect(next)
+        }
+        return
+      }
       if (
         event.ctrlKey ||
         event.altKey ||
@@ -329,7 +367,7 @@ export default function Sidebar({
         onImageSelect(matchIndex)
       }
     },
-    [images, onImageSelect],
+    [images, onImageSelect, navIndex],
   )
 
   if (isHidden) {
@@ -361,7 +399,22 @@ export default function Sidebar({
               {typeaheadText}
             </span>
           ) : null}
-          {isLoading ? <span className="sidebar-loading">Loading...</span> : null}
+          {isLoading ? (
+            <>
+              <span className="sidebar-loading">Loading...</span>
+              {onCancelLoad ? (
+                <button
+                  type="button"
+                  className="sidebar-cancel-btn"
+                  onClick={onCancelLoad}
+                  aria-label="Cancel loading"
+                  title="Cancel the in-flight folder load"
+                >
+                  Cancel
+                </button>
+              ) : null}
+            </>
+          ) : null}
         </div>
         {onSearchQueryChange ? (
           <div className="sidebar-search-wrap">
@@ -412,6 +465,12 @@ export default function Sidebar({
         <div
           ref={listRef}
           className={`thumbnail-list${showMeta ? '' : ' thumbnail-list-compact'}`}
+          tabIndex={0}
+          aria-activedescendant={
+            selectedIndex >= 0 && selectedIndex < images.length
+              ? `thumbnail-option-${selectedIndex}`
+              : undefined
+          }
           style={{
             '--thumbnail-width': `${effectiveThumbWidth}px`,
             '--thumbnail-height': `${thumbnailSize.height}px`,

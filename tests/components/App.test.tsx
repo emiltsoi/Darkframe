@@ -186,6 +186,8 @@ describe('App composition', () => {
     expect(setTitleBarTheme).toHaveBeenCalledWith('#111317', '#cbd5e1')
 
     fireEvent.click(screen.getByRole('button', { name: 'Switch theme' }))
+    await waitFor(() => expect(screen.getByRole('menu', { name: 'Themes' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Darkroom/ }))
     await waitFor(() => {
       expect(document.documentElement.dataset.theme).toBe('darkroom')
     })

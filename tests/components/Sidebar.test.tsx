@@ -436,4 +436,37 @@ describe('Sidebar Component', () => {
     fireEvent.dragStart(secondCard)
     expect(onItemDragStart).toHaveBeenCalledWith(mockImages[1])
   })
+
+  it('navigates the listbox with arrow keys and jumps with Home/End', () => {
+    const onImageSelect = vi.fn()
+    render(<Sidebar {...defaultProps} onImageSelect={onImageSelect} selectedIndex={0} />)
+    const listbox = screen.getByRole('listbox', { name: 'Thumbnails' })
+
+    fireEvent.keyDown(listbox, { key: 'ArrowDown' })
+    expect(onImageSelect).toHaveBeenLastCalledWith(1)
+    // Clamped at the end of the list.
+    fireEvent.keyDown(listbox, { key: 'ArrowDown' })
+    expect(onImageSelect).toHaveBeenLastCalledWith(1)
+    fireEvent.keyDown(listbox, { key: 'ArrowUp' })
+    expect(onImageSelect).toHaveBeenLastCalledWith(0)
+    fireEvent.keyDown(listbox, { key: 'End' })
+    expect(onImageSelect).toHaveBeenLastCalledWith(1)
+    fireEvent.keyDown(listbox, { key: 'Home' })
+    expect(onImageSelect).toHaveBeenLastCalledWith(0)
+  })
+
+  it('shows a cancel button while loading and invokes onCancelLoad', () => {
+    const onCancelLoad = vi.fn()
+    render(
+      <Sidebar
+        {...defaultProps}
+        isLoading={true}
+        contentStale={false}
+        onCancelLoad={onCancelLoad}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel loading' }))
+    expect(onCancelLoad).toHaveBeenCalledTimes(1)
+  })
 })

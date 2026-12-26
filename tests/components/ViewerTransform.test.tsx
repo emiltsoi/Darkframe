@@ -146,12 +146,22 @@ describe('useViewerTransform unified pointer pan', () => {
   it('two-finger pinch zooms and cancels active drag cleanly', () => {
     const { result, stage, classes, renderedWidthRef } = setup({ scrollWidth: 2000, scrollHeight: 600 })
     renderedWidthRef.current = 800
+    const rafCallbacks: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb)
+      return rafCallbacks.length
+    })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
     act(() => {
       result.current.onPointerDown(pointer({ pointerId: 1, currentTarget: stage, clientX: 0, clientY: 0 }))
       expect(classes.has('viewer-stage-dragging')).toBe(true)
       result.current.onPointerDown(pointer({ pointerId: 2, currentTarget: stage, clientX: 100, clientY: 0 }))
       expect(classes.has('viewer-stage-dragging')).toBe(false)
       result.current.onPointerMove(pointer({ pointerId: 2, currentTarget: stage, clientX: 200, clientY: 0 }))
+    })
+    // Per-move pinch changes coalesce into one commit per frame.
+    act(() => {
+      for (const cb of rafCallbacks.splice(0)) cb(16)
     })
     // Zoom percent is relative to the original pixels: a 4000px image fitted
     // into an 800px stage reads 20%, and doubling the finger distance doubles
@@ -166,6 +176,27 @@ describe('useViewerTransform unified pointer pan', () => {
       result.current.onPointerMove(pointer({ pointerId: 1, currentTarget: stage, clientX: 300, clientY: 0 }))
     })
     expect(stage.scrollLeft).toBe(0)
+  })
+
+  it('swipes navigate when the image fits and cannot pan', () => {
+    const onNavigateNext = vi.fn()
+    const onNavigatePrev = vi.fn()
+    const { result, stage } = setup({}, { onNavigateNext, onNavigatePrev })
+
+    result.current.onPointerDown(pointer({ currentTarget: stage, clientX: 400, clientY: 300 }))
+    result.current.onPointerMove(pointer({ currentTarget: stage, clientX: 250, clientY: 305 }))
+    result.current.onPointerUp(pointer({ currentTarget: stage, clientX: 250, clientY: 305 }))
+    expect(onNavigateNext).toHaveBeenCalledTimes(1)
+    expect(onNavigatePrev).not.toHaveBeenCalled()
+
+    result.current.onPointerDown(pointer({ currentTarget: stage, clientX: 200, clientY: 300 }))
+    result.current.onPointerUp(pointer({ currentTarget: stage, clientX: 240, clientY: 300 }))
+    expect(onNavigateNext).toHaveBeenCalledTimes(1)
+
+    result.current.onPointerDown(pointer({ currentTarget: stage, clientX: 400, clientY: 300 }))
+    result.current.onPointerUp(pointer({ currentTarget: stage, clientX: 380, clientY: 120 }))
+    // Mostly-vertical movement is not a swipe.
+    expect(onNavigatePrev).not.toHaveBeenCalled()
   })
 
   it('picture-mode drag updates DOM transform via rAF and commits pan state on pointerup', () => {

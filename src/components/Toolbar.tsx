@@ -19,6 +19,7 @@ import {
   Tags,
 } from 'lucide-react'
 import type { SortField, SortDirection, FitMode } from '../types'
+import { THEMES, type ThemeId } from '../utils/theme'
 import {
   MIN_CUSTOM_ZOOM,
   MAX_CUSTOM_ZOOM,
@@ -26,7 +27,7 @@ import {
   clampZoomPercent,
 } from '../utils/zoom'
 
-export type ThemeName = 'obsidian' | 'darkroom' | 'midgray'
+export type ThemeName = ThemeId
 
 interface ToolbarProps {
   directoryPath: string
@@ -90,19 +91,6 @@ const fitOptions: Array<{ value: FitMode; label: string }> = [
   { value: 'custom', label: 'Custom Size' },
 ]
 
-const THEME_CYCLE: ThemeName[] = ['obsidian', 'darkroom', 'midgray']
-
-const THEME_LABELS: Record<ThemeName, string> = {
-  obsidian: 'Obsidian',
-  darkroom: 'Darkroom',
-  midgray: 'Mid Gray',
-}
-
-function getNextTheme(current: ThemeName): ThemeName {
-  const index = THEME_CYCLE.indexOf(current)
-  return THEME_CYCLE[(index + 1) % THEME_CYCLE.length]
-}
-
 function Toolbar({
   directoryPath,
   onDirectoryPathChange,
@@ -144,6 +132,37 @@ function Toolbar({
   const [isRecentOpen, setIsRecentOpen] = useState(false)
   const pathBarRef = useRef<HTMLDivElement>(null)
   const hasRecentFolders = Boolean(recentFolders && recentFolders.length > 0 && onOpenRecentFolder)
+  const [isThemeOpen, setIsThemeOpen] = useState(false)
+  const themeWrapRef = useRef<HTMLDivElement>(null)
+  const currentTheme = THEMES.find((entry) => entry.id === theme) ?? THEMES[0]
+
+  useEffect(() => {
+    if (!isThemeOpen) return
+
+    const handlePointerOutside = (event: MouseEvent | PointerEvent) => {
+      if (themeWrapRef.current && !themeWrapRef.current.contains(event.target as Node)) {
+        setIsThemeOpen(false)
+      }
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setIsThemeOpen(false)
+      }
+    }
+
+    document.addEventListener('mousedown', handlePointerOutside)
+    document.addEventListener('pointerdown', handlePointerOutside)
+    document.addEventListener('keydown', handleKeyDown)
+
+    return () => {
+      document.removeEventListener('mousedown', handlePointerOutside)
+      document.removeEventListener('pointerdown', handlePointerOutside)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [isThemeOpen])
 
   useEffect(() => {
     if (!isRecentOpen) return
@@ -184,7 +203,6 @@ function Toolbar({
   }
 
   const sortDirectionLabel = `Sorted ${sortDirection === 'asc' ? 'ascending' : 'descending'} — click to reverse`
-  const nextTheme = getNextTheme(theme)
 
   return (
     <header className="toolbar">
@@ -236,7 +254,6 @@ function Toolbar({
             type="button"
             className="toolbar-path-btn"
             onClick={onOpen}
-            disabled={isLoading}
             aria-label="Open folder"
             title="Open typed path (Enter)"
           >
@@ -246,7 +263,6 @@ function Toolbar({
             type="button"
             className="toolbar-path-btn"
             onClick={onBrowse}
-            disabled={isLoading}
             aria-label="Browse folder"
             title="Browse folder…"
           >
@@ -256,7 +272,6 @@ function Toolbar({
             type="button"
             className="toolbar-path-btn"
             onClick={onOpenPicture}
-            disabled={isLoading}
             aria-label="Open picture"
             title="Open image file…"
           >
@@ -438,15 +453,51 @@ function Toolbar({
           <SlidersHorizontal size={16} strokeWidth={1.75} aria-hidden="true" />
         </button>
         {onThemeChange ? (
-          <button
-            type="button"
-            className="toolbar-button toolbar-button-secondary toolbar-icon-button"
-            onClick={() => onThemeChange(nextTheme)}
-            aria-label="Switch theme"
-            title={`Theme: ${THEME_LABELS[theme]} — click for ${THEME_LABELS[nextTheme]}`}
-          >
-            <Palette size={16} strokeWidth={1.75} aria-hidden="true" />
-          </button>
+          <div className="toolbar-theme-wrap" ref={themeWrapRef}>
+            <button
+              type="button"
+              className={`toolbar-button toolbar-button-secondary toolbar-icon-button toolbar-theme-button${isThemeOpen ? ' toolbar-button-active' : ''}`}
+              onClick={() => setIsThemeOpen((prev) => !prev)}
+              aria-label="Switch theme"
+              aria-haspopup="menu"
+              aria-expanded={isThemeOpen}
+              title={`Theme: ${currentTheme.label} — ${currentTheme.description}`}
+            >
+              <Palette size={16} strokeWidth={1.75} aria-hidden="true" />
+              <span
+                className="toolbar-theme-dot"
+                style={{ background: currentTheme.swatch }}
+                aria-hidden="true"
+              />
+            </button>
+            {isThemeOpen ? (
+              <div className="theme-popover" role="menu" aria-label="Themes">
+                {THEMES.map((entry) => (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={entry.id === theme}
+                    className={`theme-popover-item${entry.id === theme ? ' theme-popover-item-active' : ''}`}
+                    onClick={() => {
+                      setIsThemeOpen(false)
+                      onThemeChange(entry.id)
+                    }}
+                  >
+                    <span
+                      className="theme-popover-swatch"
+                      style={{ background: entry.swatch }}
+                      aria-hidden="true"
+                    />
+                    <span className="theme-popover-text">
+                      <span className="theme-popover-label">{entry.label}</span>
+                      <span className="theme-popover-desc">{entry.description}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
         ) : null}
         <button
           type="button"

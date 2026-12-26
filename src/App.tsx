@@ -160,6 +160,7 @@ export default function App() {
     loadDirectory,
     browseDirectory,
     openImageFile,
+    cancelLoad,
   } = useDirectory({
     api,
     // Tag and filename filters are user intent: they survive refreshes of the
@@ -809,6 +810,27 @@ export default function App() {
     }
   }, [isImmersive])
 
+  // Picture mode hides every affordance; the exit pill fades in on pointer
+  // movement so mouse users are not stranded on keyboard-only knowledge.
+  const [showModeExit, setShowModeExit] = useState(false)
+  const modeExitTimerRef = useRef(0)
+  useEffect(() => {
+    if (!isPictureMode) {
+      setShowModeExit(false)
+      return
+    }
+    const onMove = () => {
+      setShowModeExit(true)
+      window.clearTimeout(modeExitTimerRef.current)
+      modeExitTimerRef.current = window.setTimeout(() => setShowModeExit(false), 1800)
+    }
+    window.addEventListener('mousemove', onMove)
+    return () => {
+      window.removeEventListener('mousemove', onMove)
+      window.clearTimeout(modeExitTimerRef.current)
+    }
+  }, [isPictureMode])
+
   // Slideshow state feedback: a persistent quiet pill while playing, and a
   // brief "paused" flash when stopped — otherwise in fullscreen there is no
   // way to tell whether the show is running.
@@ -981,6 +1003,7 @@ export default function App() {
           statusText={statusText}
           isLoading={isLoading}
           contentStale={contentStale}
+          onCancelLoad={cancelLoad}
           isHidden={isPictureMode || isSidebarCollapsed}
           tagIndex={tagIndex}
           searchQuery={filenameQuery}
@@ -1049,6 +1072,11 @@ export default function App() {
           </div>
         </div>
       )}
+      {isPictureMode && showModeExit && !isCursorHidden ? (
+        <button type="button" className="mode-exit-pill" onClick={handleTogglePictureMode}>
+          Exit picture mode <kbd className="kbd">Esc</kbd>
+        </button>
+      ) : null}
       <div className="notification-stack">
         {toastMessage ? (
           <div className="toast-banner" role="status">
