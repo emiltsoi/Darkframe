@@ -111,11 +111,27 @@ describe('Toolbar breadcrumb, suggestions, and overflow', () => {
     expect(screen.queryByRole('textbox', { name: 'Folder path' })).not.toBeInTheDocument()
   })
 
+  it('returns to breadcrumbs when clicking outside the path bar in edit mode', () => {
+    render(
+      <div>
+        <div data-testid="outside">Outside</div>
+        <Toolbar {...baseProps} loadedDirectoryPath="/a/b" onNavigateToFolder={vi.fn()} />
+      </div>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Edit folder path' }))
+    expect(screen.getByRole('textbox', { name: 'Folder path' })).toBeInTheDocument()
+    fireEvent.mouseDown(screen.getByTestId('outside'))
+    expect(screen.queryByRole('textbox', { name: 'Folder path' })).not.toBeInTheDocument()
+  })
+
   it('keeps the UNC prefix on breadcrumb segments for network shares', () => {
     const onNavigateToFolder = vi.fn()
     render(
       <Toolbar {...baseProps} loadedDirectoryPath="\\\\server\\share\\photos" onNavigateToFolder={onNavigateToFolder} />,
     )
+    // The first segment is the share root, never a bare hostname.
+    fireEvent.click(screen.getByRole('button', { name: 'server/share' }))
+    expect(onNavigateToFolder).toHaveBeenLastCalledWith('//server/share')
     fireEvent.click(screen.getByRole('button', { name: 'photos' }))
     expect(onNavigateToFolder).toHaveBeenLastCalledWith('//server/share/photos')
     expect(screen.getByRole('button', { name: 'Up one level' })).toBeEnabled()

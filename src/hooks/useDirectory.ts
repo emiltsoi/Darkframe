@@ -180,7 +180,10 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
   // that window would set the coalescing flag for a load that no longer
   // exists, and no completing load would ever consume it — the change
   // silently never appeared.
-  const activeLoadsRef = useRef(0)
+  // Active load request IDs, not a counter: cancelLoad clears the set while
+  // the superseded IPC is still in flight, and a counter would be decremented
+  // twice (once by cancel, once by the settling finally) and go negative.
+  const activeLoadIdsRef = useRef<Set<number>>(new Set())
   // Coalescing: file events that arrive while a load is in flight don't
   // stack up — the in-flight scan is a snapshot that may miss them, so one
   // trailing reload runs after it completes.
@@ -200,7 +203,7 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
     }
 
     const requestId = ++loadRequestIdRef.current
-    activeLoadsRef.current++
+    activeLoadIdsRef.current.add(requestId)
     setIsLoading(true)
     // Content is stale while a DIFFERENT folder is being loaded — the list
     // on screen belongs to somewhere else. Reloading the same folder (manual
@@ -263,7 +266,7 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
       // Same principle as the null-result path above: report, don't destroy.
       setError(loadError instanceof Error ? loadError.message : 'Failed to load the directory.')
     } finally {
-      activeLoadsRef.current--
+      activeLoadIdsRef.current.delete(requestId)
       if (requestId === loadRequestIdRef.current) {
         setIsLoading(false)
         // Success or failure, the in-flight switch is over: what remains on
@@ -273,7 +276,7 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
         // snapshot that may predate them, so one trailing reload settles it.
         // Only when nothing is still in flight — overlapping loads each get
         // their own snapshot, and the last one covers everything before it.
-        if (watcherReloadPendingRef.current && activeLoadsRef.current === 0) {
+        if (watcherReloadPendingRef.current && activeLoadIdsRef.current.size === 0) {
           watcherReloadPendingRef.current = false
           const path = loadedDirectoryPathRef.current
           if (path) {
@@ -303,7 +306,7 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
   // session currently on screen.
   const cancelLoad = useCallback(() => {
     loadRequestIdRef.current++
-    activeLoadsRef.current = Math.max(0, activeLoadsRef.current - 1)
+    activeLoadIdsRef.current.clear()
     setIsLoading(false)
     setContentStale(false)
   }, [])
@@ -364,7 +367,7 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
       return
     }
     return api.onDirectoryChanged(() => {
-      if (activeLoadsRef.current > 0) {
+      if (activeLoadIdsRef.current.size > 0) {
         watcherReloadPendingRef.current = true
         return
       }

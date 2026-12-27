@@ -70,26 +70,52 @@ describe('useDirectory', () => {
 
   it('cancelLoad supersedes an in-flight load without touching the session', async () => {
     const pending = deferred<DirectoryLoadResult>()
-    const api = makeApi({ loadDirectory: vi.fn(() => pending.promise) })
+    const watcherReload = deferred<DirectoryLoadResult>()
+    let loadCalls = 0
+    let directoryChanged: (() => void) | null = null
+    const api = makeApi({
+      loadDirectory: vi.fn(() => {
+        loadCalls += 1
+        if (loadCalls === 1) return Promise.resolve(ok([makeImage('/a/1.jpg')]))
+        return loadCalls === 2 ? pending.promise : watcherReload.promise
+      }),
+      onDirectoryChanged: vi.fn((callback: () => void) => {
+        directoryChanged = callback
+        return () => {}
+      }),
+    })
     const { result } = renderHook(() => useDirectory({ api }))
 
+    // First load succeeds and establishes the session.
+    await act(async () => {
+      void result.current.loadDirectory('/a')
+    })
+    expect(result.current.images).toHaveLength(1)
+
+    // A refresh goes in flight, then is cancelled.
     act(() => {
       void result.current.loadDirectory('/a')
     })
     expect(result.current.isLoading).toBe(true)
-
     act(() => {
       result.current.cancelLoad()
     })
     expect(result.current.isLoading).toBe(false)
-    expect(result.current.images).toEqual([])
+    expect(result.current.images).toHaveLength(1)
+
+    // The watcher must see no in-flight load after the cancel: a file event
+    // reloads immediately instead of being coalesced forever.
+    act(() => {
+      directoryChanged?.()
+    })
+    expect(result.current.isLoading).toBe(true)
 
     // The stale result must not land after the cancel.
     await act(async () => {
-      pending.resolve(ok([makeImage('/a/1.jpg')]))
+      pending.resolve(ok([makeImage('/a/2.jpg')]))
     })
-    expect(result.current.images).toEqual([])
-    expect(result.current.loadedDirectoryPath).toBe('')
+    expect(result.current.images).toHaveLength(1)
+    expect(result.current.loadedDirectoryPath).toBe('/a')
   })
   it('restores the last opened folder on startup when no file was passed', async () => {
     const images = [makeImage('/last/1.jpg')]

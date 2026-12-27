@@ -1372,7 +1372,7 @@ export default function App() {
                 Cancel
               </button>
               <button type="submit" className="empty-state-action">
-                Add to {selectedPaths.size}
+                Add to {selectedImages.length}
               </button>
             </div>
           </form>
@@ -1380,7 +1380,13 @@ export default function App() {
       ) : null}
       {isBatchRenameOpen ? (
         <Modal title="Rename sequence" onClose={() => setIsBatchRenameOpen(false)}>
-          <div className="batch-tags-form">
+          <form
+            className="batch-tags-form"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void handleBatchRename()
+            }}
+          >
             <label className="batch-rename-label">
               Sequence label (optional)
               <input
@@ -1395,8 +1401,8 @@ export default function App() {
               {batchRenamePreview.map((name) => (
                 <li key={name}>{name}</li>
               ))}
-              {selectedPaths.size > batchRenamePreview.length ? (
-                <li>… and {selectedPaths.size - batchRenamePreview.length} more</li>
+              {selectedImages.length > batchRenamePreview.length ? (
+                <li>… and {selectedImages.length - batchRenamePreview.length} more</li>
               ) : null}
             </ul>
             <div className="rename-actions">
@@ -1407,17 +1413,17 @@ export default function App() {
               >
                 Cancel
               </button>
-              <button type="button" className="empty-state-action" onClick={handleBatchRename}>
-                Rename {selectedPaths.size}
+              <button type="submit" className="empty-state-action">
+                Rename {selectedImages.length}
               </button>
             </div>
-          </div>
+          </form>
         </Modal>
       ) : null}
       {isBatchTrashOpen ? (
         <Modal title="Move to Trash" onClose={() => setIsBatchTrashOpen(false)}>
           <p className="batch-trash-text">
-            Move {selectedPaths.size} images to the Trash? They stay recoverable from the Trash.
+            Move {selectedImages.length} images to the Trash? They stay recoverable from the Trash.
           </p>
           <div className="rename-actions">
             <button

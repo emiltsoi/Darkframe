@@ -206,6 +206,8 @@ describe('App composition', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Rename sequence…' }))
     await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument())
+    // The confirm button is a submit inside the form, like the Batch Tags
+    // modal; happy-dom does not implement implicit Enter submission.
     fireEvent.click(screen.getByRole('button', { name: 'Rename 2' }))
     await waitFor(() => expect(api.renameFile).toHaveBeenCalledTimes(2))
     expect(api.renameFile).toHaveBeenNthCalledWith(1, '/a/1.jpg', '1 (1).jpg')

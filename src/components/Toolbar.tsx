@@ -95,14 +95,21 @@ function isRootDirectory(dirPath: string): boolean {
 // Windows so "C:" and "C:/work" are distinct targets.
 function breadcrumbSegments(dirPath: string): Array<{ path: string; label: string }> {
   if (dirPath.startsWith('\\\\') || dirPath.startsWith('//')) {
-    // UNC paths keep the // prefix on every segment so clicking one resolves;
-    // normalizing the prefix away would produce bare "/server" garbage.
+    // UNC paths keep the // prefix on every segment so clicking one resolves.
+    // The first segment is the share root (\\server\share): a bare hostname
+    // (//server) is not a readable directory on Windows, so it is never
+    // offered as its own click target.
     const parts = dirPath.replace(/\\/g, '/').split('/').filter(Boolean)
     const segments: Array<{ path: string; label: string }> = []
-    let acc = ''
-    for (const part of parts) {
-      acc = `${acc}/${part}`
-      segments.push({ path: `//${acc.slice(1)}`, label: part })
+    if (parts.length < 2) {
+      segments.push({ path: `//${parts[0]}`, label: parts[0] })
+      return segments
+    }
+    let acc = `//${parts[0]}/${parts[1]}`
+    segments.push({ path: acc, label: `${parts[0]}/${parts[1]}` })
+    for (let i = 2; i < parts.length; i++) {
+      acc = `${acc}/${parts[i]}`
+      segments.push({ path: acc, label: parts[i] })
     }
     return segments
   }
@@ -318,6 +325,27 @@ function Toolbar({
     }
   }, [showBreadcrumb])
 
+  // Edit mode is a transient affordance: an outside click, opening the typed
+  // path, or loading a different folder all return to the breadcrumb view.
+  useEffect(() => {
+    if (!pathEditing) return
+    const handlePointerOutside = (event: MouseEvent | PointerEvent) => {
+      if (pathBarRef.current && !pathBarRef.current.contains(event.target as Node)) {
+        setPathEditing(false)
+      }
+    }
+    document.addEventListener('mousedown', handlePointerOutside)
+    document.addEventListener('pointerdown', handlePointerOutside)
+    return () => {
+      document.removeEventListener('mousedown', handlePointerOutside)
+      document.removeEventListener('pointerdown', handlePointerOutside)
+    }
+  }, [pathEditing])
+
+  useEffect(() => {
+    setPathEditing(false)
+  }, [loadedDirectoryPath])
+
   if (isHidden) {
     return null
   }
@@ -449,7 +477,10 @@ function Toolbar({
           <button
             type="button"
             className="toolbar-path-btn"
-            onClick={onOpen}
+            onClick={() => {
+              onOpen()
+              setPathEditing(false)
+            }}
             aria-label="Open folder"
             title="Open typed path (Enter)"
           >
