@@ -145,6 +145,10 @@ export function useViewerTransform({
         y: cursorY - viewport.height / 2 - (fracY - 0.5) * newH,
       }
       const clamped = getClampedPicturePan(target, { width: newW, height: newH }, viewport)
+      // The fit-mode change that follows fires the pan-reset effect; handing
+      // it the anchored pan through pendingPanRef keeps the anchor instead of
+      // snapping back to centre on the first wheel tick.
+      pendingPanRef.current = clamped
       livePanRef.current = clamped
       setPicturePan(clamped)
       return
@@ -342,9 +346,10 @@ export function useViewerTransform({
           if (event.pointerType === 'mouse') {
             event.preventDefault()
           }
-        } else {
+        } else if (event.pointerType !== 'mouse') {
           // Nothing to pan: remember the touch origin so a horizontal swipe
-          // can navigate instead of doing nothing.
+          // can navigate instead of doing nothing. Mouse drags belong to
+          // drag/pan (and native drag-out), never to swipe navigation.
           swipeRef.current = {
             pointerId: event.pointerId,
             startX: event.clientX,
@@ -352,6 +357,9 @@ export function useViewerTransform({
           }
         }
       } else if (pointerState.activePointers.size === 2) {
+      // A second finger turns the gesture into a pinch: the armed swipe must
+      // not fire when the first finger lifts.
+      swipeRef.current = null
       if (dragStateRef.current.isDragging) {
         dragStateRef.current.isDragging = false
         dragStateRef.current.pointerId = null

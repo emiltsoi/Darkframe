@@ -236,6 +236,26 @@ describe('useViewerTransform unified pointer pan', () => {
     expect(onNavigatePrev).not.toHaveBeenCalled()
   })
 
+  it('mouse drag on a fitted image does not swipe-navigate', () => {
+    const onNavigateNext = vi.fn()
+    const { result, stage } = setup({}, { onNavigateNext })
+    result.current.onPointerDown(pointer({ currentTarget: stage, pointerType: 'mouse', clientX: 400, clientY: 300 }))
+    result.current.onPointerMove(pointer({ currentTarget: stage, pointerType: 'mouse', clientX: 250, clientY: 305 }))
+    result.current.onPointerUp(pointer({ currentTarget: stage, pointerType: 'mouse', clientX: 250, clientY: 305 }))
+    expect(onNavigateNext).not.toHaveBeenCalled()
+  })
+
+  it('pinch clears the armed swipe', () => {
+    const onNavigateNext = vi.fn()
+    const { result, stage } = setup({}, { onNavigateNext })
+    result.current.onPointerDown(pointer({ pointerId: 1, currentTarget: stage, clientX: 300, clientY: 300 }))
+    result.current.onPointerDown(pointer({ pointerId: 2, currentTarget: stage, clientX: 400, clientY: 300 }))
+    result.current.onPointerMove(pointer({ pointerId: 2, currentTarget: stage, clientX: 460, clientY: 300 }))
+    result.current.onPointerUp(pointer({ pointerId: 2, currentTarget: stage, clientX: 460, clientY: 300 }))
+    result.current.onPointerUp(pointer({ pointerId: 1, currentTarget: stage, clientX: 300, clientY: 300 }))
+    expect(onNavigateNext).not.toHaveBeenCalled()
+  })
+
   it('picture-mode drag updates DOM transform via rAF and commits pan state on pointerup', () => {
     const rafCallbacks: FrameRequestCallback[] = []
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {

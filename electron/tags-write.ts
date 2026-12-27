@@ -18,7 +18,13 @@ export function mergeTagsIntoIndex(existing: unknown, names: string[], tags: str
     }
     images[key] = { ...entry, tags: [...merged] }
   }
-  return { ...base, images, totalImages: Object.keys(images).length }
+  // Newly added tags must also join the curated list, or the Tag Filter
+  // modal (which reads curatedTags first) shows nothing after a batch tag.
+  const curated = new Set(base.curatedTags ?? [])
+  for (const tag of tags) {
+    curated.add(tag)
+  }
+  return { ...base, curatedTags: [...curated], images, totalImages: Object.keys(images).length }
 }
 
 function isTagIndexShape(value: unknown): value is TagIndex {

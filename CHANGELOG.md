@@ -5,95 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.9.0] - 2026-12-27
+## [Unreleased]
 
-UI/UX responsiveness pass, phase 2 — multi-select with batch operations,
-folder navigation, path suggestions, and a compact-mode overflow menu.
-
-### Added
-- **Multi-select and batch operations**: Ctrl/Cmd-click toggles a thumbnail,
-  Shift-click ranges from the anchor; a floating batch bar offers Copy, Add
-  tags…, Rename sequence… (`name (1..N).ext`), and Trash with a confirm
-  dialog. The info bar shows a selection chip; Escape collapses the set
-  before it exits fullscreen or picture mode; navigation outside the
-  filmstrip collapses the selection to the viewed image.
-- **Tag writing**: new `tags:add` IPC merges tags into the folder's
-  `_tags.json` (extension-less keys, matching the scanner's lookup), so
-  batch tagging persists and survives reloads.
-- **Breadcrumb navigation**: an up-one-level button and clickable path
-  segments inside the path bar (drive-root aware on Windows), using the
-  existing `getParentDirectory` helper.
-- **Path suggestions**: typing in the path bar filters recent folders into
-  a dropdown with arrow-key selection; Enter opens the highlighted row when
-  it differs from the typed text, otherwise loads the typed path.
-- **Compact toolbar overflow**: below 1100px the action group collapses into
-  a More menu (picture mode, tags, photo info, slideshow settings) driven by
-  `matchMedia`, keeping fullscreen, theme, and help visible.
-
-### Changed
-- Thumbnail cards show an inset accent outline when part of a multi-selection.
-
-## [1.8.0] - 2026-12-27
-
-UI/UX responsiveness pass, phase 1 — immersion affordances, gesture
-precision, load control, and keyboard coverage.
+UI/UX responsiveness pass in three phases (not yet built, smoke-tested, or
+tagged): contrast and notification stacking; immersion affordances, gesture
+precision, and load control; multi-select with batch operations, folder
+navigation, path suggestions, and a compact-mode overflow menu.
 
 ### Added
-- **Picture-mode exit pill**: fades in on pointer movement while picture mode
-  hides all chrome, so mouse users are not stranded on keyboard-only
-  knowledge; hides together with the auto-hidden cursor.
-- **Load cancel**: a Cancel button in the sidebar header supersedes the
-  in-flight folder load (request-id gating, session untouched); path-bar
-  Open/Browse/Open-picture buttons stay enabled during a load so a different
-  folder can be picked instead of waiting.
-- **Swipe navigation**: horizontal swipes flip images when the image fits and
-  cannot pan; coarse-pointer devices keep the edge chevrons visible instead
-  of hover-only.
-- **Theme picker popover**: the palette button opens a swatch menu (label,
-  description, active check, swatch dot on the button) instead of cycling
-  themes blind.
-- **Keyboard coverage**: the thumbnail listbox navigates with ArrowUp/Down
-  and Home/End via a roving focus index with `aria-activedescendant`; the
-  context menu focuses its first enabled item on open and cycles with
-  ArrowUp/Down/Home/End.
+- **Multi-select and batch operations**: Ctrl/Cmd-click toggles, Shift-click
+  ranges; batch bar offers Copy, Add tags (new `tags:add` IPC writing
+  `_tags.json`), Rename sequence with a confirmation dialog and live
+  preview, and Trash with confirmation. Escape collapses the selection first.
+- **Breadcrumb navigation**: up-one-level button and clickable folder
+  segments (UNC-aware) inside the path bar; the input swaps in on edit.
+- **Path suggestions**: recent-folder dropdown while typing, arrow-key
+  selection; plain Enter always opens the typed path.
+- **Picture-mode exit pill**, **load cancel**, **swipe navigation** with
+  coarse-pointer chevrons, **theme picker popover**, and **keyboard
+  coverage** for the thumbnail listbox and context menu.
+- **Compact toolbar overflow**: More menu below 1100px via `matchMedia`.
 
 ### Changed
-- **Ctrl+wheel zoom anchors to the cursor** — the image point under the
-  pointer stays fixed while zooming, matching the double-click contract.
-- **Pinch zoom commits once per frame** (rAF-coalesced) instead of
-  re-rendering the whole app on every pointermove.
-
-## [1.7.0] - 2026-12-27
-
-UI/UX responsiveness pass, phase 0 — contrast, notification stacking,
-platform-aware chrome, and layout degradation instead of clipping.
+- Ctrl+wheel zoom anchors to the cursor; pinch zoom commits once per frame.
+- Path-bar Open/Browse/Open-picture stay enabled during a load.
+- Selected thumbnails show an inset accent outline in multi-selection.
 
 ### Fixed
-- **WCAG AA muted text**: `--color-text-muted` lifted to `#7d8b9f` (Obsidian)
-  and `#7e7e87` (Darkroom); both now clear 4.5:1 against their canvases
-  (Mid-Gray already passed). A new theme test parses the stylesheet and
-  asserts AA for muted and secondary text in every theme.
-- **Notification stacking**: error banner, slideshow indicator, and toasts
-  now share one bottom-center column (`.notification-stack`, column-reverse)
-  instead of three overlapping fixed surfaces.
-- **Title bar padding**: the 140px caption-button reserve now applies only on
-  Windows (`html[data-platform="windows"]`, set from `userAgentData`); macOS
-  and Linux no longer lose the right edge or double up with the native bar.
-- **Info bar degradation**: metadata segments are classed and ellipsizable;
-  below a 620px viewer container the date and animated segments drop out
-  instead of being clipped with no indication.
-- **Thumbnail sizing**: the sidebar shrinks the thumbnail (and drops the
-  metadata column) when the chosen size exceeds the available width, instead
-  of squeezing the filename to zero at narrow widths.
-- **Empty folder double report**: an empty folder no longer raises both the
-  empty-state card and an identical error banner.
-
-### Changed
-- **Skeleton shimmer** moved from `background-position` to a transform-based
-  overlay sweep (compositor-only).
-- **Responsive breakpoints**: removed the unreachable `max-width: 800px` and
-  `600px` blocks (the window minimum is 960px); the 1100px toolbar wrap stays.
-
+- WCAG AA muted text in every theme, with an automated contrast assertion.
+- One stacking notification column for error/toast/slideshow messages.
+- Windows-only title-bar caption reserve; unreachable breakpoints removed.
+- Info-bar and thumbnail degradation instead of silent clipping.
+- Empty-folder double report; compositor-only skeleton shimmer.
 ## [1.6.0] - 2026-12-25
 
 Color & orientation accuracy, on-demand EXIF Photo Info, and daily workflow glue.

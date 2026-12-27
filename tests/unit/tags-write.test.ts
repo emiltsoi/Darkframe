@@ -7,7 +7,7 @@ describe('mergeTagsIntoIndex', () => {
     expect(index).toEqual({
       version: 1,
       totalImages: 1,
-      curatedTags: [],
+      curatedTags: ['nature'],
       images: { photo: { tags: ['nature'], ext: '.jpg', sizeKb: 0 } },
     })
   })
@@ -23,7 +23,7 @@ describe('mergeTagsIntoIndex', () => {
       },
     }
     const index = mergeTagsIntoIndex(existing, ['photo.jpg', 'new.webp'], ['sunset'])
-    expect(index.curatedTags).toEqual(['nature'])
+    expect(index.curatedTags).toEqual(['nature', 'sunset'])
     expect(index.images.other).toEqual({ tags: ['keep'], ext: '.png', sizeKb: 42 })
     expect(index.images.photo).toEqual({ tags: ['nature', 'sunset'], ext: '.jpg', sizeKb: 7 })
     expect(index.images.new).toEqual({ tags: ['sunset'], ext: '.webp', sizeKb: 0 })

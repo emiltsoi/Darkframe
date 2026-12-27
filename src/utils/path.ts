@@ -1,5 +1,15 @@
 export function getParentDirectory(filePath: string) {
   const normalizedPath = filePath.replace(/\\/g, '/')
+  if (normalizedPath.startsWith('//')) {
+    // UNC: \\server\share\photos -> \\server\share. The share root itself has
+    // no parent worth navigating to, so it is returned unchanged.
+    const parts = normalizedPath.split('/').filter(Boolean)
+    if (parts.length <= 2) {
+      return filePath
+    }
+    const parent = `//${parts.slice(0, -1).join('/')}`
+    return filePath.includes('\\') ? parent.replace(/\//g, '\\') : parent
+  }
   const lastSlashIndex = normalizedPath.lastIndexOf('/')
 
   if (lastSlashIndex < 0) {

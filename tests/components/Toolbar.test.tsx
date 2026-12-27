@@ -74,9 +74,56 @@ describe('Toolbar breadcrumb, suggestions, and overflow', () => {
     const listbox = screen.getByRole('listbox', { name: 'Folder suggestions' })
     expect(within(listbox).getAllByRole('option')).toHaveLength(2)
 
+    // Nothing is highlighted initially: the first ArrowDown takes the first
+    // row, the second the second.
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
     fireEvent.keyDown(input, { key: 'ArrowDown' })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onOpenRecentFolder).toHaveBeenLastCalledWith('/work/projects')
+  })
+
+  it('plain Enter opens the typed path even when a suggestion matches', () => {
+    const onOpen = vi.fn()
+    const onOpenRecentFolder = vi.fn()
+    render(
+      <Toolbar
+        {...baseProps}
+        onOpen={onOpen}
+        directoryPath="wo"
+        recentFolders={['/work/projects']}
+        onOpenRecentFolder={onOpenRecentFolder}
+      />,
+    )
+    const input = screen.getByLabelText('Folder path')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'wo' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onOpen).toHaveBeenCalledTimes(1)
+    expect(onOpenRecentFolder).not.toHaveBeenCalled()
+  })
+
+  it('swaps to the input on edit and back to breadcrumbs on Escape', () => {
+    render(<Toolbar {...baseProps} loadedDirectoryPath="/a/b" onNavigateToFolder={vi.fn()} />)
+    expect(screen.queryByRole('textbox', { name: 'Folder path' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit folder path' }))
+    expect(screen.getByRole('textbox', { name: 'Folder path' })).toBeInTheDocument()
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Folder path' }), { key: 'Escape' })
+    expect(screen.queryByRole('textbox', { name: 'Folder path' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the UNC prefix on breadcrumb segments for network shares', () => {
+    const onNavigateToFolder = vi.fn()
+    render(
+      <Toolbar {...baseProps} loadedDirectoryPath="\\\\server\\share\\photos" onNavigateToFolder={onNavigateToFolder} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'photos' }))
+    expect(onNavigateToFolder).toHaveBeenLastCalledWith('//server/share/photos')
+    expect(screen.getByRole('button', { name: 'Up one level' })).toBeEnabled()
+  })
+
+  it('disables up-one-level at a UNC share root', () => {
+    render(<Toolbar {...baseProps} loadedDirectoryPath="\\\\server\\share" onNavigateToFolder={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Up one level' })).toBeDisabled()
   })
 
   it('selects a theme from the popover', () => {

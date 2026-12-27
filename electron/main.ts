@@ -16,6 +16,7 @@ import { createScheduler } from './scheduler.js'
 import { createDirectoryWatcher } from './watcher.js'
 import { createPbimgHandler, createPbthumbHandler, createPbprevHandler } from './protocols.js'
 import { mergeTagsIntoIndex } from './tags-write.js'
+import { writeFileAtomic } from './fs-utils.js'
 import { readExifMetadata } from './exif.js'
 import { renameImageFile, trashImageFile } from './file-ops.js'
 
@@ -519,14 +520,21 @@ if (!gotTheLock) {
         return false
       }
       const tagsPath = path.join(directoryPath, '_tags.json')
+      let existing: unknown = null
       try {
-        let index: TagIndex
-        try {
-          index = mergeTagsIntoIndex(JSON.parse(await fs.readFile(tagsPath, 'utf-8')), validNames, validTags)
-        } catch {
-          index = mergeTagsIntoIndex(null, validNames, validTags)
+        existing = JSON.parse(await fs.readFile(tagsPath, 'utf-8'))
+      } catch (error) {
+        // Only a missing file means "start fresh". A locked share, an EBUSY,
+        // or corrupt JSON must abort rather than silently replace the
+        // user's existing tags with a brand-new index.
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          console.error('Failed to read tags index:', error)
+          return false
         }
-        await fs.writeFile(tagsPath, JSON.stringify(index, null, 2), 'utf-8')
+      }
+      try {
+        const index = mergeTagsIntoIndex(existing, validNames, validTags)
+        await writeFileAtomic(tagsPath, JSON.stringify(index, null, 2))
         return true
       } catch (error) {
         console.error('Failed to write tags index:', error)

@@ -6,6 +6,7 @@ import {
   CornerUpLeft,
   FolderOpen,
   MoreHorizontal,
+  Pencil,
   HelpCircle,
   History,
   Image as ImageIcon,
@@ -82,13 +83,29 @@ function getFolderName(dirPath: string): string {
 }
 
 function isRootDirectory(dirPath: string): boolean {
-  const normalized = dirPath.replace(/[\\/]+$/, '')
+  const normalized = dirPath.replace(/[\\/]+$/, '').replace(/\\/g, '/')
+  if (normalized.startsWith('//')) {
+    // A UNC share root (\\server\share) has no parent worth navigating to.
+    return normalized.split('/').filter(Boolean).length <= 2
+  }
   return normalized === '' || normalized === '/' || normalized === '\\' || /^[A-Za-z]:$/.test(normalized)
 }
 
 // Clickable prefix segments of the loaded folder, drive-root included on
 // Windows so "C:" and "C:/work" are distinct targets.
 function breadcrumbSegments(dirPath: string): Array<{ path: string; label: string }> {
+  if (dirPath.startsWith('\\\\') || dirPath.startsWith('//')) {
+    // UNC paths keep the // prefix on every segment so clicking one resolves;
+    // normalizing the prefix away would produce bare "/server" garbage.
+    const parts = dirPath.replace(/\\/g, '/').split('/').filter(Boolean)
+    const segments: Array<{ path: string; label: string }> = []
+    let acc = ''
+    for (const part of parts) {
+      acc = `${acc}/${part}`
+      segments.push({ path: `//${acc.slice(1)}`, label: part })
+    }
+    return segments
+  }
   const normalized = dirPath.replace(/\\/g, '/')
   const parts = normalized.split('/').filter(Boolean)
   const segments: Array<{ path: string; label: string }> = []
@@ -235,7 +252,11 @@ function Toolbar({
   const [isMoreOpen, setIsMoreOpen] = useState(false)
   const moreWrapRef = useRef<HTMLDivElement>(null)
   const [pathSuggestionsOpen, setPathSuggestionsOpen] = useState(false)
-  const [pathSuggestionIndex, setPathSuggestionIndex] = useState(0)
+  // -1 means "nothing highlighted": plain Enter must open the typed path,
+  // never whatever suggestion happens to match first.
+  const [pathSuggestionIndex, setPathSuggestionIndex] = useState(-1)
+  const [pathEditing, setPathEditing] = useState(false)
+  const showBreadcrumb = !pathEditing && Boolean(onNavigateToFolder && loadedDirectoryPath)
 
   const pathSuggestions = useMemo(() => {
     const query = directoryPath.trim().toLowerCase()
@@ -291,6 +312,12 @@ function Toolbar({
     }
   }, [pathSuggestionsOpen])
 
+  useEffect(() => {
+    if (showBreadcrumb) {
+      setPathSuggestionsOpen(false)
+    }
+  }, [showBreadcrumb])
+
   if (isHidden) {
     return null
   }
@@ -317,12 +344,12 @@ function Toolbar({
       ) : null}
 
       <div ref={pathBarRef} className="toolbar-path-bar">
-        {onNavigateToFolder && loadedDirectoryPath ? (
+        {showBreadcrumb && loadedDirectoryPath ? (
           <div className="toolbar-breadcrumb">
             <button
               type="button"
               className="toolbar-breadcrumb-up"
-              onClick={() => onNavigateToFolder(getParentDirectory(loadedDirectoryPath))}
+              onClick={() => onNavigateToFolder?.(getParentDirectory(loadedDirectoryPath))}
               disabled={isRootDirectory(loadedDirectoryPath)}
               aria-label="Up one level"
               title="Up one level"
@@ -335,57 +362,76 @@ function Toolbar({
                 type="button"
                 className="toolbar-breadcrumb-segment"
                 title={segment.path}
-                onClick={() => onNavigateToFolder(segment.path)}
+                onClick={() => onNavigateToFolder?.(segment.path)}
               >
                 {segment.label}
               </button>
             ))}
+            <button
+              type="button"
+              className="toolbar-breadcrumb-edit"
+              onClick={() => setPathEditing(true)}
+              aria-label="Edit folder path"
+              title="Edit folder path"
+            >
+              <Pencil size={13} strokeWidth={1.75} aria-hidden="true" />
+            </button>
           </div>
         ) : null}
-        <input
-          className="path-input"
-          value={directoryPath}
-          onChange={(event) => {
-            onDirectoryPathChange(event.target.value)
-            setPathSuggestionsOpen(true)
-            setPathSuggestionIndex(0)
-          }}
-          onFocus={() => setPathSuggestionsOpen(true)}
-          onKeyDown={(event) => {
-            if (pathSuggestionsOpen && pathSuggestions.length > 0) {
-              if (event.key === 'ArrowDown') {
-                event.preventDefault()
-                setPathSuggestionIndex((index) => (index + 1) % pathSuggestions.length)
-                return
-              }
-              if (event.key === 'ArrowUp') {
-                event.preventDefault()
-                setPathSuggestionIndex((index) => (index - 1 + pathSuggestions.length) % pathSuggestions.length)
-                return
-              }
-              if (event.key === 'Escape') {
-                setPathSuggestionsOpen(false)
-                return
-              }
-              if (event.key === 'Enter') {
-                const highlighted = pathSuggestions[pathSuggestionIndex]
-                if (highlighted && highlighted.toLowerCase() !== directoryPath.trim().toLowerCase()) {
+        {!showBreadcrumb ? (
+          <input
+            className="path-input"
+            value={directoryPath}
+            autoFocus={pathEditing}
+            onChange={(event) => {
+              onDirectoryPathChange(event.target.value)
+              setPathSuggestionsOpen(true)
+              setPathSuggestionIndex(-1)
+            }}
+            onFocus={() => setPathSuggestionsOpen(true)}
+            onKeyDown={(event) => {
+              if (pathSuggestionsOpen && pathSuggestions.length > 0) {
+                if (event.key === 'ArrowDown') {
                   event.preventDefault()
-                  setPathSuggestionsOpen(false)
-                  onOpenRecentFolder?.(highlighted)
+                  setPathSuggestionIndex((index) => (index < 0 ? 0 : (index + 1) % pathSuggestions.length))
                   return
                 }
+                if (event.key === 'ArrowUp') {
+                  event.preventDefault()
+                  setPathSuggestionIndex((index) =>
+                    index < 0 ? pathSuggestions.length - 1 : (index - 1 + pathSuggestions.length) % pathSuggestions.length,
+                  )
+                  return
+                }
+                if (event.key === 'Escape') {
+                  setPathSuggestionsOpen(false)
+                  return
+                }
+                if (event.key === 'Enter' && pathSuggestionIndex >= 0) {
+                  const highlighted = pathSuggestions[pathSuggestionIndex]
+                  if (highlighted) {
+                    event.preventDefault()
+                    setPathSuggestionsOpen(false)
+                    setPathEditing(false)
+                    onOpenRecentFolder?.(highlighted)
+                    return
+                  }
+                }
               }
-            }
-            if (event.key === 'Enter') {
-              onOpen()
-            }
-          }}
-          placeholder="Enter folder path or drop a folder here…"
-          aria-label="Folder path"
-          aria-autocomplete="list"
-          aria-expanded={pathSuggestionsOpen && pathSuggestions.length > 0}
-        />
+              if (event.key === 'Enter') {
+                onOpen()
+                setPathEditing(false)
+              }
+              if (event.key === 'Escape') {
+                setPathEditing(false)
+              }
+            }}
+            placeholder="Enter folder path or drop a folder here…"
+            aria-label="Folder path"
+            aria-autocomplete="list"
+            aria-expanded={pathSuggestionsOpen && pathSuggestions.length > 0}
+          />
+        ) : null}
         <div className="toolbar-path-actions">
           {hasRecentFolders ? (
             <button

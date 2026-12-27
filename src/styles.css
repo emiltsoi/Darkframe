@@ -320,9 +320,30 @@ html[data-platform="windows"] .titlebar {
 }
 
 .toolbar-breadcrumb-up:focus-visible,
-.toolbar-breadcrumb-segment:focus-visible {
+.toolbar-breadcrumb-segment:focus-visible,
+.toolbar-breadcrumb-edit:focus-visible {
   outline: 2px solid var(--focus-ring-color);
   outline-offset: 1px;
+}
+
+.toolbar-breadcrumb-edit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  flex-shrink: 0;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.toolbar-breadcrumb-edit:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
 }
 
 .toolbar-path-bar:hover {
@@ -970,7 +991,6 @@ html[data-platform="windows"] .titlebar {
   display: flex;
   flex-direction: column;
   background: var(--color-bg-canvas);
-  container-type: inline-size;
 }
 
 .viewer-stage {
@@ -1516,6 +1536,10 @@ html[data-platform="windows"] .titlebar {
   font-size: var(--font-size-xs);
   flex-shrink: 0;
   overflow: hidden;
+  /* Container for the info bar's own degradation rules. Kept off
+     .viewer-panel so the fixed-position picture-mode stage inside it is not
+     captured by the container's layout containment. */
+  container-type: inline-size;
 }
 
 .viewer-info-bar-hidden {
@@ -2943,6 +2967,31 @@ html[data-platform="windows"] .titlebar {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.batch-rename-label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.batch-rename-preview {
+  margin: 0;
+  padding: 8px 10px;
+  list-style: none;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-canvas);
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 160px;
+  overflow-y: auto;
 }
 
 .batch-trash-text {

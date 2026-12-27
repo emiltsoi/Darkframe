@@ -138,6 +138,8 @@ export default function App() {
   const [isBatchTagsOpen, setIsBatchTagsOpen] = useState(false)
   const [batchTagsInput, setBatchTagsInput] = useState('')
   const [isBatchTrashOpen, setIsBatchTrashOpen] = useState(false)
+  const [isBatchRenameOpen, setIsBatchRenameOpen] = useState(false)
+  const [renameSequenceLabel, setRenameSequenceLabel] = useState('')
   const [slideshowConfig, setSlideshowConfig] = usePersistedState<SlideshowConfig>(
     'slideshowConfig',
     DEFAULT_SLIDESHOW_CONFIG,
@@ -516,30 +518,59 @@ export default function App() {
   // Multi-select: Ctrl/Cmd-click toggles, Shift-click ranges from the anchor,
   // plain click collapses to a single selection. Navigation anywhere else
   // collapses the set back to the viewed image (effect below).
+  // Latest-value refs keep the callback referentially stable across metadata
+  // streaming batches, preserving the memoized filmstrip items.
+  const filteredImagesRef = useRef(filteredImages)
+  const imagesListRef = useRef(images)
+  const anchorPathRef = useRef(anchorPath)
+  const selectedPathsRef = useRef(selectedPaths)
+  const selectedIndexRef = useRef(selectedIndex)
+  const selectionIntentRef = useRef(false)
+  useEffect(() => {
+    filteredImagesRef.current = filteredImages
+    imagesListRef.current = images
+    anchorPathRef.current = anchorPath
+    selectedPathsRef.current = selectedPaths
+    selectedIndexRef.current = selectedIndex
+  })
   const handleSelectImage = useCallback(
     (index: number, event?: ReactMouseEvent<HTMLButtonElement>) => {
-      const image = filteredImages[index]
+      const list = filteredImagesRef.current
+      const image = list[index]
       if (!image) return
-      const absoluteIndex = images.findIndex((img) => img.path === image.path)
+      const absoluteIndex = imagesListRef.current.findIndex((img) => img.path === image.path)
       if (event?.ctrlKey || event?.metaKey) {
-        setSelectedPaths((prev) => {
-          const next = new Set(prev)
-          if (next.has(image.path)) {
-            next.delete(image.path)
-          } else {
-            next.add(image.path)
+        selectionIntentRef.current = true
+        const next = new Set(selectedPathsRef.current)
+        let nextActive = absoluteIndex
+        if (next.has(image.path)) {
+          next.delete(image.path)
+          // Deselecting keeps the viewer where it is; deselecting the active
+          // image hands the active slot to a remaining member instead of
+          // stranding the viewer on a deselected photo.
+          nextActive = selectedIndexRef.current
+          if (selectedIndexRef.current === absoluteIndex) {
+            const remaining = list.find((candidate) => next.has(candidate.path))
+            nextActive = remaining
+              ? imagesListRef.current.findIndex((candidate) => candidate.path === remaining.path)
+              : absoluteIndex
           }
-          return next
-        })
+        } else {
+          next.add(image.path)
+          nextActive = absoluteIndex
+        }
+        setSelectedPaths(next)
         setAnchorPath(image.path)
-        if (absoluteIndex >= 0) setSelectedIndex(absoluteIndex)
+        if (nextActive >= 0) setSelectedIndex(nextActive)
         return
       }
-      if (event?.shiftKey && anchorPath) {
-        const anchorIndex = filteredImages.findIndex((img) => img.path === anchorPath)
+      if (event?.shiftKey) {
+        const anchor = anchorPathRef.current
+        const anchorIndex = anchor ? list.findIndex((img) => img.path === anchor) : -1
         if (anchorIndex >= 0) {
+          selectionIntentRef.current = true
           const [from, to] = anchorIndex <= index ? [anchorIndex, index] : [index, anchorIndex]
-          setSelectedPaths(new Set(filteredImages.slice(from, to + 1).map((img) => img.path)))
+          setSelectedPaths(new Set(list.slice(from, to + 1).map((img) => img.path)))
           if (absoluteIndex >= 0) setSelectedIndex(absoluteIndex)
           return
         }
@@ -548,13 +579,19 @@ export default function App() {
       setAnchorPath(image.path)
       if (absoluteIndex >= 0) setSelectedIndex(absoluteIndex)
     },
-    [filteredImages, images, anchorPath, setSelectedIndex],
+    [setSelectedIndex],
   )
 
   // Keyboard/mouse navigation outside the filmstrip collapses the selection
   // to whatever image is now on screen.
   useEffect(() => {
     if (!selectedImage) return
+    // A Ctrl/Shift toggle is intentional even when it leaves the active
+    // image deselected — only navigation collapses the set.
+    if (selectionIntentRef.current) {
+      selectionIntentRef.current = false
+      return
+    }
     if (selectedPaths.size === 0 || !selectedPaths.has(selectedImage.path)) {
       setSelectedPaths(new Set([selectedImage.path]))
       setAnchorPath(selectedImage.path)
@@ -575,6 +612,7 @@ export default function App() {
 
   const handleBatchRename = useCallback(async () => {
     if (selectedImages.length === 0) return
+    const label = renameSequenceLabel.trim()
     const sorted = [...selectedImages].sort((a, b) => a.name.localeCompare(b.name))
     let renamed = 0
     let firstNewPath: string | null = null
@@ -582,17 +620,30 @@ export default function App() {
       const dot = image.name.lastIndexOf('.')
       const base = dot > 0 ? image.name.slice(0, dot) : image.name
       const ext = dot > 0 ? image.name.slice(dot) : ''
-      const result = await api?.renameFile?.(image.path, `${base} (${i + 1})${ext}`)
+      const nextName = label ? `${base} ${label} (${i + 1})${ext}` : `${base} (${i + 1})${ext}`
+      const result = await api?.renameFile?.(image.path, nextName)
       if (result?.ok) {
         renamed++
         if (firstNewPath === null) firstNewPath = result.newPath
       }
     }
+    setIsBatchRenameOpen(false)
     showToast(renamed > 0 ? `Renamed ${renamed} image${renamed === 1 ? '' : 's'}` : 'Rename failed')
     if (loadedDirectoryPath) {
       void loadDirectory(loadedDirectoryPath, firstNewPath ?? undefined)
     }
-  }, [api, loadedDirectoryPath, loadDirectory, selectedImages, showToast])
+  }, [api, loadedDirectoryPath, loadDirectory, renameSequenceLabel, selectedImages, showToast])
+
+  const batchRenamePreview = useMemo(() => {
+    const sorted = [...selectedImages].sort((a, b) => a.name.localeCompare(b.name))
+    const label = renameSequenceLabel.trim()
+    return sorted.slice(0, 5).map((image, i) => {
+      const dot = image.name.lastIndexOf('.')
+      const base = dot > 0 ? image.name.slice(0, dot) : image.name
+      const ext = dot > 0 ? image.name.slice(dot) : ''
+      return label ? `${base} ${label} (${i + 1})${ext}` : `${base} (${i + 1})${ext}`
+    })
+  }, [renameSequenceLabel, selectedImages])
 
   const handleBatchTrash = useCallback(async () => {
     if (selectedImages.length === 0) return
@@ -739,7 +790,14 @@ export default function App() {
       // toggled the slideshow and arrows flipped images invisibly behind
       // open modals, and Escape both closed the dialog AND exited picture
       // mode in one press.)
-      const anyModalOpen = isHelpOpen || isSlideshowConfigOpen || isTagFilterOpen || renameTarget !== null
+      const anyModalOpen =
+        isHelpOpen ||
+        isSlideshowConfigOpen ||
+        isTagFilterOpen ||
+        renameTarget !== null ||
+        isBatchTagsOpen ||
+        isBatchTrashOpen ||
+        isBatchRenameOpen
 
       // Handle Ctrl+C / Cmd+C before shouldIgnoreKeyEvent (which filters out
       // ctrlKey/metaKey). Yield to text inputs and active text selections.
@@ -895,11 +953,17 @@ export default function App() {
   // restore on any movement.
   const [isCursorHidden, setIsCursorHidden] = useState(false)
   const isCursorHiddenRef = useRef(false)
+  // Picture mode hides every affordance; the exit pill fades in on pointer
+  // movement (armed inside the throttled cursor listener below) so mouse
+  // users are not stranded on keyboard-only knowledge.
+  const [showModeExit, setShowModeExit] = useState(false)
+  const modeExitTimerRef = useRef(0)
   const isImmersive = isFullscreen || isPictureMode || isSlideshowPlaying
   useEffect(() => {
     if (!isImmersive) {
       isCursorHiddenRef.current = false
       setIsCursorHidden(false)
+      setShowModeExit(false)
       return
     }
     let timer = 0
@@ -920,6 +984,13 @@ export default function App() {
       if (now - lastArmedAt >= 250) {
         lastArmedAt = now
         scheduleHide()
+        // The picture-mode exit pill rides the same throttled movement
+        // listener instead of arming its own unthrottled one.
+        if (isPictureMode) {
+          setShowModeExit(true)
+          window.clearTimeout(modeExitTimerRef.current)
+          modeExitTimerRef.current = window.setTimeout(() => setShowModeExit(false), 1800)
+        }
       }
     }
     lastArmedAt = Date.now()
@@ -928,29 +999,9 @@ export default function App() {
     return () => {
       window.removeEventListener('mousemove', onMouseMove)
       window.clearTimeout(timer)
-    }
-  }, [isImmersive])
-
-  // Picture mode hides every affordance; the exit pill fades in on pointer
-  // movement so mouse users are not stranded on keyboard-only knowledge.
-  const [showModeExit, setShowModeExit] = useState(false)
-  const modeExitTimerRef = useRef(0)
-  useEffect(() => {
-    if (!isPictureMode) {
-      setShowModeExit(false)
-      return
-    }
-    const onMove = () => {
-      setShowModeExit(true)
-      window.clearTimeout(modeExitTimerRef.current)
-      modeExitTimerRef.current = window.setTimeout(() => setShowModeExit(false), 1800)
-    }
-    window.addEventListener('mousemove', onMove)
-    return () => {
-      window.removeEventListener('mousemove', onMove)
       window.clearTimeout(modeExitTimerRef.current)
     }
-  }, [isPictureMode])
+  }, [isImmersive, isPictureMode])
 
   // Slideshow state feedback: a persistent quiet pill while playing, and a
   // brief "paused" flash when stopped — otherwise in fullscreen there is no
@@ -1206,7 +1257,7 @@ export default function App() {
           <button type="button" className="batch-bar-btn" onClick={() => setIsBatchTagsOpen(true)}>
             Add tags…
           </button>
-          <button type="button" className="batch-bar-btn" onClick={handleBatchRename}>
+          <button type="button" className="batch-bar-btn" onClick={() => setIsBatchRenameOpen(true)}>
             Rename sequence…
           </button>
           <button type="button" className="batch-bar-btn batch-bar-btn-danger" onClick={() => setIsBatchTrashOpen(true)}>
@@ -1297,7 +1348,13 @@ export default function App() {
       />
       {isBatchTagsOpen ? (
         <Modal title="Add tags" onClose={() => setIsBatchTagsOpen(false)}>
-          <div className="batch-tags-form">
+          <form
+            className="batch-tags-form"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void handleBatchTags()
+            }}
+          >
             <input
               className="rename-input"
               value={batchTagsInput}
@@ -1314,8 +1371,44 @@ export default function App() {
               >
                 Cancel
               </button>
-              <button type="button" className="empty-state-action" onClick={handleBatchTags}>
+              <button type="submit" className="empty-state-action">
                 Add to {selectedPaths.size}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      ) : null}
+      {isBatchRenameOpen ? (
+        <Modal title="Rename sequence" onClose={() => setIsBatchRenameOpen(false)}>
+          <div className="batch-tags-form">
+            <label className="batch-rename-label">
+              Sequence label (optional)
+              <input
+                className="rename-input"
+                value={renameSequenceLabel}
+                onChange={(event) => setRenameSequenceLabel(event.target.value)}
+                placeholder="none"
+                autoFocus
+              />
+            </label>
+            <ul className="batch-rename-preview">
+              {batchRenamePreview.map((name) => (
+                <li key={name}>{name}</li>
+              ))}
+              {selectedPaths.size > batchRenamePreview.length ? (
+                <li>… and {selectedPaths.size - batchRenamePreview.length} more</li>
+              ) : null}
+            </ul>
+            <div className="rename-actions">
+              <button
+                type="button"
+                className="empty-state-action empty-state-action-secondary"
+                onClick={() => setIsBatchRenameOpen(false)}
+              >
+                Cancel
+              </button>
+              <button type="button" className="empty-state-action" onClick={handleBatchRename}>
+                Rename {selectedPaths.size}
               </button>
             </div>
           </div>

@@ -205,6 +205,8 @@ describe('App composition', () => {
     expect(screen.getByLabelText('Selection size')).toHaveTextContent('2 selected')
 
     fireEvent.click(screen.getByRole('button', { name: 'Rename sequence…' }))
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Rename 2' }))
     await waitFor(() => expect(api.renameFile).toHaveBeenCalledTimes(2))
     expect(api.renameFile).toHaveBeenNthCalledWith(1, '/a/1.jpg', '1 (1).jpg')
     expect(api.renameFile).toHaveBeenNthCalledWith(2, '/a/2.jpg', '2 (2).jpg')
@@ -253,6 +255,23 @@ describe('App composition', () => {
     await waitFor(() =>
       expect(within(screen.getByRole('toolbar', { name: 'Batch actions' })).getByText('2 selected')).toBeInTheDocument(),
     )
+  })
+
+  it('ctrl-clicking another image deselects it without collapsing the set', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    const first = document.getElementById('thumbnail-option-0') as HTMLElement
+    const second = document.getElementById('thumbnail-option-1') as HTMLElement
+    fireEvent.click(second, { ctrlKey: true })
+    await waitFor(() => expect(screen.getByRole('toolbar', { name: 'Batch actions' })).toBeInTheDocument())
+
+    // Ctrl-click the other member: it leaves the set and the set stays put.
+    fireEvent.click(first, { ctrlKey: true })
+    await waitFor(() =>
+      expect(screen.queryByRole('toolbar', { name: 'Batch actions' })).not.toBeInTheDocument(),
+    )
+    expect(screen.getByLabelText('Image position')).toHaveTextContent('2 / 2')
   })
 
   it('switches theme, persists it, updates dataset.theme, and syncs title bar theme', async () => {
@@ -550,6 +569,7 @@ describe('App composition', () => {
     const copyMock = api.copyImageToClipboard as unknown as ReturnType<typeof vi.fn>
     copyMock.mockClear()
 
+    fireEvent.click(screen.getByRole('button', { name: 'Edit folder path' }))
     const pathInput = screen.getByRole('textbox', { name: 'Folder path' })
     pathInput.focus()
     fireEvent.keyDown(pathInput, { key: 'c', ctrlKey: true })
