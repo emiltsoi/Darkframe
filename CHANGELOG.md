@@ -5,12 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.7.0] - 2026-12-27
 
-UI/UX responsiveness pass in three phases (not yet built, smoke-tested, or
-tagged): contrast and notification stacking; immersion affordances, gesture
-precision, and load control; multi-select with batch operations, folder
-navigation, path suggestions, and a compact-mode overflow menu.
+UI/UX responsiveness and workflow pass: WCAG AA contrast and stacked notifications; immersion affordances, cursor-anchored zoom, and load cancellation; multi-select batch operations, breadcrumb navigation, path suggestions, and compact toolbar overflow.
 
 ### Added
 - **Multi-select and batch operations**: Ctrl/Cmd-click toggles, Shift-click
@@ -37,6 +34,7 @@ navigation, path suggestions, and a compact-mode overflow menu.
 - Windows-only title-bar caption reserve; unreachable breakpoints removed.
 - Info-bar and thumbnail degradation instead of silent clipping.
 - Empty-folder double report; compositor-only skeleton shimmer.
+
 ## [1.6.0] - 2026-12-25
 
 Color & orientation accuracy, on-demand EXIF Photo Info, and daily workflow glue.
