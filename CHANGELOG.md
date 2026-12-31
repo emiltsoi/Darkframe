@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2027-01-01
+
+Keyboard-first tagging system.
+
+### Added
+- **Quick Tag Editor (`T`)**: one unified control for the active photo and for
+  multi-selections — solid chips for tags every target carries, dashed `k/N`
+  partial chips for tags only some carry (chip body promotes to all, `×`
+  removes), an upward autocomplete sorted by folder usage, and full keyboard
+  ergonomics (`Tab`/`Enter`/comma to commit, `Backspace` on empty input to
+  remove the last chip, `Esc` to dismiss). No backdrop: the photo stays
+  unobstructed while tagging.
+- **Tag Filter upgrades (`Shift+T`)**: live per-tag counts for the loaded
+  folder, an **Untagged** filter mode (with checkboxes that switch back to AND
+  on click), auto-focused search, and a Clear action that also resets the mode.
+- **`Ctrl+A`** selects every filtered image in the filmstrip.
+- **Instant-save tagging**: every add/remove writes `_tags.json` atomically
+  through a per-directory serialized queue and returns the updated index
+  straight into React state — no folder rescan, and the directory watcher
+  suppresses its own writes so no redundant reload fires.
+- **Rename synchronization**: renaming a file (`F2` or batch sequence)
+  migrates its `_tags.json` entry to the new name automatically.
+- New entry points: `Edit tags…` in the right-click menu and a quiet `+`
+  button in the viewer status bar.
+
 ## [1.7.3] - 2027-01-01
 
 Sharpen strength slider.

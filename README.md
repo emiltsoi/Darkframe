@@ -1,6 +1,6 @@
 # Picture Browser
 
-![Version](https://img.shields.io/badge/version-1.7.3-blue)
+![Version](https://img.shields.io/badge/version-1.8.0-blue)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 Picture Browser is a fast desktop image viewer built with Electron, React, TypeScript, and Vite. It is designed for quick browsing of large local folders and Windows network shares, with disk-cached previews, background warming, thumbnail navigation, fullscreen viewing, and precise zoom/pan control.
@@ -12,6 +12,18 @@ Picture Browser is a fast desktop image viewer built with Electron, React, TypeS
 | Darkroom theme (warm amber on neutral carbon) | Mid-Gray theme & Controls overlay |
 | --- | --- |
 | ![Picture Browser — Darkroom theme](docs/screenshots/darkroom.png) | ![Picture Browser — Controls overlay](docs/screenshots/controls-midgray.png) |
+
+### Tagging & sharpening
+
+| Quick Tag Editor (`T`) with autocomplete | Multi-selection: solid + partial `k/N` chips |
+| --- | --- |
+| ![Picture Browser — Quick Tag Editor](docs/screenshots/tag-editor.png) | ![Picture Browser — multi-select tag chips](docs/screenshots/tag-editor-multi.png) |
+
+| Tag filter with live counts and Untagged mode | Sharpen strength popover |
+| --- | --- |
+| ![Picture Browser — tag filter](docs/screenshots/tag-filter.png) | ![Picture Browser — sharpen popover](docs/screenshots/sharpen-popover.png) |
+
+Captured against the installed binary with `node scripts/screenshots.cjs`.
 
 ## Download
 
@@ -44,7 +56,8 @@ Grab the latest installer from [GitHub Releases](https://github.com/emiltsoi/Pic
 - Recent folders in the File menu, path bar history popover, and empty state
 - Right-click context menu & daily file actions: copy image (`Ctrl+C`, EXIF-rotated), copy file path, reveal in Explorer, validated rename (`F2`), recoverable Move to Trash (`Del`), and native drag-out to other apps
 - Sort by name, file size, resolution, or modified date, ascending/descending
-- Tag filtering with AND/OR matching and clickable tag chips in the viewer status bar
+- Tag filtering with AND/OR/Untagged matching, live per-tag counts, and clickable tag chips in the viewer status bar
+- Keyboard-first tagging: `T` opens the Quick Tag Editor for the active photo or the whole multi-selection (solid + partial `k/N` chips, usage-sorted autocomplete, comma/Tab/Enter commits), `Shift+T` opens the tag filter, and every add/remove writes `_tags.json` atomically and updates in memory — no rescan; renaming a file migrates its tags automatically
 - Session persistence: window position, theme, sidebar width/collapse state, last folder, sort order, thumbnail size, and fit mode all survive restarts
 
 **Viewing**
@@ -106,6 +119,9 @@ Animated GIF and animated WebP files are displayed through Chromium's native ima
 | 1 / 2 / 3 / 4 | Actual size / fit width / fit height / fit screen |
 | I | Toggle Photo Info (EXIF metadata) drawer |
 | S | Toggle sharpen (main canvas image) |
+| T | Quick Tag Editor for the active photo or selection |
+| Shift + T | Open the tag filter |
+| Ctrl + A | Select all filtered images |
 | / | Expand sidebar and focus filename filter |
 | Ctrl + C | Copy image to clipboard (EXIF-rotated) |
 | F2 | Rename current image |
