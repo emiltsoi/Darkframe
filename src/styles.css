@@ -136,6 +136,7 @@
    nodes of a large album. The picture-mode stage and .viewer-tags keep their
    own scrollbar-hiding rules further down. */
 .thumbnail-list,
+.grid-scroll,
 .viewer-stage,
 .exif-panel-body,
 .help-dialog,
@@ -145,6 +146,7 @@
 }
 
 .thumbnail-list::-webkit-scrollbar,
+.grid-scroll::-webkit-scrollbar,
 .viewer-stage::-webkit-scrollbar,
 .exif-panel-body::-webkit-scrollbar,
 .help-dialog::-webkit-scrollbar,
@@ -154,6 +156,7 @@
 }
 
 .thumbnail-list::-webkit-scrollbar-track,
+.grid-scroll::-webkit-scrollbar-track,
 .viewer-stage::-webkit-scrollbar-track,
 .exif-panel-body::-webkit-scrollbar-track,
 .help-dialog::-webkit-scrollbar-track,
@@ -162,6 +165,7 @@
 }
 
 .thumbnail-list::-webkit-scrollbar-thumb,
+.grid-scroll::-webkit-scrollbar-thumb,
 .viewer-stage::-webkit-scrollbar-thumb,
 .exif-panel-body::-webkit-scrollbar-thumb,
 .help-dialog::-webkit-scrollbar-thumb,
@@ -171,6 +175,7 @@
 }
 
 .thumbnail-list::-webkit-scrollbar-thumb:hover,
+.grid-scroll::-webkit-scrollbar-thumb:hover,
 .viewer-stage::-webkit-scrollbar-thumb:hover,
 .exif-panel-body::-webkit-scrollbar-thumb:hover,
 .help-dialog::-webkit-scrollbar-thumb:hover,
@@ -1008,6 +1013,378 @@ html[data-platform="windows"] .titlebar {
 .thumbnail-tag-more {
   font-size: 10px;
   color: var(--color-text-muted);
+}
+
+/* Grid View (Contact Sheet) — geometry constants live in src/utils/grid.ts:
+   GRID_GAP = 8px (the .grid-window gap below must match) and
+   TILE_TEXT_HEIGHT = 18px (.grid-tile column gap 2px + .grid-tile-name 16px).
+   All colors come from theme tokens, so obsidian/darkroom/midgray are covered
+   by this single block. */
+.grid-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--color-bg-canvas);
+}
+
+.grid-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+  height: 36px;
+  padding: 0 var(--spacing-md);
+  border-bottom: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-chrome);
+  flex-shrink: 0;
+}
+
+.grid-header-left {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  min-width: 0;
+}
+
+.grid-status {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.grid-cancel-btn {
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-surface);
+  color: var(--color-text-secondary);
+  font-size: 10px;
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.grid-cancel-btn:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.grid-cancel-btn:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.grid-header-right {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  flex-shrink: 0;
+}
+
+.grid-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.grid-search-icon {
+  position: absolute;
+  left: 8px;
+  color: var(--color-text-muted);
+  pointer-events: none;
+}
+
+.grid-search-input {
+  width: 170px;
+  height: 24px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  padding: 0 24px 0 26px;
+  font-size: var(--font-size-xs);
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.grid-search-input::placeholder {
+  color: var(--color-text-muted);
+}
+
+.grid-search-input:hover {
+  border-color: var(--color-border-strong);
+}
+
+.grid-search-input:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+  background: var(--color-bg-elevated);
+}
+
+.grid-search-clear {
+  position: absolute;
+  right: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  transition: color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.grid-search-clear:hover {
+  color: var(--color-text-primary);
+  background: var(--color-bg-hover);
+}
+
+.grid-search-clear:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+/* Density segmented control (S | M | L) */
+.grid-density {
+  display: inline-flex;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-surface);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.grid-density-btn {
+  height: 24px;
+  min-width: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-left: 1px solid var(--color-border-subtle);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 1;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.grid-density-btn:first-child {
+  border-left: 0;
+}
+
+.grid-density-btn:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.grid-density-btn-active {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.grid-density-btn:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+
+.grid-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: var(--spacing-sm);
+  outline: none;
+}
+
+.grid-spacer {
+  position: relative;
+  width: 100%;
+}
+
+.grid-window {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  display: grid;
+  /* Must equal GRID_GAP in src/utils/grid.ts. */
+  gap: 8px;
+  will-change: transform;
+}
+
+.grid-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  border-radius: var(--radius-md);
+  outline: 2px solid transparent;
+  outline-offset: -2px;
+  transition: background-color var(--transition-fast), outline-color var(--transition-fast);
+}
+
+.grid-tile:hover {
+  background: var(--color-bg-hover);
+}
+
+.grid-tile-selected {
+  outline-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.grid-tile-selected:hover {
+  background: var(--color-accent-soft);
+}
+
+.grid-tile-multi-selected {
+  box-shadow: inset 0 0 0 1px var(--color-accent-border);
+}
+
+/* Dark inset surface for the image well: constant height per density, set
+   inline from the geometry module. object-fit: contain never crops. */
+.grid-tile-thumb-wrap {
+  position: relative;
+  width: 100%;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-canvas);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.grid-tile-image {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+/* Tag chips overlay the well's bottom edge so the tile height never depends
+   on tag presence; solid elevated background keeps them readable on photos. */
+.grid-tile-tags {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: 4px;
+  display: flex;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.grid-tile-tags .thumbnail-tag {
+  background: var(--color-bg-elevated);
+  max-width: 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.grid-tile-check {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent-strong);
+  color: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+
+.grid-tile-name {
+  height: 16px;
+  line-height: 16px;
+  padding: 0 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+
+.grid-tile-selected .grid-tile-name {
+  color: var(--color-text-primary);
+}
+
+/* Loading skeletons: the shared .skeleton sweep is compositor-only. */
+.grid-tile-skeleton .grid-tile-thumb-wrap {
+  background: var(--color-bg-elevated);
+}
+
+/* Filtered-empty recovery card */
+.grid-empty {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+}
+
+.grid-empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  max-width: 380px;
+  padding: 28px 24px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-surface);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.22);
+}
+
+.grid-empty-card h1 {
+  margin: 0 0 6px;
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+}
+
+.grid-empty-card p {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.grid-empty-clear {
+  margin-top: 14px;
+  height: 28px;
+  padding: 0 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-accent-border);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.grid-empty-clear:hover {
+  border-color: var(--color-accent);
+}
+
+.grid-empty-clear:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
 }
 
 /* Viewer Panel & Stage */

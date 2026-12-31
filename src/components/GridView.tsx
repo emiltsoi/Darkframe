@@ -1,0 +1,462 @@
+import type { ImageItem, TagIndex } from '../types'
+import type { GridDensity } from '../utils/grid'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type RefObject,
+} from 'react'
+import { Check, Search, X } from 'lucide-react'
+import { getTagEntry } from '../utils/tags'
+import { getThumbnailUrl } from '../utils/urls'
+import {
+  computeGridMetrics,
+  computeVisibleRows,
+  GRID_DENSITY_ORDER,
+  GRID_GAP,
+  TILE_TEXT_HEIGHT,
+} from '../utils/grid'
+
+interface GridViewProps {
+  images: ImageItem[]
+  selectedIndex: number
+  selectedPaths: Set<string>
+  tagIndex: TagIndex | null
+  density: GridDensity
+  searchQuery: string
+  onSearchQueryChange: (q: string) => void
+  gridSearchRef: RefObject<HTMLInputElement>
+  isLoading: boolean
+  // True only when the in-flight load is for a DIFFERENT folder — the content
+  // on screen belongs elsewhere, so skeletons replace it. False for
+  // same-folder reloads: the content stays truthful and visible.
+  contentStale: boolean
+  onSelectImage: (index: number, mods: { ctrlKey: boolean; shiftKey: boolean }) => void
+  onOpenImage: (index: number) => void
+  onItemContextMenu: (image: ImageItem, event: ReactMouseEvent) => void
+  onItemDragStart: (image: ImageItem) => void
+  onDensityChange: (density: GridDensity) => void
+  onClearFilters: () => void
+  onLayoutChange: (layout: { columns: number; rowStep: number; viewportHeight: number }) => void
+  /**
+   * Optional beyond the App contract: the header's Cancel button (mirroring
+   * Sidebar's) needs a callback to be honest. Rendered only while
+   * isLoading && contentStale when this is wired.
+   */
+  onCancelLoad?: () => void
+  /**
+   * Optional beyond the App contract: the unfiltered folder total, so the
+   * header can read "12 of 500" while a search query narrows the grid.
+   * Falls back to the filtered count alone when absent.
+   */
+  totalImageCount?: number
+}
+
+const DENSITY_LABELS: Record<GridDensity, string> = {
+  small: 'Small tiles',
+  medium: 'Medium tiles',
+  large: 'Large tiles',
+}
+
+const DENSITY_SHORT: Record<GridDensity, string> = {
+  small: 'S',
+  medium: 'M',
+  large: 'L',
+}
+
+interface GridTileProps {
+  image: ImageItem
+  index: number
+  isSelected: boolean
+  isMultiSelected: boolean
+  thumbHeight: number
+  onSelect: (index: number, mods: { ctrlKey: boolean; shiftKey: boolean }) => void
+  onOpen: (index: number) => void
+  tagIndex: TagIndex | null
+  onContextMenu: (image: ImageItem, event: ReactMouseEvent) => void
+  onDragStart: (image: ImageItem) => void
+}
+
+const GridTile = memo(function GridTile({
+  image,
+  index,
+  isSelected,
+  isMultiSelected,
+  thumbHeight,
+  onSelect,
+  onOpen,
+  tagIndex,
+  onContextMenu,
+  onDragStart,
+}: GridTileProps) {
+  const tagEntry = getTagEntry(tagIndex?.images, image.name)
+  const tags = tagEntry?.tags ?? []
+  // Computed inside the memoized item from its `image` prop — the same perf
+  // pattern as Sidebar's ThumbnailItem: unrelated state changes never
+  // rebuild the URL for untouched tiles.
+  const thumbnailUrl = getThumbnailUrl(image)
+
+  return (
+    <div
+      id={`grid-tile-${index}`}
+      className={`grid-tile${isSelected ? ' grid-tile-selected' : ''}${isMultiSelected ? ' grid-tile-multi-selected' : ''}`}
+      role="option"
+      aria-selected={isSelected}
+      tabIndex={-1}
+      title={image.name}
+      onClick={(event) => onSelect(index, { ctrlKey: event.ctrlKey, shiftKey: event.shiftKey })}
+      onDoubleClick={() => onOpen(index)}
+      onContextMenu={(event) => onContextMenu(image, event)}
+      draggable
+      onDragStart={(event) => {
+        event.preventDefault()
+        onDragStart(image)
+      }}
+    >
+      <div className="grid-tile-thumb-wrap" style={{ height: thumbHeight }}>
+        <img
+          className="grid-tile-image"
+          src={thumbnailUrl}
+          alt={image.name}
+          loading="lazy"
+          decoding="async"
+        />
+        {tags.length > 0 ? (
+          // Overlaying the well keeps the tile height constant whether or not
+          // tags exist, so the virtualization row math never shifts.
+          <div className="grid-tile-tags">
+            {tags.slice(0, 2).map((tag) => (
+              <span key={tag} className="thumbnail-tag">
+                {tag}
+              </span>
+            ))}
+            {tags.length > 2 ? <span className="thumbnail-tag-more">+{tags.length - 2}</span> : null}
+          </div>
+        ) : null}
+        {isMultiSelected ? (
+          <span className="grid-tile-check" aria-hidden="true">
+            <Check size={11} strokeWidth={3} />
+          </span>
+        ) : null}
+      </div>
+      <span className="grid-tile-name">{image.name}</span>
+    </div>
+  )
+})
+
+function GridView({
+  images,
+  selectedIndex,
+  selectedPaths,
+  tagIndex,
+  density,
+  searchQuery,
+  onSearchQueryChange,
+  gridSearchRef,
+  isLoading,
+  contentStale,
+  onSelectImage,
+  onOpenImage,
+  onItemContextMenu,
+  onItemDragStart,
+  onDensityChange,
+  onClearFilters,
+  onLayoutChange,
+  onCancelLoad,
+  totalImageCount,
+}: GridViewProps) {
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const [containerWidth, setContainerWidth] = useState(0)
+  const [viewportHeight, setViewportHeight] = useState(0)
+  const [scrollTop, setScrollTop] = useState(0)
+
+  // Skeletons, content hiding, and centering invalidation only apply when the
+  // content is actually displaced — a different folder loading. A same-folder
+  // reload leaves everything on screen truthful and untouched.
+  const disruptContent = isLoading && contentStale
+
+  const metrics = useMemo(
+    () => computeGridMetrics(containerWidth, density, images.length),
+    [containerWidth, density, images.length],
+  )
+  const { columns, rowHeight, rowStep, rowCount } = metrics
+  const thumbHeight = rowHeight - TILE_TEXT_HEIGHT
+
+  // ResizeObserver on the scrollable container: guarded so unchanged
+  // dimensions never trigger a re-render.
+  useEffect(() => {
+    if (disruptContent) return
+    const el = scrollRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1]
+      if (!entry) return
+      const width = entry.contentRect.width
+      const height = entry.contentRect.height
+      setContainerWidth((prev) => (prev === width ? prev : width))
+      setViewportHeight((prev) => (prev === height ? prev : height))
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [disruptContent])
+
+  const syncScroll = useCallback(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const next = el.scrollTop
+    setScrollTop((prev) => (prev === next ? prev : next))
+  }, [])
+
+  useEffect(() => {
+    if (disruptContent) return
+    const el = scrollRef.current
+    if (!el) return
+    el.addEventListener('scroll', syncScroll, { passive: true })
+    return () => el.removeEventListener('scroll', syncScroll)
+  }, [disruptContent, syncScroll])
+
+  const visibleRows = useMemo(
+    () => computeVisibleRows(scrollTop, viewportHeight, rowStep, rowCount),
+    [scrollTop, viewportHeight, rowStep, rowCount],
+  )
+  const startIndex = Math.min(images.length, visibleRows.startRow * columns)
+  const endIndex = Math.min(images.length, Math.max(startIndex, visibleRows.endRow * columns))
+  // The spacer carries the true total height so the scrollbar reflects it;
+  // one row gap is subtracted because the last row has nothing after it.
+  const spacerHeight = Math.max(0, rowCount * rowStep - GRID_GAP)
+
+  // Report layout metrics through a stable callback whenever they change, so
+  // App's global 2D keyboard handler knows the column count without owning
+  // the layout math.
+  const onLayoutChangeRef = useRef(onLayoutChange)
+  useEffect(() => {
+    onLayoutChangeRef.current = onLayoutChange
+  })
+  useEffect(() => {
+    onLayoutChangeRef.current({ columns, rowStep, viewportHeight })
+  }, [columns, rowStep, viewportHeight])
+
+  // Scroll-to-selection. The key carries the geometry because a density
+  // switch moves the selected row even when the index is unchanged. On the
+  // first pass (mount / entering Grid View / content un-displacing) the
+  // active row is centered; afterwards keyboard navigation scrolls the
+  // minimum needed (`nearest`) and manual scrolling is never hijacked —
+  // an unchanged key means no scroll at all.
+  const lastScrolledKeyRef = useRef('')
+  useEffect(() => {
+    if (disruptContent) {
+      lastScrolledKeyRef.current = ''
+      return
+    }
+    const el = scrollRef.current
+    if (!el || selectedIndex < 0) return
+    const key = `${selectedIndex}:${columns}:${rowStep}`
+    if (key === lastScrolledKeyRef.current) return
+    const wasEmpty = lastScrolledKeyRef.current === ''
+    lastScrolledKeyRef.current = key
+    const rowTop = Math.floor(selectedIndex / columns) * rowStep
+    const rowBottom = rowTop + rowHeight
+    if (wasEmpty) {
+      el.scrollTop = Math.max(0, rowTop - (el.clientHeight - rowHeight) / 2)
+      return
+    }
+    const viewTop = el.scrollTop
+    const viewBottom = viewTop + el.clientHeight
+    if (rowTop < viewTop) {
+      el.scrollTop = rowTop
+    } else if (rowBottom > viewBottom) {
+      el.scrollTop = rowBottom - el.clientHeight
+    }
+  }, [disruptContent, selectedIndex, columns, rowStep, rowHeight])
+
+  // Ctrl+wheel steps density (up = larger tiles, mirroring Loupe zoom).
+  // Non-passive so preventDefault actually stops the page/browser zoom.
+  const densityRef = useRef(density)
+  useEffect(() => {
+    densityRef.current = density
+  }, [density])
+  const onDensityChangeRef = useRef(onDensityChange)
+  useEffect(() => {
+    onDensityChangeRef.current = onDensityChange
+  })
+
+  useEffect(() => {
+    if (disruptContent) return
+    const el = scrollRef.current
+    if (!el) return
+    const handleWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey) return
+      event.preventDefault()
+      const order = GRID_DENSITY_ORDER
+      const current = order.indexOf(densityRef.current)
+      const nextIndex = event.deltaY < 0 ? current + 1 : current - 1
+      const clamped = Math.min(order.length - 1, Math.max(0, nextIndex))
+      const next = order[clamped]
+      if (next && next !== densityRef.current) {
+        onDensityChangeRef.current(next)
+      }
+    }
+    el.addEventListener('wheel', handleWheel, { passive: false })
+    return () => el.removeEventListener('wheel', handleWheel)
+  }, [disruptContent])
+
+  const showSkeleton = disruptContent
+  const hasQuery = searchQuery.trim() !== ''
+  const filteredEmpty = !showSkeleton && images.length === 0 && hasQuery
+  const plainEmpty = !showSkeleton && images.length === 0 && !hasQuery
+
+  const totalCount = totalImageCount ?? images.length
+  const statusText = hasQuery
+    ? `${images.length} of ${totalCount}`
+    : `${images.length} ${images.length === 1 ? 'image' : 'images'}`
+
+  return (
+    <div className="grid-view">
+      <div className="grid-header">
+        <div className="grid-header-left">
+          <span className="grid-status" aria-live="polite">
+            {statusText}
+          </span>
+          {showSkeleton && onCancelLoad ? (
+            <button
+              type="button"
+              className="grid-cancel-btn"
+              onClick={onCancelLoad}
+              aria-label="Cancel loading"
+              title="Cancel the in-flight folder load"
+            >
+              Cancel
+            </button>
+          ) : null}
+        </div>
+        <div className="grid-header-right">
+          <div className="grid-search-wrap">
+            <Search size={13} strokeWidth={1.75} className="grid-search-icon" aria-hidden="true" />
+            <input
+              ref={gridSearchRef}
+              type="text"
+              className="grid-search-input"
+              placeholder="Filter by filename…"
+              value={searchQuery}
+              onChange={(event) => onSearchQueryChange(event.target.value)}
+              aria-label="Filter by filename"
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                className="grid-search-clear"
+                onClick={() => onSearchQueryChange('')}
+                aria-label="Clear filename filter"
+                title="Clear filename filter"
+              >
+                <X size={13} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+          <div className="grid-density" role="radiogroup" aria-label="Grid size">
+            {GRID_DENSITY_ORDER.map((option) => (
+              <button
+                key={option}
+                type="button"
+                role="radio"
+                aria-checked={density === option}
+                aria-label={DENSITY_LABELS[option]}
+                title={DENSITY_LABELS[option]}
+                className={`grid-density-btn${density === option ? ' grid-density-btn-active' : ''}`}
+                onClick={() => onDensityChange(option)}
+              >
+                {DENSITY_SHORT[option]}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+      {showSkeleton ? (
+        <div className="grid-scroll" aria-hidden="true">
+          <div className="grid-spacer" style={{ height: spacerHeight }}>
+            <div
+              className="grid-window"
+              style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+            >
+              {Array.from({ length: Math.max(6, columns * 2) }).map((_, i) => (
+                <div key={i} className="grid-tile grid-tile-skeleton">
+                  <div className="grid-tile-thumb-wrap skeleton" style={{ height: thumbHeight }} />
+                  <div className="grid-tile-name">
+                    <span className="skeleton skeleton-text-sm" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      ) : filteredEmpty || plainEmpty ? (
+        <div className="grid-empty">
+          <div className="grid-empty-card">
+            <h1>{filteredEmpty ? 'No matches' : 'No images'}</h1>
+            <p>
+              {filteredEmpty
+                ? `Nothing in this folder matches “${searchQuery}”.`
+                : 'This folder contains no supported images.'}
+            </p>
+            {filteredEmpty ? (
+              <button type="button" className="grid-empty-clear" onClick={onClearFilters}>
+                Clear filters
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : (
+        <div
+          ref={scrollRef}
+          className="grid-scroll"
+          tabIndex={0}
+          role="listbox"
+          aria-label="Image grid"
+          aria-activedescendant={
+            selectedIndex >= 0 && selectedIndex < images.length
+              ? `grid-tile-${selectedIndex}`
+              : undefined
+          }
+        >
+          <div className="grid-spacer" style={{ height: spacerHeight }}>
+            <div
+              className="grid-window"
+              style={{
+                transform: `translateY(${visibleRows.startRow * rowStep}px)`,
+                gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+              }}
+            >
+              {images.slice(startIndex, endIndex).map((image, offset) => {
+                const index = startIndex + offset
+                return (
+                  <GridTile
+                    key={image.path}
+                    image={image}
+                    index={index}
+                    isSelected={index === selectedIndex}
+                    isMultiSelected={selectedPaths.size > 1 && selectedPaths.has(image.path)}
+                    thumbHeight={thumbHeight}
+                    onSelect={onSelectImage}
+                    onOpen={onOpenImage}
+                    tagIndex={tagIndex}
+                    onContextMenu={onItemContextMenu}
+                    onDragStart={onItemDragStart}
+                  />
+                )
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// Memoized: the root re-renders for unrelated state (toasts, dialogs, drag
+// flags); the grid props are stable across those renders, so the contact
+// sheet only re-renders when its real inputs change.
+export default memo(GridView)

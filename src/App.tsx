@@ -5,6 +5,7 @@ import TitleBar from './components/TitleBar'
 import Toolbar from './components/Toolbar'
 import Sidebar from './components/Sidebar'
 import Viewer from './components/Viewer'
+import GridView from './components/GridView'
 import HelpDialog from './components/HelpDialog'
 import Modal from './components/Modal'
 import SlideshowConfigDialog from './components/SlideshowConfig'
@@ -22,6 +23,7 @@ import { useSlideshow } from './hooks/useSlideshow'
 import { useViewerTransform } from './hooks/useViewerTransform'
 import { classifyDroppedPath } from './utils/drop'
 import { getEscapeAction } from './utils/escape'
+import type { GridDensity } from './utils/grid'
 import { normalizeSlideshowConfig } from './utils/slideshow'
 import { shouldIgnoreKeyEvent } from './utils/keyboard'
 import { getDisplaySelectedIndex } from './utils/image'
@@ -49,6 +51,15 @@ const DEFAULT_SLIDESHOW_CONFIG: SlideshowConfig = {
 }
 
 const EMPTY_TAGS: string[] = []
+
+// Printable characters that own a keyboard binding and must therefore NOT be
+// swallowed by the Grid View typeahead (they toggle/activate instead of jumping
+// to a matching filename).
+const TYPEAHEAD_BINDING_KEYS = new Set(['g', 't', 'p', 's', 'i', 'f', '/'])
+
+function normalizeGridDensity(raw: unknown): GridDensity {
+  return raw === 'small' || raw === 'medium' || raw === 'large' ? raw : 'medium'
+}
 
 // LRU bound for the readExif result cache: enough to cover a browsing
 // session without growing without limit.
@@ -115,8 +126,13 @@ export default function App() {
   const viewerStageRef = useRef<HTMLDivElement | null>(null)
   const viewerImageRef = useRef<HTMLImageElement | null>(null)
   const sidebarSearchRef = useRef<HTMLInputElement>(null)
+  const gridSearchRef = useRef<HTMLInputElement>(null)
   const renderedWidthRef = useRef<number>(0)
   const lastLoadedPathRef = useRef<string | null>(null)
+  // GridView reports its measured layout here through a stable callback; the
+  // 2D keyboard reads columns/rowStep/viewportHeight from this ref so a layout
+  // change never re-renders memo(GridView).
+  const gridLayoutRef = useRef({ columns: 1, rowStep: 0, viewportHeight: 0 })
   const dragEnterCountRef = useRef(0)
   const appShellRef = useRef<HTMLDivElement | null>(null)
   const dropOverlayRef = useRef<HTMLDivElement | null>(null)
@@ -124,6 +140,11 @@ export default function App() {
 
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [isPictureMode, setIsPictureMode] = useState(false)
+  // 'loupe' = the full-screen Viewer; 'grid' = the virtualized contact sheet.
+  // Initialized to 'loupe' and then set by the first folder/file load (see the
+  // onLoaded rule below): file launch -> loupe, folder launch -> grid,
+  // same-folder reload -> preserve.
+  const [viewMode, setViewMode] = useState<'loupe' | 'grid'>('loupe')
   const [isHelpOpen, setIsHelpOpen] = useState(false)
   const [isExifOpen, setIsExifOpen] = usePersistedState<boolean>('pictureBrowser.exifOpen', false)
   const [isSharpened, setIsSharpened] = usePersistedState<boolean>('pictureBrowser.sharpen', false)
@@ -166,6 +187,11 @@ export default function App() {
   )
   const [toastMessage, setToastMessage] = useState('')
   const toastTimerRef = useRef<number>(0)
+  // Grid View typeahead: the same 800 ms auto-clearing prefix badge the Sidebar
+  // filmstrip uses, driven from the global key handler while the grid is open.
+  const [gridTypeaheadText, setGridTypeaheadText] = useState('')
+  const gridTypeaheadRef = useRef('')
+  const gridTypeaheadTimerRef = useRef<number | null>(null)
   const [renameTarget, setRenameTarget] = useState<ImageItem | null>(null)
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; image: ImageItem } | null>(null)
   const [filenameQuery, setFilenameQuery] = useState('')
@@ -175,6 +201,7 @@ export default function App() {
   const [sortField, setSortField] = usePersistedState<SortField>('pictureBrowser.sortField', 'name')
   const [sortDirection, setSortDirection] = usePersistedState<SortDirection>('pictureBrowser.sortDirection', 'asc')
   const [thumbnailSize, setThumbnailSize] = usePersistedState<{ width: number; height: number }>('pictureBrowser.thumbnailSize', { width: 96, height: 72 })
+  const [gridDensity, setGridDensity] = usePersistedState<GridDensity>('pictureBrowser.gridDensity', 'medium', normalizeGridDensity)
   const [isSlideshowPlaying, setIsSlideshowPlaying] = useState(false)
   const [isSlideshowConfigOpen, setIsSlideshowConfigOpen] = useState(false)
   const [selectedTags, setSelectedTags] = useState<Set<string>>(new Set())
@@ -225,7 +252,7 @@ export default function App() {
     // Tag and filename filters are user intent: they survive refreshes of the
     // same folder (refreshing to pick up new files must not silently drop the
     // filter) but reset when a genuinely different folder opens.
-    onLoaded: (loadedPath) => {
+    onLoaded: (loadedPath, info) => {
       if (loadedPath !== lastLoadedPathRef.current) {
         setSelectedTags(new Set())
         setFilenameQuery('')
@@ -237,6 +264,15 @@ export default function App() {
         }
         return [loadedPath, ...prev.filter((item) => item !== loadedPath)].slice(0, 10)
       })
+      // Smart startup / navigation rule (design doc Part 3.1): a load triggered
+      // by opening a specific file lands in Loupe; a genuinely different folder
+      // lands in Grid; a same-folder reload (watcher, refresh, rename, trash)
+      // preserves whatever mode the user is in.
+      if (info.hasPreferredFile) {
+        setViewMode('loupe')
+      } else if (!info.isSameFolder) {
+        setViewMode('grid')
+      }
     },
   })
 
@@ -250,6 +286,14 @@ export default function App() {
 
   useEffect(() => {
     return () => window.clearTimeout(toastTimerRef.current)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (gridTypeaheadTimerRef.current !== null) {
+        window.clearTimeout(gridTypeaheadTimerRef.current)
+      }
+    }
   }, [])
 
   const showToast = useCallback((message: string) => {
@@ -479,6 +523,9 @@ export default function App() {
     customZoomPercent,
     viewerStageRef,
     loadedDirectoryPath,
+    // Grid View unmounts the Viewer, so prefetching display-size neighbours
+    // would be wasted work while the contact sheet is on screen.
+    viewMode !== 'grid',
   )
 
   const positionText = filteredImages.length > 0
@@ -522,7 +569,7 @@ export default function App() {
     onStop: () => setIsSlideshowPlaying(false),
   })
 
-  usePreviewWarmer(filteredImages, displaySelectedIndex, metadataStreaming)
+  usePreviewWarmer(filteredImages, displaySelectedIndex, metadataStreaming, viewMode !== 'grid')
 
   const directoryPathRef = useRef(directoryPath)
   const selectedImagePathRef = useRef(selectedImage?.path)
@@ -575,6 +622,40 @@ export default function App() {
     api?.startFileDrag?.(image.path)
   }, [api])
 
+  // Grid View drill-down: double-click (or Enter) on a tile opens that photo in
+  // the Loupe. The tile index is into filteredImages; the Viewer's selection is
+  // the absolute index into images, so translate before switching mode.
+  const handleOpenImageFromGrid = useCallback(
+    (index: number) => {
+      const image = filteredImagesRef.current[index]
+      if (!image) return
+      const absoluteIndex = imagesListRef.current.findIndex((img) => img.path === image.path)
+      if (absoluteIndex >= 0) setSelectedIndex(absoluteIndex)
+      setViewMode('loupe')
+    },
+    [setSelectedIndex],
+  )
+
+  const handleGridDensityChange = useCallback(
+    (density: GridDensity) => {
+      setGridDensity(density)
+    },
+    [setGridDensity],
+  )
+
+  // Stable layout sink: writes the measured geometry into a ref so
+  // memo(GridView) never re-renders on it and the 2D keyboard can read it.
+  const handleLayoutChange = useCallback(
+    (layout: { columns: number; rowStep: number; viewportHeight: number }) => {
+      gridLayoutRef.current = layout
+    },
+    [],
+  )
+
+  const handleToggleViewMode = useCallback(() => {
+    setViewMode((current) => (current === 'grid' ? 'loupe' : 'grid'))
+  }, [])
+
   const handleRenameSubmit = useCallback(async (nextName: string): Promise<string | null> => {
     if (!renameTarget) return null
     const result = await api?.renameFile?.(renameTarget.path, nextName)
@@ -622,7 +703,9 @@ export default function App() {
     selectedIndexRef.current = selectedIndex
   })
   const handleSelectImage = useCallback(
-    (index: number, event?: ReactMouseEvent<HTMLButtonElement>) => {
+    // Accepts either a DOM mouse event (Sidebar) or the plain modifier object
+    // GridView passes, so one handler drives both selection surfaces.
+    (index: number, event?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }) => {
       const list = filteredImagesRef.current
       const image = list[index]
       if (!image) return
@@ -819,7 +902,7 @@ export default function App() {
     setContextMenu({ x: event.clientX, y: event.clientY, image: selectedImage })
   }, [selectedImage])
 
-  const handleSidebarItemContextMenu = useCallback((image: ImageItem, event: ReactMouseEvent<HTMLButtonElement>) => {
+  const handleSidebarItemContextMenu = useCallback((image: ImageItem, event: ReactMouseEvent<Element>) => {
     event.preventDefault()
     setContextMenu({ x: event.clientX, y: event.clientY, image })
   }, [])
@@ -895,7 +978,16 @@ export default function App() {
   const handleShowHelp = useCallback(() => setIsHelpOpen(true), [])
   const handleShowSlideshowConfig = useCallback(() => setIsSlideshowConfigOpen(true), [])
   const handleShowTagFilter = useCallback(() => setIsTagFilterOpen(true), [])
-  const handleToggleSidebar = useCallback(() => setIsSidebarCollapsed((prev) => !prev), [setIsSidebarCollapsed])
+  // In Grid View the sidebar is hidden automatically, so the toggle button
+  // doubles as "back to Loupe": it switches mode AND expands the sidebar.
+  const handleToggleSidebar = useCallback(() => {
+    if (viewMode === 'grid') {
+      setViewMode('loupe')
+      setIsSidebarCollapsed(false)
+      return
+    }
+    setIsSidebarCollapsed((prev) => !prev)
+  }, [viewMode, setIsSidebarCollapsed])
   const handleToggleExif = useCallback(() => setIsExifOpen((current) => !current), [setIsExifOpen])
   const handleSetSharpened = useCallback((enabled: boolean) => {
     setIsSharpened(enabled)
@@ -1060,6 +1152,129 @@ export default function App() {
         return
       }
 
+      // G toggles Loupe <-> Grid in both modes, keeping the selection intact.
+      if ((event.key === 'g' || event.key === 'G') && !event.shiftKey) {
+        event.preventDefault()
+        setViewMode((current) => (current === 'grid' ? 'loupe' : 'grid'))
+        return
+      }
+
+      // Grid View owns the 2D keyboard: arrows move by cell, Shift extends the
+      // selection from the anchor, Page/Home/End jump rows, Enter drills into
+      // the Loupe, and printable characters typeahead-jump. Shared keys
+      // (Delete, Escape, F2, /, T, P, Space, F1, ?) fall through to the
+      // handlers below, which branch on viewMode themselves.
+      if (viewMode === 'grid') {
+        const list = filteredImages
+        const count = list.length
+        const columns = Math.max(1, gridLayoutRef.current.columns)
+        const current = displaySelectedIndex
+        const shift = event.shiftKey
+
+        const moveGridTo = (nextIndex: number, extend: boolean) => {
+          if (count === 0) return
+          const clamped = Math.max(0, Math.min(count - 1, nextIndex))
+          const image = list[clamped]
+          if (!image) return
+          if (extend) {
+            // Extend the multi-selection range from the anchor to the new index
+            // and move active focus there — Explorer/Lightroom 2D selection.
+            const anchor = anchorPath ?? list[current]?.path ?? image.path
+            const anchorIndex = list.findIndex((img) => img.path === anchor)
+            const base = anchorIndex >= 0 ? anchorIndex : current
+            const from = Math.min(base, clamped)
+            const to = Math.max(base, clamped)
+            setSelectedPaths(new Set(list.slice(from, to + 1).map((img) => img.path)))
+            if (anchorPath === null) setAnchorPath(anchor)
+          }
+          const absoluteIndex = images.findIndex((img) => img.path === image.path)
+          if (absoluteIndex >= 0) setSelectedIndex(absoluteIndex)
+        }
+
+        switch (event.key) {
+          case 'ArrowLeft':
+            event.preventDefault()
+            moveGridTo(current - 1, shift)
+            return
+          case 'ArrowRight':
+            event.preventDefault()
+            moveGridTo(current + 1, shift)
+            return
+          case 'ArrowUp':
+            event.preventDefault()
+            moveGridTo(current - columns, shift)
+            return
+          case 'ArrowDown':
+            event.preventDefault()
+            moveGridTo(current + columns, shift)
+            return
+          case 'PageUp': {
+            event.preventDefault()
+            const { viewportHeight, rowStep } = gridLayoutRef.current
+            const pageRows = rowStep > 0 ? Math.max(1, Math.floor(viewportHeight / rowStep)) : 1
+            moveGridTo(current - pageRows * columns, shift)
+            return
+          }
+          case 'PageDown': {
+            event.preventDefault()
+            const { viewportHeight, rowStep } = gridLayoutRef.current
+            const pageRows = rowStep > 0 ? Math.max(1, Math.floor(viewportHeight / rowStep)) : 1
+            moveGridTo(current + pageRows * columns, shift)
+            return
+          }
+          case 'Home':
+            event.preventDefault()
+            moveGridTo(0, shift)
+            return
+          case 'End':
+            event.preventDefault()
+            moveGridTo(count - 1, shift)
+            return
+          case 'Enter':
+            event.preventDefault()
+            setViewMode('loupe')
+            return
+          default:
+            break
+        }
+
+        // Typeahead: printable single characters jump to the matching filename
+        // with the same auto-clearing prefix badge as the Sidebar. Keys that own
+        // a binding (g/t/p/s/i/f//) are not swallowed.
+        if (
+          event.key.length === 1 &&
+          event.key !== ' ' &&
+          !shift &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          !event.metaKey &&
+          !TYPEAHEAD_BINDING_KEYS.has(event.key.toLowerCase())
+        ) {
+          const nextQuery = `${gridTypeaheadRef.current}${event.key}`
+          gridTypeaheadRef.current = nextQuery
+          setGridTypeaheadText(nextQuery)
+          if (gridTypeaheadTimerRef.current !== null) {
+            window.clearTimeout(gridTypeaheadTimerRef.current)
+          }
+          gridTypeaheadTimerRef.current = window.setTimeout(() => {
+            gridTypeaheadRef.current = ''
+            setGridTypeaheadText('')
+            gridTypeaheadTimerRef.current = null
+          }, 800)
+          const normalized = nextQuery.toLowerCase()
+          let matchIndex = list.findIndex((image) => image.name.toLowerCase().startsWith(normalized))
+          if (matchIndex === -1) {
+            matchIndex = list.findIndex((image) => image.name.toLowerCase().includes(normalized))
+          }
+          if (matchIndex !== -1) {
+            const matched = list[matchIndex]
+            const absoluteIndex = images.findIndex((img) => img.path === matched.path)
+            if (absoluteIndex >= 0) setSelectedIndex(absoluteIndex)
+          }
+          return
+        }
+      }
+
       switch (event.key) {
         case 'F2':
           if (selectedImage) {
@@ -1068,7 +1283,12 @@ export default function App() {
           }
           return
         case 'Delete':
-          if (selectedImage) {
+          // A multi-selection asks for confirmation in BOTH Loupe and Grid;
+          // a single image moves straight to Trash as before.
+          if (selectedPaths.size > 1) {
+            event.preventDefault()
+            setIsBatchTrashOpen(true)
+          } else if (selectedImage) {
             event.preventDefault()
             void handleTrashImage(selectedImage)
           }
@@ -1100,12 +1320,17 @@ export default function App() {
           setIsHelpOpen(true)
           return
         case 'Escape': {
-          // First Escape press collapses a multi-selection before it exits
-          // fullscreen or picture mode.
+          // Layered Escape stack: collapse a multi-selection first, then exit
+          // Grid View back to Loupe, then peel slideshow / fullscreen / picture.
           if (selectedPaths.size > 1 && selectedImage) {
             event.preventDefault()
             setSelectedPaths(new Set([selectedImage.path]))
             setAnchorPath(selectedImage.path)
+            return
+          }
+          if (viewMode === 'grid') {
+            event.preventDefault()
+            setViewMode('loupe')
             return
           }
           event.preventDefault()
@@ -1129,7 +1354,13 @@ export default function App() {
             return
           }
           event.preventDefault()
-          setIsSlideshowPlaying((current) => !current)
+          if (viewMode === 'grid') {
+            // Space in Grid View switches to Loupe AND starts the slideshow.
+            setViewMode('loupe')
+            setIsSlideshowPlaying(true)
+          } else {
+            setIsSlideshowPlaying((current) => !current)
+          }
           return
         }
         case '1':
@@ -1179,6 +1410,10 @@ export default function App() {
         void handleToggleFullscreen()
       } else if (key === 'p') {
         event.preventDefault()
+        // P in Grid View switches to Loupe AND activates Picture Mode.
+        if (viewMode === 'grid') {
+          setViewMode('loupe')
+        }
         void handleTogglePictureMode()
       } else if (key === 'i') {
         event.preventDefault()
@@ -1194,11 +1429,17 @@ export default function App() {
         }
       } else if (event.key === '/') {
         event.preventDefault()
-        setIsSidebarCollapsed(false)
-        requestAnimationFrame(() => {
-          sidebarSearchRef.current?.focus()
-          sidebarSearchRef.current?.select()
-        })
+        if (viewMode === 'grid') {
+          // In Grid View "/" focuses the grid's own filename search input.
+          gridSearchRef.current?.focus()
+          gridSearchRef.current?.select()
+        } else {
+          setIsSidebarCollapsed(false)
+          requestAnimationFrame(() => {
+            sidebarSearchRef.current?.focus()
+            sidebarSearchRef.current?.select()
+          })
+        }
       }
     }
   })
@@ -1335,11 +1576,11 @@ export default function App() {
     if (directoryPath) {
       return directoryPath.split(/[\\/]/).filter(Boolean).pop() ?? directoryPath
     }
-    return 'Picture Browser'
+    return 'Darkframe'
   }, [selectedImage, directoryPath])
 
   useEffect(() => {
-    const base = 'Picture Browser'
+    const base = 'Darkframe'
     document.title = windowTitle === base ? base : `${windowTitle} — ${base}`
   }, [windowTitle])
 
@@ -1432,6 +1673,8 @@ export default function App() {
         onThemeChange={setTheme}
         isSidebarCollapsed={isSidebarCollapsed}
         onToggleSidebar={handleToggleSidebar}
+        viewMode={viewMode}
+        onToggleViewMode={handleToggleViewMode}
         isExifOpen={isExifOpen}
         onToggleExif={handleToggleExif}
         isSharpened={isSharpened}
@@ -1453,7 +1696,7 @@ export default function App() {
           isLoading={isLoading}
           contentStale={contentStale}
           onCancelLoad={cancelLoad}
-          isHidden={isPictureMode || isSidebarCollapsed}
+          isHidden={isPictureMode || isSidebarCollapsed || viewMode === 'grid'}
           tagIndex={tagIndex}
           searchQuery={filenameQuery}
           onSearchQueryChange={setFilenameQuery}
@@ -1465,6 +1708,29 @@ export default function App() {
           onItemDragStart={handleSidebarItemDragStart}
         />
         <section className="viewer-panel">
+          {viewMode === 'grid' ? (
+            <GridView
+              images={filteredImages}
+              selectedIndex={displaySelectedIndex}
+              selectedPaths={selectedPaths}
+              tagIndex={tagIndex}
+              density={gridDensity}
+              searchQuery={filenameQuery}
+              onSearchQueryChange={setFilenameQuery}
+              gridSearchRef={gridSearchRef}
+              isLoading={isLoading}
+              contentStale={contentStale}
+              onSelectImage={handleSelectImage}
+              onOpenImage={handleOpenImageFromGrid}
+              onItemContextMenu={handleSidebarItemContextMenu}
+              onItemDragStart={handleSidebarItemDragStart}
+              onDensityChange={handleGridDensityChange}
+              onClearFilters={handleClearFilters}
+              onLayoutChange={handleLayoutChange}
+              onCancelLoad={cancelLoad}
+              totalImageCount={images.length}
+            />
+          ) : (
           <Viewer
             selectedImage={selectedImage}
             fitMode={fitMode}
@@ -1515,6 +1781,17 @@ export default function App() {
             onStageContextMenu={handleStageContextMenu}
             onStartFileDrag={handleStartFileDrag}
           />
+          )}
+          {viewMode === 'grid' && gridTypeaheadText ? (
+            <div
+              className="grid-typeahead-pill"
+              role="status"
+              aria-live="polite"
+              style={{ position: 'absolute', top: 10, right: 14, zIndex: 4 }}
+            >
+              {gridTypeaheadText}
+            </div>
+          ) : null}
         </section>
       </main>
       {isTagEditorOpen && tagEditorTargets ? (

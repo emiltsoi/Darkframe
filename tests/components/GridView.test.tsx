@@ -1,0 +1,317 @@
+import { describe, it, expect, vi, type Mock } from 'vitest'
+import { createRef, type ComponentProps } from 'react'
+import { render, screen, fireEvent, act, within } from '@testing-library/react'
+import GridView from '../../src/components/GridView'
+import type { ImageItem, TagIndex } from '../../src/types'
+import type { GridDensity } from '../../src/utils/grid'
+
+type GridViewProps = ComponentProps<typeof GridView>
+
+function makeImage(i: number): ImageItem {
+  return {
+    path: `/test/img${i}.jpg`,
+    name: `img${i}.jpg`,
+    size: 1024000,
+    modifiedTime: 1704067200000,
+    width: 1920,
+    height: 1080,
+    resolution: 2073600,
+    mimeType: 'image/jpeg',
+    isAnimated: false,
+  }
+}
+
+const images = Array.from({ length: 500 }, (_, i) => makeImage(i))
+
+function defaultProps(overrides: Partial<GridViewProps> = {}): GridViewProps {
+  return {
+    images,
+    selectedIndex: 0,
+    selectedPaths: new Set<string>(),
+    tagIndex: null,
+    density: 'medium' as GridDensity,
+    searchQuery: '',
+    onSearchQueryChange: vi.fn(),
+    gridSearchRef: createRef<HTMLInputElement>(),
+    isLoading: false,
+    contentStale: false,
+    onSelectImage: vi.fn(),
+    onOpenImage: vi.fn(),
+    onItemContextMenu: vi.fn(),
+    onItemDragStart: vi.fn(),
+    onDensityChange: vi.fn(),
+    onClearFilters: vi.fn(),
+    onLayoutChange: vi.fn(),
+    ...overrides,
+  }
+}
+
+// medium density: rowHeight 161, rowStep 169 (see src/utils/grid.ts).
+const ROW_STEP = 169
+
+// happy-dom's WheelEvent does not reliably carry init properties, so build a
+// plain cancellable wheel event and stamp the fields the handler reads.
+function wheelEvent(ctrlKey: boolean, deltaY: number): Event {
+  const event = new Event('wheel', { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'ctrlKey', { value: ctrlKey })
+  Object.defineProperty(event, 'deltaY', { value: deltaY })
+  return event
+}
+
+describe('GridView', () => {
+  it('renders only the virtualized window of tiles for a large list', () => {
+    const { container } = render(<GridView {...defaultProps()} />)
+    const tiles = container.querySelectorAll('.grid-tile')
+    expect(tiles.length).toBeGreaterThan(0)
+    expect(tiles.length).toBeLessThan(20)
+    // The spacer carries the true total height: 500 rows of 169px minus the
+    // trailing gap.
+    const spacer = container.querySelector('.grid-spacer') as HTMLElement
+    expect(spacer.style.height).toBe(`${500 * ROW_STEP - 8}px`)
+  })
+
+  it('re-windows on scroll and keeps the window small', () => {
+    const { container } = render(<GridView {...defaultProps()} />)
+    const scroll = container.querySelector('.grid-scroll') as HTMLElement
+    act(() => {
+      scroll.scrollTop = 1000
+      scroll.dispatchEvent(new Event('scroll'))
+    })
+    const tiles = container.querySelectorAll('.grid-tile')
+    expect(tiles.length).toBeGreaterThan(0)
+    expect(tiles.length).toBeLessThan(20)
+    // The window shifted: the first rendered tile is no longer img0.
+    const firstName = container.querySelector('.grid-tile .grid-tile-name')
+    expect(firstName?.textContent).not.toBe('img0.jpg')
+  })
+
+  it('single click selects and passes ctrl/shift modifier flags', () => {
+    const props = defaultProps()
+    const { container } = render(<GridView {...props} />)
+    const tile = container.querySelectorAll('.grid-tile')[0] as HTMLElement
+    fireEvent.click(tile)
+    expect(props.onSelectImage).toHaveBeenLastCalledWith(0, { ctrlKey: false, shiftKey: false })
+    fireEvent.click(tile, { ctrlKey: true })
+    expect(props.onSelectImage).toHaveBeenLastCalledWith(0, { ctrlKey: true, shiftKey: false })
+    fireEvent.click(tile, { shiftKey: true })
+    expect(props.onSelectImage).toHaveBeenLastCalledWith(0, { ctrlKey: false, shiftKey: true })
+  })
+
+  it('double click opens the image', () => {
+    const props = defaultProps()
+    const { container } = render(<GridView {...props} />)
+    const tile = container.querySelectorAll('.grid-tile')[1] as HTMLElement
+    fireEvent.doubleClick(tile)
+    expect(props.onOpenImage).toHaveBeenCalledWith(1)
+  })
+
+  it('right click reports the image under the cursor', () => {
+    const props = defaultProps()
+    const { container } = render(<GridView {...props} />)
+    const tile = container.querySelectorAll('.grid-tile')[0] as HTMLElement
+    fireEvent.contextMenu(tile)
+    const onItemContextMenu = props.onItemContextMenu as Mock
+    expect(onItemContextMenu).toHaveBeenCalledTimes(1)
+    expect(onItemContextMenu.mock.calls[0][0]).toEqual(images[0])
+  })
+
+  it('invokes onItemDragStart on drag start', () => {
+    const props = defaultProps()
+    const { container } = render(<GridView {...props} />)
+    const tile = container.querySelectorAll('.grid-tile')[0] as HTMLElement
+    expect(tile).toHaveAttribute('draggable', 'true')
+    fireEvent.dragStart(tile)
+    expect(props.onItemDragStart).toHaveBeenCalledWith(images[0])
+  })
+
+  it('density segmented control calls onDensityChange and reflects the active option', () => {
+    // One shared mock across renders: a rerender with a fresh defaultProps()
+    // would install a new mock and the click would land on it.
+    const onDensityChange = vi.fn()
+    const { rerender } = render(<GridView {...defaultProps({ onDensityChange })} />)
+    const group = screen.getByRole('radiogroup', { name: 'Grid size' })
+    fireEvent.click(within(group).getByText('L'))
+    expect(onDensityChange).toHaveBeenCalledWith('large')
+    rerender(<GridView {...defaultProps({ density: 'large', onDensityChange })} />)
+    expect(within(group).getByText('L')).toHaveAttribute('aria-checked', 'true')
+    expect(within(group).getByText('M')).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(within(group).getByText('S'))
+    expect(onDensityChange).toHaveBeenLastCalledWith('small')
+  })
+
+  it('filename search input updates the query and clears', () => {
+    const onSearchQueryChange = vi.fn()
+    const { rerender } = render(<GridView {...defaultProps({ onSearchQueryChange })} />)
+    const input = screen.getByRole('textbox', { name: 'Filter by filename' })
+    fireEvent.change(input, { target: { value: 'sunset' } })
+    expect(onSearchQueryChange).toHaveBeenCalledWith('sunset')
+    expect(screen.queryByRole('button', { name: 'Clear filename filter' })).not.toBeInTheDocument()
+    rerender(<GridView {...defaultProps({ searchQuery: 'sunset', onSearchQueryChange })} />)
+    const clear = screen.getByRole('button', { name: 'Clear filename filter' })
+    fireEvent.click(clear)
+    expect(onSearchQueryChange).toHaveBeenLastCalledWith('')
+  })
+
+  it('forwards gridSearchRef to the filename filter input', () => {
+    const ref = createRef<HTMLInputElement>()
+    render(<GridView {...defaultProps({ gridSearchRef: ref })} />)
+    expect(ref.current).toBe(screen.getByRole('textbox', { name: 'Filter by filename' }))
+  })
+
+  it('filtered-empty shows the empty-state card with a working Clear filters button', () => {
+    const props = defaultProps({ images: [], searchQuery: 'zzz' })
+    render(<GridView {...props} />)
+    expect(screen.getByRole('heading', { name: 'No matches' })).toBeInTheDocument()
+    const button = screen.getByRole('button', { name: 'Clear filters' })
+    fireEvent.click(button)
+    expect(props.onClearFilters).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the image count and the filtered of-total form', () => {
+    const { rerender } = render(<GridView {...defaultProps()} />)
+    expect(screen.getByText('500 images')).toBeInTheDocument()
+    rerender(
+      <GridView
+        {...defaultProps({
+          images: images.slice(0, 12),
+          searchQuery: 'sun',
+          totalImageCount: 500,
+        })}
+      />,
+    )
+    expect(screen.getByText('12 of 500')).toBeInTheDocument()
+  })
+
+  it('multi-selected tiles show the inset ring and the check badge', () => {
+    // The zero-height happy-dom viewport renders two rows; img2 is selected
+    // but off-window, so tile 1 is the rendered non-multi control.
+    const selectedPaths = new Set([images[0].path, images[2].path])
+    const { container } = render(
+      <GridView {...defaultProps({ images: images.slice(0, 2), selectedPaths })} />,
+    )
+    const tiles = container.querySelectorAll('.grid-tile')
+    expect(tiles).toHaveLength(2)
+    expect(tiles[0]).toHaveClass('grid-tile-multi-selected')
+    expect(tiles[0].querySelector('.grid-tile-check')).not.toBeNull()
+    expect(tiles[1]).not.toHaveClass('grid-tile-multi-selected')
+    expect(tiles[1].querySelector('.grid-tile-check')).toBeNull()
+  })
+
+  it('shows up to two tag chips plus an overflow badge when tagIndex is present', () => {
+    const tagIndex: TagIndex = {
+      version: 1,
+      totalImages: 2,
+      curatedTags: ['nature', 'landscape', 'travel'],
+      images: {
+        img0: { tags: ['nature', 'landscape', 'travel'], ext: '.jpg', sizeKb: 10 },
+      },
+    }
+    const { container } = render(
+      <GridView {...defaultProps({ images: images.slice(0, 2), tagIndex })} />,
+    )
+    const tiles = container.querySelectorAll('.grid-tile')
+    expect(tiles[0].querySelectorAll('.thumbnail-tag')).toHaveLength(2)
+    expect(tiles[0].querySelector('.thumbnail-tag-more')?.textContent).toBe('+1')
+    // Untagged tiles carry no tag row at all.
+    expect(tiles[1].querySelector('.grid-tile-tags')).toBeNull()
+  })
+
+  it('renders lazy, async-decoded, contain-fit thumbnails with the tile-computed URL', () => {
+    const { container } = render(<GridView {...defaultProps({ images: images.slice(0, 2) })} />)
+    const img = container.querySelector('.grid-tile-image') as HTMLImageElement
+    expect(img.getAttribute('src')).toContain('pbthumb://local/?path=%2Ftest%2Fimg0.jpg')
+    expect(img).toHaveAttribute('loading', 'lazy')
+    expect(img).toHaveAttribute('decoding', 'async')
+    expect(img).toHaveAttribute('alt', 'img0.jpg')
+  })
+
+  it('renders skeleton tiles while loading with stale content', () => {
+    const { container } = render(
+      <GridView {...defaultProps({ isLoading: true, contentStale: true })} />,
+    )
+    expect(container.querySelectorAll('.grid-tile-skeleton').length).toBeGreaterThan(0)
+    expect(container.querySelector('.grid-tile-image')).toBeNull()
+    expect(screen.queryByRole('listbox', { name: 'Image grid' })).not.toBeInTheDocument()
+  })
+
+  it('shows Cancel while loading and stale when a cancel handler is wired', () => {
+    const onCancelLoad = vi.fn()
+    render(
+      <GridView {...defaultProps({ isLoading: true, contentStale: true, onCancelLoad })} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel loading' }))
+    expect(onCancelLoad).toHaveBeenCalledTimes(1)
+  })
+
+  it('scrolls minimally when the selection changes and never hijacks manual scrolls', () => {
+    const { container, rerender } = render(<GridView {...defaultProps()} />)
+    const scroll = container.querySelector('.grid-scroll') as HTMLElement
+    Object.defineProperty(scroll, 'clientHeight', { value: 500, configurable: true })
+    // Manual scroll survives when the selection does not change.
+    act(() => {
+      scroll.scrollTop = 5000
+      scroll.dispatchEvent(new Event('scroll'))
+    })
+    rerender(<GridView {...defaultProps()} />)
+    expect(scroll.scrollTop).toBe(5000)
+    // Selection change scrolls the minimum needed (nearest), not a re-center:
+    // row 100 bottom = 16900 + 161 = 17061 -> scrollTop 17061 - 500 = 16561.
+    rerender(<GridView {...defaultProps({ selectedIndex: 100 })} />)
+    expect(scroll.scrollTop).toBe(16561)
+  })
+
+  it('centers the active row when the grid mounts', () => {
+    // happy-dom has no layout: give every element a viewport height so the
+    // mount effect can center. Row 100 top = 16900; centered ->
+    // 16900 - (500 - 161) / 2 = 16730.5.
+    let owner: object | null = HTMLElement.prototype
+    let descriptor: PropertyDescriptor | undefined
+    while (owner) {
+      descriptor = Object.getOwnPropertyDescriptor(owner, 'clientHeight')
+      if (descriptor) break
+      owner = Object.getPrototypeOf(owner)
+    }
+    expect(owner).not.toBeNull()
+    Object.defineProperty(owner as object, 'clientHeight', { value: 500, configurable: true })
+    try {
+      const { container } = render(<GridView {...defaultProps({ selectedIndex: 100 })} />)
+      const scroll = container.querySelector('.grid-scroll') as HTMLElement
+      expect(scroll.scrollTop).toBeGreaterThan(16000)
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(owner as object, 'clientHeight', descriptor)
+      }
+    }
+  })
+
+  it('steps density on Ctrl+wheel over the grid and ignores plain wheel', () => {
+    const onDensityChange = vi.fn()
+    const { container, rerender } = render(
+      <GridView {...defaultProps({ onDensityChange })} />,
+    )
+    const scroll = container.querySelector('.grid-scroll') as HTMLElement
+    scroll.dispatchEvent(wheelEvent(true, -100))
+    expect(onDensityChange).toHaveBeenCalledWith('large')
+    // At the top of the scale, Ctrl+wheel up is a no-op.
+    rerender(<GridView {...defaultProps({ density: 'large', onDensityChange })} />)
+    scroll.dispatchEvent(wheelEvent(true, -100))
+    expect(onDensityChange).toHaveBeenCalledTimes(1)
+    // Ctrl+wheel down steps back down the scale.
+    scroll.dispatchEvent(wheelEvent(true, 100))
+    expect(onDensityChange).toHaveBeenLastCalledWith('medium')
+    // Plain wheel never touches density.
+    scroll.dispatchEvent(wheelEvent(false, -100))
+    expect(onDensityChange).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports layout metrics to the root', () => {
+    const props = defaultProps()
+    render(<GridView {...props} />)
+    const onLayoutChange = props.onLayoutChange as Mock
+    expect(onLayoutChange).toHaveBeenCalled()
+    const [layout] = onLayoutChange.mock.calls[0]
+    expect(layout).toHaveProperty('columns')
+    expect(layout).toHaveProperty('rowStep')
+    expect(layout).toHaveProperty('viewportHeight')
+  })
+})

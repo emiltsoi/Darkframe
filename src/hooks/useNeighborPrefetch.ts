@@ -48,6 +48,9 @@ export function useNeighborPrefetch(
   customZoomPercent: number,
   stageRef: React.RefObject<HTMLDivElement>,
   folderKey: string,
+  // App passes `viewMode !== 'grid'`: while the contact sheet is on screen the
+  // viewer is unmounted, so prefetching display-size neighbours is wasted work.
+  enabled = true,
 ): void {
   // Keyed on URL, not path: when the display decision flips an image between
   // preview and original (fit-mode change, zoom crossing the preview
@@ -64,6 +67,7 @@ export function useNeighborPrefetch(
     fitMode,
     customZoomPercent,
     stageRef,
+    enabled,
   })
 
   useEffect(() => {
@@ -80,7 +84,11 @@ export function useNeighborPrefetch(
       fitMode: mode,
       customZoomPercent: zoom,
       stageRef: stage,
+      enabled,
     } = paramsRef.current
+    if (!enabled) {
+      return
+    }
     const tracked = preloadedUrlsRef.current
 
     for (let i = 1; i <= PRELOAD_RANGE; i++) {
@@ -133,7 +141,8 @@ export function useNeighborPrefetch(
       fitMode,
       customZoomPercent,
       stageRef,
+      enabled,
     }
     runPrefetch()
-  }, [filteredImages, displaySelectedIndex, fitMode, customZoomPercent, stageRef, folderKey, runPrefetch])
+  }, [filteredImages, displaySelectedIndex, fitMode, customZoomPercent, stageRef, folderKey, enabled, runPrefetch])
 }

@@ -17,8 +17,17 @@ import { previewWarmOrder } from '../utils/warm-order'
  * re-running the full candidate walk plus signature join per batch was the
  * churn. While the metadata stream is in flight the warmer skips entirely;
  * the settled state re-triggers it.
+ *
+ * `enabled` gates the whole walk: App passes `viewMode !== 'grid'` so browsing a
+ * 1,000-photo contact sheet never warms 2560px full-screen previews while the
+ * user is only looking at 320×240 thumbnails.
  */
-export function usePreviewWarmer(images: ImageItem[], selectedIndex: number | null, metadataStreaming: boolean): void {
+export function usePreviewWarmer(
+  images: ImageItem[],
+  selectedIndex: number | null,
+  metadataStreaming: boolean,
+  enabled = true,
+): void {
   const lastSignatureRef = useRef('')
   const timerRef = useRef<number | null>(null)
 
@@ -33,7 +42,7 @@ export function usePreviewWarmer(images: ImageItem[], selectedIndex: number | nu
 
   useEffect(() => {
     const api = window.pictureBrowserAPI
-    if (!api || selectedIndex === null || images.length < 2) {
+    if (!api || selectedIndex === null || images.length < 2 || !enabled) {
       lastSignatureRef.current = ''
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current)
@@ -97,5 +106,5 @@ export function usePreviewWarmer(images: ImageItem[], selectedIndex: number | nu
       }))
       void api.warmPreviews(items)
     }, 300)
-  }, [images, selectedIndex, metadataStreaming])
+  }, [images, selectedIndex, metadataStreaming, enabled])
 }

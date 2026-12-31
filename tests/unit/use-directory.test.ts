@@ -348,7 +348,7 @@ describe('useDirectory', () => {
     expect(result.current.images).toHaveLength(2)
   })
 
-  it('notifies onLoaded with the path that was loaded', async () => {
+  it('notifies onLoaded with the path and load info', async () => {
     const images = [makeImage('/a/1.jpg')]
     const onLoaded = vi.fn()
     const api = makeApi({ loadDirectory: vi.fn(async () => ok(images)) })
@@ -358,7 +358,39 @@ describe('useDirectory', () => {
       await result.current.loadDirectory('/a')
     })
 
-    expect(onLoaded).toHaveBeenCalledWith('/a')
+    // First load of a folder: no preferred file triggered it, and it is not a
+    // reload of an already-loaded folder.
+    expect(onLoaded).toHaveBeenCalledWith('/a', { hasPreferredFile: false, isSameFolder: false })
+  })
+
+  it('reports hasPreferredFile when the load was triggered by opening a file', async () => {
+    const images = [makeImage('/a/1.jpg'), makeImage('/a/2.jpg')]
+    const onLoaded = vi.fn()
+    const api = makeApi({ loadDirectory: vi.fn(async () => ok(images)) })
+    const { result } = renderHook(() => useDirectory({ api, onLoaded }))
+
+    await act(async () => {
+      await result.current.loadDirectory('/a', '/a/2.jpg', true)
+    })
+
+    expect(onLoaded).toHaveBeenCalledWith('/a', { hasPreferredFile: true, isSameFolder: false })
+  })
+
+  it('reports isSameFolder on a reload of the already-loaded folder', async () => {
+    const images = [makeImage('/a/1.jpg')]
+    const onLoaded = vi.fn()
+    const api = makeApi({ loadDirectory: vi.fn(async () => ok(images)) })
+    const { result } = renderHook(() => useDirectory({ api, onLoaded }))
+
+    await act(async () => {
+      await result.current.loadDirectory('/a')
+    })
+    await act(async () => {
+      await result.current.loadDirectory('/a')
+    })
+
+    expect(onLoaded).toHaveBeenNthCalledWith(1, '/a', { hasPreferredFile: false, isSameFolder: false })
+    expect(onLoaded).toHaveBeenNthCalledWith(2, '/a', { hasPreferredFile: false, isSameFolder: true })
   })
 
   it('keeps the selection on the preferred file when given', async () => {

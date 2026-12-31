@@ -119,7 +119,7 @@ function makeApi(overrides: Partial<ApiType> = {}): ApiType {
     toggleFullscreen: vi.fn(async () => false),
     isFullscreen: vi.fn(async () => false),
     setTitleBarTheme: vi.fn(async () => {}),
-    getInitialFilePath: vi.fn(async () => null),
+    getInitialFilePath: vi.fn(async () => '/a/1.jpg'),
     getVersion: vi.fn(async () => '1.4.4-test'),
     getPathForFile: vi.fn(() => '/a/1.jpg'),
     readTagIndex: vi.fn(async () => null),
@@ -187,6 +187,27 @@ async function waitForThumbnails(count = 2) {
   }
 }
 
+// Grid View tiles carry id `grid-tile-${index}`; wait for them before grabbing.
+async function waitForGridTiles(count = 2) {
+  for (let i = 0; i < count; i++) {
+    await waitFor(() => expect(document.getElementById(`grid-tile-${i}`)).toBeTruthy())
+  }
+}
+
+// The contact sheet is the only surface that renders `.grid-view`; its absence
+// means the Loupe Viewer is on screen.
+function isGridView(): boolean {
+  return document.querySelector('.grid-view') !== null
+}
+
+// Reads the live column count off the rendered grid window so 2D-navigation
+// assertions move by exactly the columns the grid actually computed.
+function readGridColumns(): number {
+  const gridWindow = document.querySelector('.grid-window') as HTMLElement | null
+  const match = /repeat\((\d+)/.exec(gridWindow?.style.gridTemplateColumns ?? '')
+  return match ? Number(match[1]) : 1
+}
+
 // The sharpen popover lives inside the Toolbar; pin the desktop layout for
 // the slider tests so the compact More-menu branch can't swallow the
 // trigger, and restore the native matchMedia afterwards (see afterEach).
@@ -230,7 +251,7 @@ describe('App composition', () => {
     localStorage.setItem('pictureBrowser.lastFolder', '/a')
     api = makeApi()
     window.pictureBrowserAPI = api
-    document.title = 'Picture Browser'
+    document.title = 'Darkframe'
   })
 
   afterEach(() => {
@@ -241,11 +262,14 @@ describe('App composition', () => {
   it('loads the restored folder on mount and shows the first image', async () => {
     localStorage.setItem('pictureBrowser.lastFolder', '/a')
     render(<App />)
+    // The preferred file never crosses IPC — useDirectory consumes it internally
+    // — so the observable effect of the file launch is the folder load plus the
+    // selected photo landing in the Loupe (title + position below).
     await waitFor(() => {
       expect(api.loadDirectory).toHaveBeenCalledWith('/a')
     })
     await waitFor(() => {
-      expect(document.title).toBe('1.jpg — Picture Browser')
+      expect(document.title).toBe('1.jpg — Darkframe')
     })
   })
 
@@ -1007,7 +1031,7 @@ describe('App composition', () => {
       expect(screen.getByRole('status')).toHaveTextContent('Renamed to renamed.jpg')
     })
     await waitFor(() => {
-      expect(document.title).toBe('renamed.jpg — Picture Browser')
+      expect(document.title).toBe('renamed.jpg — Darkframe')
     })
   })
 
@@ -1030,7 +1054,7 @@ describe('App composition', () => {
     })
     await waitFor(() => {
       expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2')
-      expect(document.title).toBe('2.jpg — Picture Browser')
+      expect(document.title).toBe('2.jpg — Darkframe')
     })
   })
 
@@ -1407,5 +1431,236 @@ describe('App composition', () => {
     await waitFor(() => expect(warmPreviews).toHaveBeenCalledTimes(2), { timeout: 2000 })
     const second = warmPreviews.mock.calls[1][0] as Array<{ path: string }>
     expect(second.map((item) => item.path)).toContain('/a/c.jpg')
+  })
+
+  // --- Grid View (contact sheet) composition --------------------------------
+
+  it('boots into Grid View when launched without an initial file', async () => {
+    api = makeApi({ getInitialFilePath: vi.fn(async () => null) })
+    window.pictureBrowserAPI = api
+    localStorage.setItem('pictureBrowser.lastFolder', '/a')
+    render(<App />)
+    await waitFor(() => expect(isGridView()).toBe(true))
+    await waitForGridTiles()
+    expect(screen.queryByLabelText('Image position')).toBeNull()
+  })
+
+  it('boots into Loupe View when launched with an initial file', async () => {
+    api = makeApi({ getInitialFilePath: vi.fn(async () => '/a/1.jpg') })
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    expect(isGridView()).toBe(false)
+  })
+
+  it('keeps Loupe View across a same-folder watcher reload', async () => {
+    let dirChanged: (() => void) | null = null
+    api = makeApi({
+      onDirectoryChanged: vi.fn((cb: () => void) => {
+        dirChanged = cb
+        return () => {}
+      }),
+    })
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    expect(isGridView()).toBe(false)
+    await act(async () => {
+      dirChanged?.()
+    })
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    // A same-folder reload never yanks the user back into Grid View.
+    expect(isGridView()).toBe(false)
+  })
+
+  it('G toggles between Loupe and Grid View', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    expect(isGridView()).toBe(false)
+  })
+
+  it('Enter in Grid View opens the selected photo in Loupe', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    await waitForGridTiles()
+    fireEvent.keyDown(window, { key: 'Enter' })
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    expect(isGridView()).toBe(false)
+  })
+
+  it('double-clicking a grid tile opens it in Loupe', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    await waitForGridTiles()
+    fireEvent.doubleClick(document.getElementById('grid-tile-1') as HTMLElement)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('2 / 2'))
+    expect(isGridView()).toBe(false)
+  })
+
+  it('Esc in Grid View collapses the multi-selection first, then exits to Loupe', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    await waitForGridTiles()
+    fireEvent.click(document.getElementById('grid-tile-0') as HTMLElement)
+    fireEvent.click(document.getElementById('grid-tile-1') as HTMLElement, { ctrlKey: true })
+    await waitFor(() => expect(screen.getByRole('toolbar', { name: 'Batch actions' })).toBeInTheDocument())
+    // First Esc collapses the selection and stays in Grid View.
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('toolbar', { name: 'Batch actions' })).not.toBeInTheDocument())
+    expect(isGridView()).toBe(true)
+    // Second Esc exits Grid View back to Loupe.
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(isGridView()).toBe(false))
+    expect(screen.getByLabelText('Image position')).toBeTruthy()
+  })
+
+  it('ArrowDown moves the grid selection by a whole row', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    await waitForGridTiles()
+    const columns = readGridColumns()
+    fireEvent.keyDown(window, { key: 'ArrowDown' })
+    await waitFor(() => {
+      expect(document.querySelector('.grid-tile-selected')?.id).toBe(`grid-tile-${columns}`)
+    })
+  })
+
+  it('Shift+ArrowRight extends the grid selection and opens the batch bar', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    await waitForGridTiles()
+    fireEvent.keyDown(window, { key: 'ArrowRight', shiftKey: true })
+    await waitFor(() =>
+      expect(within(screen.getByRole('toolbar', { name: 'Batch actions' })).getByText('2 selected')).toBeInTheDocument(),
+    )
+  })
+
+  it('Shift+ArrowDown extends the grid selection by a row', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    await waitForGridTiles()
+    fireEvent.keyDown(window, { key: 'ArrowDown', shiftKey: true })
+    await waitFor(() =>
+      expect(within(screen.getByRole('toolbar', { name: 'Batch actions' })).getByText('2 selected')).toBeInTheDocument(),
+    )
+  })
+
+  it('T opens the quick tag editor in Grid View', async () => {
+    const { api: taggingApi } = makeTaggingApi(
+      makeTagIndex({ '1.jpg': { tags: ['landscape'], ext: '.jpg', sizeKb: 2 } }),
+    )
+    api = taggingApi
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    fireEvent.keyDown(window, { key: 't' })
+    await waitFor(() => expect(screen.getByText('Tag · 1.jpg')).toBeInTheDocument(), { timeout: 3000 })
+  })
+
+  it('Shift+T opens the tag filter in Grid View', async () => {
+    const { api: taggingApi } = makeTaggingApi(
+      makeTagIndex({ '1.jpg': { tags: ['landscape'], ext: '.jpg', sizeKb: 2 } }),
+    )
+    api = taggingApi
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    fireEvent.keyDown(window, { key: 'T', shiftKey: true })
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument())
+  })
+
+  it('Ctrl+A selects all filtered tiles in Grid View', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    fireEvent.keyDown(window, { key: 'a', ctrlKey: true })
+    await waitFor(() =>
+      expect(within(screen.getByRole('toolbar', { name: 'Batch actions' })).getByText('2 selected')).toBeInTheDocument(),
+    )
+  })
+
+  it('/ focuses the grid search input in Grid View', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    fireEvent.keyDown(window, { key: '/' })
+    const input = await screen.findByRole('textbox', { name: 'Filter by filename' })
+    await waitFor(() => expect(document.activeElement).toBe(input))
+  })
+
+  it('Del on a multi-selection opens the batch trash confirmation in Grid View', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    await waitForGridTiles()
+    fireEvent.click(document.getElementById('grid-tile-0') as HTMLElement)
+    fireEvent.click(document.getElementById('grid-tile-1') as HTMLElement, { ctrlKey: true })
+    await waitFor(() => expect(screen.getByRole('toolbar', { name: 'Batch actions' })).toBeInTheDocument())
+    fireEvent.keyDown(window, { key: 'Delete' })
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument())
+  })
+
+  it('P in Grid View switches to Loupe and activates picture mode', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'p' })
+    })
+    await waitFor(() => expect(document.querySelector('.app-shell-picture-mode')).toBeTruthy())
+    expect(isGridView()).toBe(false)
+  })
+
+  it('Space in Grid View switches to Loupe and starts the slideshow', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    fireEvent.keyDown(window, { key: ' ' })
+    await waitFor(() => expect(screen.getByText('Slideshow playing')).toBeTruthy())
+    expect(isGridView()).toBe(false)
+  })
+
+  it('does not warm previews while in Grid View', async () => {
+    const warmPreviews = vi.fn(async () => {})
+    api = makeApi({
+      warmPreviews,
+      getInitialFilePath: vi.fn(async () => null),
+    })
+    window.pictureBrowserAPI = api
+    localStorage.setItem('pictureBrowser.lastFolder', '/a')
+    render(<App />)
+    await waitFor(() => expect(isGridView()).toBe(true))
+    await waitForGridTiles()
+    // Let the metadata stream settle and the warmer's debounce elapse; the
+    // contact sheet disables warming entirely, so nothing is requested.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400))
+    })
+    expect(warmPreviews).not.toHaveBeenCalled()
   })
 })

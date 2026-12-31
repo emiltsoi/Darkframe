@@ -12,6 +12,7 @@ import {
   History,
   Image as ImageIcon,
   Info,
+  LayoutGrid,
   Maximize2,
   Minimize2,
   Monitor,
@@ -85,6 +86,10 @@ interface ToolbarProps {
   onPreviewSharpenStrength?: (strength: number) => void
   recentFolders?: string[]
   onOpenRecentFolder?: (dir: string) => void
+  /** Contact-sheet mode. Optional so existing compositions keep typechecking;
+   *  App passes it once Grid View lands. */
+  viewMode?: 'loupe' | 'grid'
+  onToggleViewMode?: () => void
 }
 
 function getFolderName(dirPath: string): string {
@@ -201,6 +206,8 @@ function Toolbar({
   onPreviewSharpenStrength = () => {},
   recentFolders,
   onOpenRecentFolder,
+  viewMode = 'loupe',
+  onToggleViewMode = () => {},
 }: ToolbarProps) {
   const [isRecentOpen, setIsRecentOpen] = useState(false)
   const pathBarRef = useRef<HTMLDivElement>(null)
@@ -757,6 +764,17 @@ function Toolbar({
       <div className="toolbar-group toolbar-actions">
         <button
           type="button"
+          className={`toolbar-button toolbar-button-secondary toolbar-icon-button${viewMode === 'grid' ? ' toolbar-button-active' : ''}`}
+          onClick={onToggleViewMode}
+          aria-label="Grid view"
+          title="Grid view (G)"
+          aria-pressed={viewMode === 'grid'}
+          disabled={!loadedDirectoryPath}
+        >
+          <LayoutGrid size={16} strokeWidth={1.75} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
           className={`toolbar-button toolbar-button-secondary toolbar-icon-button${isFullscreen ? ' toolbar-button-active' : ''}`}
           onClick={onToggleFullscreen}
           aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
@@ -899,6 +917,17 @@ function Toolbar({
             </button>
             {isMoreOpen ? (
               <div className="theme-popover toolbar-more-popover" role="menu" aria-label="More actions">
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!loadedDirectoryPath}
+                  onClick={() => {
+                    setIsMoreOpen(false)
+                    onToggleViewMode()
+                  }}
+                >
+                  Grid view
+                </button>
                 <button
                   type="button"
                   role="menuitem"

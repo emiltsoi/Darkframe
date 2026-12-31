@@ -132,8 +132,10 @@ async function fillDimensions(
 interface UseDirectoryOptions {
   api: Api | undefined
   // Extra cleanup the caller wants when a directory (re)loads, e.g. clearing
-  // tag selections.
-  onLoaded?: (loadedPath: string) => void
+  // tag selections. `info.hasPreferredFile` marks a load triggered by opening a
+  // specific file (initial association, File → Open Image, dropped image);
+  // `info.isSameFolder` marks a reload of the folder already on screen.
+  onLoaded?: (loadedPath: string, info: { hasPreferredFile: boolean; isSameFolder: boolean }) => void
 }
 
 // Metadata (stats + cached dims) streams in large chunks after the skeleton
@@ -160,6 +162,9 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
   // for the whole folder forever.
   const [metadataStreaming, setMetadataStreaming] = useState(false)
   const loadedDirectoryPathRef = useRef(loadedDirectoryPath)
+  // The folder loaded by the PREVIOUS successful load, so onLoaded can report
+  // whether this load is a same-folder reload (isSameFolder) or a new folder.
+  const lastLoadedPathRef = useRef<string | null>(null)
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [tagIndex, setTagIndex] = useState<TagIndex | null>(null)
   const [isLoading, setIsLoading] = useState(false)
@@ -194,7 +199,14 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
   // trailing reload runs after it completes.
   const watcherReloadPendingRef = useRef(false)
 
-  const loadDirectory = useCallback(async (nextPath?: string, preferredFilePath?: string) => {
+  const loadDirectory = useCallback(async (
+    nextPath?: string,
+    preferredFilePath?: string,
+    // True when this load was triggered by opening a specific file (initial
+    // association, File → Open Image, dropped image) rather than by a folder
+    // action or a same-folder reload. Feeds onLoaded's hasPreferredFile.
+    fileTrigger = false,
+  ) => {
     if (!api) {
       setError('Desktop bridge is unavailable.')
       return
@@ -263,7 +275,9 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
       } catch {
         // Best-effort preference.
       }
-      onLoadedRef.current?.(pathToLoad)
+      const isSameFolder = pathToLoad === lastLoadedPathRef.current
+      onLoadedRef.current?.(pathToLoad, { hasPreferredFile: fileTrigger, isSameFolder })
+      lastLoadedPathRef.current = pathToLoad
       setSelectedIndex(preferredFilePath ? getSelectedImageIndex(loadedImages, preferredFilePath) : 0)
 
       setMetadataStreaming(true)
@@ -343,7 +357,7 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
 
     const parentDirectory = getParentDirectory(pickedFile)
     setDirectoryPath(parentDirectory)
-    await loadDirectory(parentDirectory, pickedFile)
+    await loadDirectory(parentDirectory, pickedFile, true)
   }, [api, loadDirectory])
 
   // Initial file (launched via file association) + files opened while running.
@@ -356,7 +370,7 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
     void api.getInitialFilePath().then((initialPath) => {
       if (initialPath) {
         const parentDirectory = getParentDirectory(initialPath)
-        void loadDirectory(parentDirectory, initialPath)
+        void loadDirectory(parentDirectory, initialPath, true)
         return
       }
       // No file opened via association: pick up where the user left off.
@@ -372,7 +386,7 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
 
     return api.onFileOpenedFromAssociation((filePath) => {
       const parentDirectory = getParentDirectory(filePath)
-      void loadDirectory(parentDirectory, filePath)
+      void loadDirectory(parentDirectory, filePath, true)
     })
   }, [api, loadDirectory])
 

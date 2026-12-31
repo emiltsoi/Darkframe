@@ -33,6 +33,22 @@ const keyboardShortcuts: ShortcutRow[] = [
     ),
   },
   {
+    label: 'Toggle grid view',
+    keys: <Kbd>G</Kbd>,
+  },
+  {
+    label: 'Open image in viewer (in grid)',
+    keys: <Kbd>Enter</Kbd>,
+  },
+  {
+    label: 'Grid: move up / down a row',
+    keys: (
+      <>
+        <Kbd>↑</Kbd> <Kbd>↓</Kbd>
+      </>
+    ),
+  },
+  {
     label: 'Toggle fullscreen',
     keys: <Kbd>F</Kbd>,
   },
