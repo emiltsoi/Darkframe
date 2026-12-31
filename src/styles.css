@@ -2899,6 +2899,220 @@ html[data-platform="windows"] .titlebar {
   outline-offset: -2px;
 }
 
+/* Sharpen Strength Popover (toolbar trigger + compact More menu section) */
+.toolbar-sharpen-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.sharpen-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: var(--z-modal);
+  width: 220px;
+  padding: 10px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-hud-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sharpen-popover-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sharpen-popover-title {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+}
+
+.sharpen-popover-readout {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+}
+
+.sharpen-toggle {
+  position: relative;
+  width: 30px;
+  height: 17px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  background: var(--color-bg-hover);
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.sharpen-toggle::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: var(--radius-pill);
+  background: var(--color-text-secondary);
+  transition: transform var(--transition-fast), background-color var(--transition-fast);
+}
+
+.sharpen-toggle[aria-checked='true'] {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent-border);
+}
+
+.sharpen-toggle[aria-checked='true']::after {
+  transform: translateX(13px);
+  background: var(--color-accent);
+}
+
+.sharpen-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+
+.sharpen-slider-row {
+  display: flex;
+  align-items: center;
+}
+
+.sharpen-slider {
+  width: 100%;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--color-accent);
+  background: transparent;
+  cursor: pointer;
+}
+
+.sharpen-slider:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.sharpen-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--color-border-strong);
+}
+
+.sharpen-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border: 1px solid rgba(0, 0, 0, 0.35);
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+
+.sharpen-slider::-moz-range-track {
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--color-border-strong);
+}
+
+.sharpen-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 1px solid rgba(0, 0, 0, 0.35);
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+
+.sharpen-popover-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 6px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.sharpen-reset {
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.sharpen-reset:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.sharpen-reset:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+
+/* Compact More menu: hairline-separated Sharpen section at the bottom. */
+.toolbar-more-sharpen {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.toolbar-more-sharpen-toggle {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.toolbar-more-sharpen-toggle:hover {
+  background: var(--color-bg-hover);
+}
+
+.toolbar-more-sharpen-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+
+.toolbar-more-sharpen-readout {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+}
+
+.toolbar-more-sharpen-slider {
+  display: flex;
+  align-items: center;
+  padding: 2px 10px 4px;
+}
+
 .recent-folders-header {
   padding: 4px 8px 6px;
   font-size: 10px;

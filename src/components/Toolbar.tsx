@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import {
   ArrowDownWideNarrow,
   ArrowRight,
@@ -31,6 +31,12 @@ import {
   ZOOM_STEP,
   clampZoomPercent,
 } from '../utils/zoom'
+import {
+  MIN_SHARPEN_STRENGTH,
+  MAX_SHARPEN_STRENGTH,
+  DEFAULT_SHARPEN_STRENGTH,
+  clampSharpenStrength,
+} from '../utils/sharpen'
 
 export type ThemeName = ThemeId
 
@@ -72,7 +78,10 @@ interface ToolbarProps {
   isExifOpen?: boolean
   onToggleExif?: () => void
   isSharpened?: boolean
-  onToggleSharpen?: () => void
+  sharpenStrength?: number
+  onSetSharpened?: (enabled: boolean) => void
+  onCommitSharpenStrength?: (strength: number) => void
+  onPreviewSharpenStrength?: (strength: number) => void
   recentFolders?: string[]
   onOpenRecentFolder?: (dir: string) => void
 }
@@ -184,7 +193,10 @@ function Toolbar({
   isExifOpen = false,
   onToggleExif,
   isSharpened = false,
-  onToggleSharpen,
+  sharpenStrength = DEFAULT_SHARPEN_STRENGTH,
+  onSetSharpened = () => {},
+  onCommitSharpenStrength = () => {},
+  onPreviewSharpenStrength = () => {},
   recentFolders,
   onOpenRecentFolder,
 }: ToolbarProps) {
@@ -194,6 +206,89 @@ function Toolbar({
   const [isThemeOpen, setIsThemeOpen] = useState(false)
   const themeWrapRef = useRef<HTMLDivElement>(null)
   const currentTheme = THEMES.find((entry) => entry.id === theme) ?? THEMES[0]
+
+  // Sharpen popover: mirrors the theme picker pattern (wrap ref + local open
+  // state + document-level outside/Escape handling). draftStrength is the live
+  // drag value — non-null only while the slider is being adjusted, so the
+  // committed strength is never touched until release.
+  const [isSharpenOpen, setIsSharpenOpen] = useState(false)
+  const sharpenWrapRef = useRef<HTMLDivElement>(null)
+  const [draftStrength, setDraftStrength] = useState<number | null>(null)
+  const displayStrength = draftStrength ?? (isSharpened ? sharpenStrength : 0)
+
+  useEffect(() => {
+    if (!isSharpenOpen) return
+
+    const handlePointerOutside = (event: MouseEvent | PointerEvent) => {
+      if (sharpenWrapRef.current && !sharpenWrapRef.current.contains(event.target as Node)) {
+        setIsSharpenOpen(false)
+        setDraftStrength(null)
+      }
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setIsSharpenOpen(false)
+        setDraftStrength(null)
+      }
+    }
+
+    document.addEventListener('mousedown', handlePointerOutside)
+    document.addEventListener('pointerdown', handlePointerOutside)
+    document.addEventListener('keydown', handleKeyDown)
+
+    return () => {
+      document.removeEventListener('mousedown', handlePointerOutside)
+      document.removeEventListener('pointerdown', handlePointerOutside)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [isSharpenOpen])
+
+  // The trigger is disabled without a selection, so an open popover must not
+  // survive the selection going away.
+  useEffect(() => {
+    if (!hasSelectedImage) {
+      setIsSharpenOpen(false)
+      setDraftStrength(null)
+    }
+  }, [hasSelectedImage])
+
+  // Deduplicated commit: only fires when a real draft exists that differs from
+  // the committed strength, so pointerup/keyup/blur can all call it safely.
+  const commitSharpenDraft = () => {
+    if (draftStrength !== null && draftStrength > 0 && draftStrength !== sharpenStrength) {
+      onCommitSharpenStrength(draftStrength)
+    }
+    setDraftStrength(null)
+  }
+
+  const handleSharpenSliderChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const next = clampSharpenStrength(Number(event.target.value))
+    setDraftStrength(next)
+    if (next === 0) {
+      // Dragging to zero disables sharpening without overwriting the
+      // remembered strength, so pressing S later restores it.
+      if (isSharpened) onSetSharpened(false)
+    } else {
+      if (!isSharpened) onSetSharpened(true)
+      // Imperative rAF preview write — no App/Viewer/Sidebar re-render.
+      onPreviewSharpenStrength(next)
+    }
+  }
+
+  const resetSharpenStrength = () => {
+    setDraftStrength(null)
+    onSetSharpened(true)
+    onCommitSharpenStrength(DEFAULT_SHARPEN_STRENGTH)
+    onPreviewSharpenStrength(DEFAULT_SHARPEN_STRENGTH)
+  }
+
+  const toggleSharpenFromSwitch = () => {
+    setDraftStrength(null)
+    onSetSharpened(!isSharpened)
+  }
 
   useEffect(() => {
     if (!isThemeOpen) return
@@ -698,19 +793,61 @@ function Toolbar({
             <Info size={16} strokeWidth={1.75} aria-hidden="true" />
           </button>
         ) : null}
-        {onToggleSharpen ? (
+        <div className="toolbar-sharpen-wrap" ref={sharpenWrapRef}>
           <button
             type="button"
-            className={`toolbar-button toolbar-button-secondary toolbar-icon-button${isSharpened ? ' toolbar-button-active' : ''}`}
-            onClick={onToggleSharpen}
+            className={`toolbar-button toolbar-button-secondary toolbar-icon-button${isSharpened || isSharpenOpen ? ' toolbar-button-active' : ''}`}
+            onClick={() => setIsSharpenOpen((prev) => !prev)}
             disabled={!hasSelectedImage}
             aria-label="Sharpen"
-            aria-pressed={isSharpened}
-            title="Sharpen (S)"
+            aria-haspopup="dialog"
+            aria-expanded={isSharpenOpen}
+            title={isSharpened ? `Sharpen: ${displayStrength}% (S)` : 'Sharpen: Off (S)'}
           >
             <Contrast size={16} strokeWidth={1.75} aria-hidden="true" />
           </button>
-        ) : null}
+          {isSharpenOpen ? (
+            <div className="sharpen-popover" role="dialog" aria-label="Sharpen settings">
+              <div className="sharpen-popover-header">
+                <span className="sharpen-popover-title">Sharpen</span>
+                <span className="sharpen-popover-readout">
+                  {isSharpened ? `${displayStrength}%` : 'Off'}
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isSharpened}
+                  aria-label="Toggle sharpen"
+                  className="sharpen-toggle"
+                  onClick={toggleSharpenFromSwitch}
+                />
+              </div>
+              <div className="sharpen-slider-row">
+                <input
+                  type="range"
+                  className="sharpen-slider"
+                  min={MIN_SHARPEN_STRENGTH}
+                  max={MAX_SHARPEN_STRENGTH}
+                  step={1}
+                  value={displayStrength}
+                  aria-label="Sharpen strength"
+                  onChange={handleSharpenSliderChange}
+                  onPointerUp={commitSharpenDraft}
+                  onKeyUp={commitSharpenDraft}
+                  onBlur={commitSharpenDraft}
+                  onDoubleClick={resetSharpenStrength}
+                />
+              </div>
+              {isSharpened && displayStrength !== DEFAULT_SHARPEN_STRENGTH ? (
+                <div className="sharpen-popover-footer">
+                  <button type="button" className="sharpen-reset" onClick={resetSharpenStrength}>
+                    Reset to default ({DEFAULT_SHARPEN_STRENGTH}%)
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
         <button
           type="button"
           className="toolbar-button toolbar-button-secondary toolbar-icon-button"
@@ -772,20 +909,6 @@ function Toolbar({
                     Photo info
                   </button>
                 ) : null}
-                {onToggleSharpen ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={!hasSelectedImage}
-                    aria-pressed={isSharpened}
-                    onClick={() => {
-                      setIsMoreOpen(false)
-                      onToggleSharpen()
-                    }}
-                  >
-                    Sharpen
-                  </button>
-                ) : null}
                 <button
                   type="button"
                   role="menuitem"
@@ -796,6 +919,42 @@ function Toolbar({
                 >
                   Slideshow settings
                 </button>
+                {hasSelectedImage ? (
+                  <div
+                    className="toolbar-more-sharpen"
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={isSharpened}
+                      className="toolbar-more-sharpen-toggle"
+                      onClick={toggleSharpenFromSwitch}
+                    >
+                      <span>Sharpen</span>
+                      <span className="toolbar-more-sharpen-readout">
+                        {isSharpened ? `${displayStrength}%` : 'Off'}
+                      </span>
+                    </button>
+                    <div className="toolbar-more-sharpen-slider">
+                      <input
+                        type="range"
+                        className="sharpen-slider"
+                        min={MIN_SHARPEN_STRENGTH}
+                        max={MAX_SHARPEN_STRENGTH}
+                        step={1}
+                        value={displayStrength}
+                        aria-label="Sharpen strength"
+                        onChange={handleSharpenSliderChange}
+                        onPointerUp={commitSharpenDraft}
+                        onKeyUp={commitSharpenDraft}
+                        onBlur={commitSharpenDraft}
+                        onDoubleClick={resetSharpenStrength}
+                      />
+                    </div>
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </div>

@@ -117,6 +117,79 @@ describe('useDirectory', () => {
     expect(result.current.images).toHaveLength(1)
     expect(result.current.loadedDirectoryPath).toBe('/a')
   })
+
+  it('resets metadataStreaming when a folder switch is cancelled mid-metadata-stream', async () => {
+    // Folder A's metadata stream is in flight when the user switches to B and
+    // cancels: the cancelled load's fillMetadata finally is superseded and
+    // never clears the flag, so cancelLoad itself must reset it or the
+    // preview warmer stays disabled for the rest of the session.
+    const aImages = [makeImage('/a/1.jpg', false), makeImage('/a/2.jpg', false)]
+    const metaGate = deferred<Array<{ path: string; size: number; modifiedTime: number; width: number | null; height: number | null; mimeType: string; isAnimated: boolean }>>()
+    const bGate = deferred<DirectoryLoadResult>()
+    const api = makeApi({
+      loadDirectory: vi.fn()
+        .mockImplementationOnce(async () => ok(aImages))
+        .mockImplementationOnce(() => bGate.promise),
+      loadMetadata: vi.fn(() => metaGate.promise),
+    })
+    const { result } = renderHook(() => useDirectory({ api }))
+
+    await act(async () => {
+      await result.current.loadDirectory('/a')
+    })
+    expect(result.current.metadataStreaming).toBe(true)
+
+    // Switch to /b while A's stream is still in flight, then cancel.
+    act(() => {
+      void result.current.loadDirectory('/b')
+    })
+    act(() => {
+      result.current.cancelLoad()
+    })
+    expect(result.current.metadataStreaming).toBe(false)
+
+    // The superseded stream must not flip the flag back on.
+    await act(async () => {
+      metaGate.resolve([])
+      bGate.resolve(ok([makeImage('/b/1.jpg')]))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(result.current.metadataStreaming).toBe(false)
+  })
+
+  it('resets metadataStreaming when a folder switch fails mid-metadata-stream', async () => {
+    // Same edge case through the failure branch: a broken Folder B fails while
+    // A's stream is in flight; the !load.ok path must clear the streaming flag
+    // instead of leaving it stranded until another folder succeeds.
+    const aImages = [makeImage('/a/1.jpg', false)]
+    const metaGate = deferred<Array<{ path: string; size: number; modifiedTime: number; width: number | null; height: number | null; mimeType: string; isAnimated: boolean }>>()
+    const api = makeApi({
+      loadDirectory: vi.fn()
+        .mockImplementationOnce(async () => ok(aImages))
+        .mockImplementationOnce(async () => fail('Permission denied.')),
+      loadMetadata: vi.fn(() => metaGate.promise),
+    })
+    const { result } = renderHook(() => useDirectory({ api }))
+
+    await act(async () => {
+      await result.current.loadDirectory('/a')
+    })
+    expect(result.current.metadataStreaming).toBe(true)
+
+    await act(async () => {
+      await result.current.loadDirectory('/b')
+    })
+    expect(result.current.metadataStreaming).toBe(false)
+    expect(result.current.error).toBe('Permission denied.')
+
+    // The stale stream settles afterwards and must not resurrect the flag.
+    await act(async () => {
+      metaGate.resolve([])
+      await Promise.resolve()
+    })
+    expect(result.current.metadataStreaming).toBe(false)
+  })
   it('restores the last opened folder on startup when no file was passed', async () => {
     const images = [makeImage('/last/1.jpg')]
     const api = makeApi({ loadDirectory: vi.fn(async () => ok(images)) })

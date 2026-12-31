@@ -26,6 +26,12 @@ import { shouldIgnoreKeyEvent } from './utils/keyboard'
 import { getDisplaySelectedIndex } from './utils/image'
 import { buildSortedOrderCache, reuseCachedSortOrder, sortImages, type SortedOrderCache } from './utils/sort'
 import {
+  DEFAULT_SHARPEN_STRENGTH,
+  buildSharpenKernelMatrix,
+  clampSharpenStrength,
+  normalizePersistedSharpenStrength,
+} from './utils/sharpen'
+import {
   DEFAULT_THEME,
   applyTheme,
   getThemeConfig,
@@ -121,6 +127,18 @@ export default function App() {
   const [isHelpOpen, setIsHelpOpen] = useState(false)
   const [isExifOpen, setIsExifOpen] = usePersistedState<boolean>('pictureBrowser.exifOpen', false)
   const [isSharpened, setIsSharpened] = usePersistedState<boolean>('pictureBrowser.sharpen', false)
+  const [sharpenStrength, setSharpenStrength] = usePersistedState<number>(
+    'pictureBrowser.sharpenStrength',
+    DEFAULT_SHARPEN_STRENGTH,
+    normalizePersistedSharpenStrength,
+  )
+  // Live-preview plumbing for the strength slider: dragging writes the kernel
+  // straight onto the <feConvolveMatrix> through one coalesced rAF, so no
+  // App/Viewer/Sidebar render happens per drag tick. The committed strength
+  // still flows through React for mount and release updates.
+  const sharpenMatrixRef = useRef<SVGFEConvolveMatrixElement | null>(null)
+  const sharpenPreviewRafRef = useRef<number | null>(null)
+  const pendingSharpenStrengthRef = useRef<number | null>(null)
   const [exifData, setExifData] = useState<ExifMetadata | null>(null)
   const [isExifLoading, setIsExifLoading] = useState(false)
   // LRU cache of readExif results per path: reopening the panel for an image
@@ -778,7 +796,46 @@ export default function App() {
   const handleShowTagFilter = useCallback(() => setIsTagFilterOpen(true), [])
   const handleToggleSidebar = useCallback(() => setIsSidebarCollapsed((prev) => !prev), [setIsSidebarCollapsed])
   const handleToggleExif = useCallback(() => setIsExifOpen((current) => !current), [setIsExifOpen])
-  const handleToggleSharpen = useCallback(() => setIsSharpened((current) => !current), [setIsSharpened])
+  const handleSetSharpened = useCallback((enabled: boolean) => {
+    setIsSharpened(enabled)
+  }, [setIsSharpened])
+
+  const handleCommitSharpenStrength = useCallback((strength: number) => {
+    setSharpenStrength(clampSharpenStrength(strength))
+  }, [setSharpenStrength])
+
+  // At most one pending rAF per drag: every tick only refreshes the pending
+  // value; the scheduled frame writes the latest one straight to the DOM
+  // node, so a fast drag costs one kernelMatrix write per frame, not per tick.
+  const handlePreviewSharpenStrength = useCallback((strength: number) => {
+    pendingSharpenStrengthRef.current = strength
+    if (sharpenPreviewRafRef.current !== null) {
+      return
+    }
+    sharpenPreviewRafRef.current = window.requestAnimationFrame(() => {
+      sharpenPreviewRafRef.current = null
+      const pending = pendingSharpenStrengthRef.current
+      if (pending !== null) {
+        sharpenMatrixRef.current?.setAttribute('kernelMatrix', buildSharpenKernelMatrix(pending))
+      }
+    })
+  }, [])
+
+  // Committed updates flow through the JSX prop below; this mirror keeps the
+  // direct rAF writes and React's renders from drifting apart (resets,
+  // remounts, and strict-mode double renders all land here).
+  useEffect(() => {
+    sharpenMatrixRef.current?.setAttribute('kernelMatrix', buildSharpenKernelMatrix(sharpenStrength))
+  }, [sharpenStrength])
+
+  useEffect(() => {
+    return () => {
+      if (sharpenPreviewRafRef.current !== null) {
+        window.cancelAnimationFrame(sharpenPreviewRafRef.current)
+        sharpenPreviewRafRef.current = null
+      }
+    }
+  }, [])
   const handleClearFilters = useCallback(() => {
     setSelectedTags(new Set())
     setFilenameQuery('')
@@ -974,7 +1031,13 @@ export default function App() {
         setIsExifOpen((current) => !current)
       } else if (key === 's') {
         event.preventDefault()
-        setIsSharpened((current) => !current)
+        const next = !isSharpened
+        setIsSharpened(next)
+        // Immersive modes hide the toolbar: confirm the toggle with a toast
+        // naming the strength that came back.
+        if (isFullscreen || isPictureMode) {
+          showToast(next ? `Sharpen on (${sharpenStrength}%)` : 'Sharpen off')
+        }
       } else if (event.key === '/') {
         event.preventDefault()
         setIsSidebarCollapsed(false)
@@ -1217,7 +1280,10 @@ export default function App() {
         isExifOpen={isExifOpen}
         onToggleExif={handleToggleExif}
         isSharpened={isSharpened}
-        onToggleSharpen={handleToggleSharpen}
+        sharpenStrength={sharpenStrength}
+        onSetSharpened={handleSetSharpened}
+        onCommitSharpenStrength={handleCommitSharpenStrength}
+        onPreviewSharpenStrength={handlePreviewSharpenStrength}
         recentFolders={recentFolders}
         onOpenRecentFolder={handleOpenRecentFolder}
       />
@@ -1297,7 +1363,13 @@ export default function App() {
       </main>
       <svg aria-hidden="true" focusable="false" className="svg-filter-defs">
         <filter id="pb-sharpen" colorInterpolationFilters="sRGB">
-          <feConvolveMatrix order="3" kernelMatrix="0 -0.5 0 -0.5 3 -0.5 0 -0.5 0" edgeMode="duplicate" preserveAlpha="true" />
+          <feConvolveMatrix
+            ref={sharpenMatrixRef}
+            order="3"
+            kernelMatrix={buildSharpenKernelMatrix(sharpenStrength)}
+            edgeMode="duplicate"
+            preserveAlpha="true"
+          />
         </filter>
       </svg>
       <div ref={dropOverlayRef} className="drop-overlay" style={{ display: 'none' }} aria-hidden="true">

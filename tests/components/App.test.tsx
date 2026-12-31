@@ -4,6 +4,7 @@ import { memo, type ComponentProps } from 'react'
 import App from '../../src/App'
 import { usePreviewWarmer } from '../../src/hooks/usePreviewWarmer'
 import type { DirectoryLoadResult, ImageItem } from '../../src/types'
+import { buildSharpenKernelMatrix } from '../../src/utils/sharpen'
 
 // Render counters for the memoized components: the acceptance criteria are
 // that filter keystrokes and unrelated root state do not re-render them.
@@ -113,6 +114,36 @@ async function waitForThumbnails(count = 2) {
   }
 }
 
+// The sharpen popover lives inside the Toolbar; pin the desktop layout for
+// the slider tests so the compact More-menu branch can't swallow the
+// trigger, and restore the native matchMedia afterwards (see afterEach).
+function pinDesktopToolbar(): void {
+  Object.defineProperty(window, 'matchMedia', {
+    value: (query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }),
+    configurable: true,
+  })
+}
+
+function openSharpenPopover(): void {
+  const wrap = document.querySelector('.toolbar-sharpen-wrap')
+  const trigger = (wrap?.querySelector('button') ??
+    screen.getByRole('button', { name: /sharpen/i })) as HTMLElement
+  fireEvent.click(trigger)
+}
+
+function getSharpenSlider(): HTMLElement {
+  return screen.getByRole('slider', { name: 'Sharpen strength' }) as HTMLElement
+}
+
+function sharpenMatrix(): SVGFEConvolveMatrixElement {
+  return document.querySelector('#pb-sharpen feConvolveMatrix') as SVGFEConvolveMatrixElement
+}
+
 function WarmerHarness({ images }: { images: ImageItem[] }) {
   usePreviewWarmer(images, 0, false)
   return null
@@ -131,6 +162,7 @@ describe('App composition', () => {
 
   afterEach(() => {
     delete window.pictureBrowserAPI
+    delete (window as unknown as { matchMedia?: unknown }).matchMedia
   })
 
   it('loads the restored folder on mount and shows the first image', async () => {
@@ -510,6 +542,96 @@ describe('App composition', () => {
 
     fireEvent.keyDown(window, { key: 's' })
     await waitFor(() => expect(canvasImage().classList.contains('viewer-image-sharpened')).toBe(false))
+  })
+
+  it('previews the kernel through rAF while dragging the slider, without re-rendering the Viewer', async () => {
+    pinDesktopToolbar()
+    localStorage.setItem('pictureBrowser.sharpen', 'true')
+    // Gate the post-scan metadata batch so its merge render can't land inside
+    // the drag window and read as a spurious Viewer render.
+    let releaseMetadata: (value: Array<{ path: string; size: number; modifiedTime: number; width: number | null; height: number | null; mimeType: string; isAnimated: boolean }>) => void = () => {}
+    api = makeApi({
+      loadMetadata: vi.fn(
+        () =>
+          new Promise<Array<{ path: string; size: number; modifiedTime: number; width: number | null; height: number | null; mimeType: string; isAnimated: boolean }>>((resolve) => {
+            releaseMetadata = resolve
+          }),
+      ),
+    })
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    // Sharpened at the default 50%: the mount kernel is the 50% one.
+    expect(sharpenMatrix().getAttribute('kernelMatrix')).toBe(buildSharpenKernelMatrix(50))
+
+    const viewerBefore = viewerRenders.count
+    openSharpenPopover()
+    const slider = getSharpenSlider()
+
+    // Drag through several values: each tick writes the kernel imperatively
+    // through one coalesced rAF — no App state, no Viewer render.
+    for (const value of [60, 90, 120]) {
+      fireEvent.change(slider, { target: { value: String(value) } })
+      await waitFor(() =>
+        expect(sharpenMatrix().getAttribute('kernelMatrix')).toBe(buildSharpenKernelMatrix(value)),
+      )
+    }
+    expect(viewerRenders.count).toBe(viewerBefore)
+
+    await act(async () => {
+      releaseMetadata([])
+    })
+  })
+
+  it('S toggles sharpen off and back on, preserving the committed strength and persisting both keys', async () => {
+    localStorage.setItem('pictureBrowser.sharpen', 'true')
+    localStorage.setItem('pictureBrowser.sharpenStrength', '140')
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    const canvasImage = () => document.querySelector('.viewer-image') as HTMLElement
+    expect(canvasImage().classList.contains('viewer-image-sharpened')).toBe(true)
+    expect(sharpenMatrix().getAttribute('kernelMatrix')).toBe(buildSharpenKernelMatrix(140))
+
+    fireEvent.keyDown(window, { key: 's' })
+    await waitFor(() => expect(canvasImage().classList.contains('viewer-image-sharpened')).toBe(false))
+    // Off keeps the remembered strength: the kernel is untouched.
+    expect(sharpenMatrix().getAttribute('kernelMatrix')).toBe(buildSharpenKernelMatrix(140))
+
+    fireEvent.keyDown(window, { key: 's' })
+    await waitFor(() => expect(canvasImage().classList.contains('viewer-image-sharpened')).toBe(true))
+    expect(sharpenMatrix().getAttribute('kernelMatrix')).toBe(buildSharpenKernelMatrix(140))
+
+    // The persisted writes are debounced ~300 ms trailing.
+    await waitFor(() => expect(localStorage.getItem('pictureBrowser.sharpen')).toBe('true'))
+    await waitFor(() => expect(localStorage.getItem('pictureBrowser.sharpenStrength')).toBe('140'))
+  })
+
+  it('shows a sharpen toast when S is pressed in picture mode', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'p' })
+    })
+    expect(document.querySelector('.app-shell-picture-mode')).toBeTruthy()
+
+    fireEvent.keyDown(window, { key: 's' })
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Sharpen on (50%)'))
+  })
+
+  it('a focused slider keeps arrow keys for itself instead of navigating images', async () => {
+    pinDesktopToolbar()
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    openSharpenPopover()
+    const slider = getSharpenSlider()
+    slider.focus()
+    fireEvent.keyDown(slider, { key: 'ArrowRight' })
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' })
+    expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2')
   })
 
   it('/ key expands a collapsed sidebar and focuses the filename filter input', async () => {

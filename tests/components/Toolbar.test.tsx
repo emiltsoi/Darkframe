@@ -57,18 +57,18 @@ describe('Toolbar breadcrumb, suggestions, and overflow', () => {
     expect(screen.getByRole('button', { name: 'Up one level' })).toBeDisabled()
   })
 
-  it('renders a sharpen toggle that reflects and toggles its pressed state', () => {
-    const onToggleSharpen = vi.fn()
-    const { rerender } = render(
-      <Toolbar {...baseProps} isSharpened={false} onToggleSharpen={onToggleSharpen} />,
-    )
+  it('signals sharpen state and live strength on the trigger button', () => {
+    const { rerender } = render(<Toolbar {...baseProps} />)
     const button = screen.getByRole('button', { name: 'Sharpen' })
-    expect(button).toHaveAttribute('aria-pressed', 'false')
-    fireEvent.click(button)
-    expect(onToggleSharpen).toHaveBeenCalledTimes(1)
+    expect(button).toHaveAttribute('title', 'Sharpen: Off (S)')
+    expect(button).not.toHaveClass('toolbar-button-active')
 
-    rerender(<Toolbar {...baseProps} isSharpened onToggleSharpen={onToggleSharpen} />)
-    expect(screen.getByRole('button', { name: 'Sharpen' })).toHaveAttribute('aria-pressed', 'true')
+    rerender(<Toolbar {...baseProps} isSharpened sharpenStrength={120} />)
+    expect(screen.getByRole('button', { name: 'Sharpen' })).toHaveAttribute(
+      'title',
+      'Sharpen: 120% (S)',
+    )
+    expect(screen.getByRole('button', { name: 'Sharpen' })).toHaveClass('toolbar-button-active')
   })
 
   it('suggests recent folders while typing and opens the highlighted one on Enter', () => {
@@ -185,5 +185,207 @@ describe('Toolbar breadcrumb, suggestions, and overflow', () => {
     expect(menu).toBeInTheDocument()
     fireEvent.click(screen.getByRole('menuitem', { name: 'Photo info' }))
     expect(onToggleExif).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('Sharpen popover and compact More menu section', () => {
+  afterEach(() => {
+    delete (window as unknown as { matchMedia?: unknown }).matchMedia
+  })
+
+  const makeCompactMatchMedia = () => {
+    Object.defineProperty(window, 'matchMedia', {
+      value: (query: string) => ({
+        matches: query === '(max-width: 1100px)',
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+      configurable: true,
+    })
+  }
+
+  it('opens the popover from the trigger and closes on outside click and Escape', () => {
+    render(
+      <div>
+        <div data-testid="outside">Outside</div>
+        <Toolbar {...baseProps} />
+      </div>,
+    )
+    const trigger = screen.getByRole('button', { name: 'Sharpen' })
+    expect(trigger).toHaveAttribute('aria-haspopup', 'dialog')
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+
+    fireEvent.click(trigger)
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(trigger).toHaveClass('toolbar-button-active')
+    expect(screen.getByRole('dialog', { name: 'Sharpen settings' })).toBeInTheDocument()
+    const slider = screen.getByRole('slider', { name: 'Sharpen strength' })
+    expect((slider as HTMLInputElement).value).toBe('0')
+
+    fireEvent.mouseDown(screen.getByTestId('outside'))
+    expect(screen.queryByRole('dialog', { name: 'Sharpen settings' })).not.toBeInTheDocument()
+
+    fireEvent.click(trigger)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Sharpen settings' })).not.toBeInTheDocument()
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('disables the trigger when no image is selected', () => {
+    render(<Toolbar {...baseProps} hasSelectedImage={false} />)
+    expect(screen.getByRole('button', { name: 'Sharpen' })).toBeDisabled()
+  })
+
+  it('toggles sharpening from the popover switch', () => {
+    const onSetSharpened = vi.fn()
+    render(<Toolbar {...baseProps} isSharpened={false} onSetSharpened={onSetSharpened} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Sharpen' }))
+    const toggle = screen.getByRole('switch', { name: 'Toggle sharpen' })
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(toggle)
+    expect(onSetSharpened).toHaveBeenCalledWith(true)
+  })
+
+  it('enables and previews while dragging, committing only on release', () => {
+    const onSetSharpened = vi.fn()
+    const onCommitSharpenStrength = vi.fn()
+    const onPreviewSharpenStrength = vi.fn()
+    render(
+      <Toolbar
+        {...baseProps}
+        isSharpened={false}
+        sharpenStrength={50}
+        onSetSharpened={onSetSharpened}
+        onCommitSharpenStrength={onCommitSharpenStrength}
+        onPreviewSharpenStrength={onPreviewSharpenStrength}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Sharpen' }))
+    const slider = screen.getByRole('slider', { name: 'Sharpen strength' })
+
+    fireEvent.change(slider, { target: { value: '120' } })
+    expect(onSetSharpened).toHaveBeenCalledWith(true)
+    expect(onPreviewSharpenStrength).toHaveBeenCalledWith(120)
+    expect(onCommitSharpenStrength).not.toHaveBeenCalled()
+    expect((slider as HTMLInputElement).value).toBe('120')
+
+    fireEvent.pointerUp(slider)
+    expect(onCommitSharpenStrength).toHaveBeenCalledWith(120)
+  })
+
+  it('disables when dragged to zero without overwriting the remembered strength', () => {
+    const onSetSharpened = vi.fn()
+    const onCommitSharpenStrength = vi.fn()
+    const onPreviewSharpenStrength = vi.fn()
+    render(
+      <Toolbar
+        {...baseProps}
+        isSharpened
+        sharpenStrength={140}
+        onSetSharpened={onSetSharpened}
+        onCommitSharpenStrength={onCommitSharpenStrength}
+        onPreviewSharpenStrength={onPreviewSharpenStrength}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Sharpen' }))
+    const slider = screen.getByRole('slider', { name: 'Sharpen strength' })
+    expect((slider as HTMLInputElement).value).toBe('140')
+
+    fireEvent.change(slider, { target: { value: '0' } })
+    expect(onSetSharpened).toHaveBeenCalledWith(false)
+    expect(onPreviewSharpenStrength).not.toHaveBeenCalled()
+
+    fireEvent.pointerUp(slider)
+    expect(onCommitSharpenStrength).not.toHaveBeenCalled()
+  })
+
+  it('restores 50% and enables on slider double-click', () => {
+    const onSetSharpened = vi.fn()
+    const onCommitSharpenStrength = vi.fn()
+    const onPreviewSharpenStrength = vi.fn()
+    render(
+      <Toolbar
+        {...baseProps}
+        isSharpened={false}
+        sharpenStrength={140}
+        onSetSharpened={onSetSharpened}
+        onCommitSharpenStrength={onCommitSharpenStrength}
+        onPreviewSharpenStrength={onPreviewSharpenStrength}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Sharpen' }))
+    const slider = screen.getByRole('slider', { name: 'Sharpen strength' })
+    fireEvent.doubleClick(slider)
+    expect(onSetSharpened).toHaveBeenCalledWith(true)
+    expect(onCommitSharpenStrength).toHaveBeenCalledWith(50)
+    expect(onPreviewSharpenStrength).toHaveBeenCalledWith(50)
+  })
+
+  it('shows the reset footer off default and restores 50% on click', () => {
+    const onSetSharpened = vi.fn()
+    const onCommitSharpenStrength = vi.fn()
+    const onPreviewSharpenStrength = vi.fn()
+    const sharpenProps = {
+      onSetSharpened,
+      onCommitSharpenStrength,
+      onPreviewSharpenStrength,
+    }
+    const { rerender } = render(
+      <Toolbar {...baseProps} isSharpened sharpenStrength={140} {...sharpenProps} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Sharpen' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reset to default (50%)' }))
+    expect(onSetSharpened).toHaveBeenCalledWith(true)
+    expect(onCommitSharpenStrength).toHaveBeenCalledWith(50)
+    expect(onPreviewSharpenStrength).toHaveBeenCalledWith(50)
+
+    // No footer while already sitting at the default strength.
+    rerender(<Toolbar {...baseProps} isSharpened sharpenStrength={50} {...sharpenProps} />)
+    expect(
+      screen.queryByRole('button', { name: 'Reset to default (50%)' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('exposes the toggle and slider inside the More menu in compact mode', () => {
+    makeCompactMatchMedia()
+    const onSetSharpened = vi.fn()
+    const onCommitSharpenStrength = vi.fn()
+    const onPreviewSharpenStrength = vi.fn()
+    render(
+      <Toolbar
+        {...baseProps}
+        isSharpened
+        sharpenStrength={140}
+        onSetSharpened={onSetSharpened}
+        onCommitSharpenStrength={onCommitSharpenStrength}
+        onPreviewSharpenStrength={onPreviewSharpenStrength}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
+    const menu = screen.getByRole('menu', { name: 'More actions' })
+    const toggle = within(menu).getByRole('menuitemcheckbox', { name: /Sharpen/ })
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    const slider = within(menu).getByRole('slider', { name: 'Sharpen strength' })
+    expect((slider as HTMLInputElement).value).toBe('140')
+
+    fireEvent.change(slider, { target: { value: '80' } })
+    expect(onPreviewSharpenStrength).toHaveBeenCalledWith(80)
+    expect(onSetSharpened).not.toHaveBeenCalled()
+    // Dragging inside the menu must not dismiss it.
+    expect(screen.getByRole('menu', { name: 'More actions' })).toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    expect(onSetSharpened).toHaveBeenCalledWith(false)
+  })
+
+  it('hides the compact Sharpen section when no image is selected', () => {
+    makeCompactMatchMedia()
+    render(<Toolbar {...baseProps} hasSelectedImage={false} />)
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
+    const menu = screen.getByRole('menu', { name: 'More actions' })
+    expect(
+      within(menu).queryByRole('menuitemcheckbox', { name: /Sharpen/ }),
+    ).not.toBeInTheDocument()
+    expect(within(menu).queryByRole('slider', { name: 'Sharpen strength' })).not.toBeInTheDocument()
   })
 })
