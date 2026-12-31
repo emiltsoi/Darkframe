@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2027-01-01
+
+Darkframe rebrand and the contact sheet / grid view.
+
+### Changed
+- **Rebrand to Darkframe**: every user-facing surface — window title, About
+  dialog, empty states, installer name (`Darkframe-Setup-{version}.exe`),
+  AppUserModelId, and CI/shipcheck paths — now reads Darkframe. Internal
+  identity is untouched on purpose: the package name stays `picture-browser`,
+  all `pictureBrowser.*` preferences, recent folders, tags, and disk caches
+  survive the upgrade with zero migration.
+- **Crisp thumbnails**: the sidebar/grid thumbnail cache is now `320×240`
+  under an isolated `v3|` cache key, so stale `192×144` entries regenerate
+  automatically without invalidating the `v2|` preview cache.
+
+### Added
+- **Contact Sheet / Grid View (`G`)**: a virtualized multi-column grid with
+  smart startup modes (a launched file opens Loupe, a launched folder opens
+  the contact sheet, same-folder reloads preserve your view), density
+  persistence (`S`/`M`/`L`, Ctrl+wheel steps), a header bar with live count,
+  cancel, inline `/` search, and skeleton/empty states.
+- **Full 2D keyboard in Grid View**: arrows move by cell, Shift+arrows extend
+  the selection range, PageUp/PageDown jump pages, Home/End jump ends,
+  `Enter` or double-click drills into Loupe, and the layered Escape stack
+  closes modals, collapses selection, then exits the grid.
+- Grid View pauses preview warming and neighbor prefetching, hides the
+  sidebar, and unmounts the viewer so browsing a large contact sheet costs
+  nothing beyond the thumbnail window.
+
 ## [1.8.0] - 2027-01-01
 
 Keyboard-first tagging system.
