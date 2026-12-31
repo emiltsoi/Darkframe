@@ -1445,6 +1445,17 @@ describe('App composition', () => {
     expect(screen.queryByLabelText('Image position')).toBeNull()
   })
 
+  it('gives the grid the full panel width when the sidebar hides in Grid View', async () => {
+    api = makeApi({ getInitialFilePath: vi.fn(async () => null) })
+    window.pictureBrowserAPI = api
+    localStorage.setItem('pictureBrowser.lastFolder', '/a')
+    render(<App />)
+    await waitFor(() => expect(isGridView()).toBe(true))
+    // The sidebar child is gone in Grid View, so the two-track template would
+    // strand the panel in the empty auto track (one column on any screen).
+    expect((document.querySelector('main') as HTMLElement).className).toContain('content-grid-sidebar-collapsed')
+  })
+
   it('boots into Loupe View when launched with an initial file', async () => {
     api = makeApi({ getInitialFilePath: vi.fn(async () => '/a/1.jpg') })
     window.pictureBrowserAPI = api

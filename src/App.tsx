@@ -1699,7 +1699,7 @@ export default function App() {
         onOpenRecentFolder={handleOpenRecentFolder}
       />
 
-      <main className={`content-grid${isPictureMode ? ' content-grid-picture-mode' : ''}${isSidebarCollapsed && !isPictureMode ? ' content-grid-sidebar-collapsed' : ''}`}>
+      <main className={`content-grid${isPictureMode ? ' content-grid-picture-mode' : ''}${(isSidebarCollapsed || viewMode === 'grid') && !isPictureMode ? ' content-grid-sidebar-collapsed' : ''}`}>
         <Sidebar
           images={filteredImages}
           selectedIndex={displaySelectedIndex}
