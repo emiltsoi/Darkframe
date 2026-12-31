@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.3] - 2027-01-01
+
+Sharpen strength slider.
+
+### Added
+- **Sharpen strength popover**: the toolbar Sharpen button now opens an anchored
+  popover with an On/Off switch and a continuous `0–200%` strength slider
+  (default 50%; double-click or the Reset button restores it). Strength is
+  persisted as `pictureBrowser.sharpenStrength`, and `S` still toggles instantly
+  while preserving the remembered strength — confirming with a toast in
+  fullscreen/picture mode. Dragging the slider previews the convolution kernel
+  imperatively through a single coalesced rAF (zero re-renders of App/Viewer/
+  Sidebar) and commits on release. The compact More menu carries the same
+  toggle and slider.
+
 ## [1.7.2] - 2026-12-31
 
 Sharpen toggle for the main canvas.
