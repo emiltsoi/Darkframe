@@ -64,6 +64,7 @@ interface ViewerProps {
   selectionCount?: number
   isExifOpen?: boolean
   onToggleExif?: () => void
+  isSharpened?: boolean
   exifData?: ExifData | null
   isExifLoading?: boolean
   recentFolders?: string[]
@@ -186,6 +187,7 @@ function Viewer({
   selectionCount,
   isExifOpen,
   onToggleExif,
+  isSharpened,
   exifData,
   isExifLoading,
   recentFolders,
@@ -294,7 +296,7 @@ function Viewer({
     return () => observer.disconnect()
   }, [viewerStageRef, hasSelectedImage])
 
-  const viewerClassName = `${getViewerClassName(fitMode)}${isPictureMode ? ' viewer-image-picture-mode' : ''}${showCheckerboard ? ' viewer-image-checkerboard' : ''}`
+  const viewerClassName = `${getViewerClassName(fitMode)}${isPictureMode ? ' viewer-image-picture-mode' : ''}${showCheckerboard ? ' viewer-image-checkerboard' : ''}${isSharpened ? ' viewer-image-sharpened' : ''}`
   const viewerStageClassName = `viewer-stage viewer-stage-${fitMode}${isPictureMode ? ' viewer-stage-picture-mode' : ''}`
   const viewerCanvasClassName = `viewer-canvas viewer-canvas-${fitMode}${isPictureMode ? ' viewer-canvas-picture-mode' : ''}`
   const viewerImageStyle = useMemo(() => {

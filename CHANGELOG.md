@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.2] - 2026-12-31
+
+Sharpen toggle for the main canvas.
+
+### Added
+- **Sharpen toggle (`S` / toolbar button)**: a GPU-composited SVG convolution
+  filter (`feConvolveMatrix`) applied to the decoded bitmap on the main canvas —
+  no re-encode, no second cache, instant toggle. Sharpens the screen-size
+  preview and the full original alike, and animated images too. Persisted across
+  restarts; exposed as a toolbar button and in the compact More menu.
+
 ## [1.7.1] - 2026-12-31
 
 Review-driven performance pass across the renderer, the Electron main process, and

@@ -45,6 +45,10 @@ const keyboardShortcuts: ShortcutRow[] = [
     keys: <Kbd>I</Kbd>,
   },
   {
+    label: 'Toggle sharpen',
+    keys: <Kbd>S</Kbd>,
+  },
+  {
     label: 'Filter by filename',
     keys: <Kbd>/</Kbd>,
   },

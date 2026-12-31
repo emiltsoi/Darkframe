@@ -1,6 +1,6 @@
 # Picture Browser
 
-![Version](https://img.shields.io/badge/version-1.7.1-blue)
+![Version](https://img.shields.io/badge/version-1.7.2-blue)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 Picture Browser is a fast desktop image viewer built with Electron, React, TypeScript, and Vite. It is designed for quick browsing of large local folders and Windows network shares, with disk-cached previews, background warming, thumbnail navigation, fullscreen viewing, and precise zoom/pan control.
@@ -54,6 +54,7 @@ Grab the latest installer from [GitHub Releases](https://github.com/emiltsoi/Pic
 - Fit modes: actual size, fit width, fit height, fit screen, and custom zoom with a floating frosted-glass Zoom HUD and transparency checkerboard toggle for PNG/WebP/SVG
 - Ctrl+wheel zoom anchored to the cursor, true double-click zoom-at-cursor, pinch zoom (coalesced to one commit per frame), hover-revealed prev/next edge chevrons (always visible on touch), horizontal swipe navigation when the image fits, wheel/Shift+wheel panning while zoomed, unified mouse and touch drag panning with edge clamping
 - Zooming into detail hot-swaps the preview for the full original without blanking the viewer
+- Sharpen toggle (`S` or the toolbar button) sharpens the main canvas with a GPU convolution filter — no re-encode, persisted across restarts
 - Slideshow with configurable interval, order (forward/reverse/shuffle), direction-aware transitions (crossfade/slide), an on-screen state indicator, and cursor auto-hide
 - On-demand **Photo Info (`I`)** drawer displaying EXIF camera, lens, focal length, aperture, shutter speed, ISO, exposure bias, date taken, color profile, and file details
 - Viewer status bar with persistent position counter (`1 / N`) even when the sidebar is collapsed
@@ -104,6 +105,7 @@ Animated GIF and animated WebP files are displayed through Chromium's native ima
 | Shift + click thumbnail | Select the range from the anchor |
 | 1 / 2 / 3 / 4 | Actual size / fit width / fit height / fit screen |
 | I | Toggle Photo Info (EXIF metadata) drawer |
+| S | Toggle sharpen (main canvas image) |
 | / | Expand sidebar and focus filename filter |
 | Ctrl + C | Copy image to clipboard (EXIF-rotated) |
 | F2 | Rename current image |

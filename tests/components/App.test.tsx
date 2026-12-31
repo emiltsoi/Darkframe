@@ -468,6 +468,20 @@ describe('App composition', () => {
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Photo information' })).toBeNull())
   })
 
+  it('toggles sharpen on the main canvas with the S key', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    const canvasImage = () => document.querySelector('.viewer-image') as HTMLElement
+    expect(canvasImage().classList.contains('viewer-image-sharpened')).toBe(false)
+
+    fireEvent.keyDown(window, { key: 's' })
+    await waitFor(() => expect(canvasImage().classList.contains('viewer-image-sharpened')).toBe(true))
+
+    fireEvent.keyDown(window, { key: 's' })
+    await waitFor(() => expect(canvasImage().classList.contains('viewer-image-sharpened')).toBe(false))
+  })
+
   it('/ key expands a collapsed sidebar and focuses the filename filter input', async () => {
     localStorage.setItem('pictureBrowser.sidebarCollapsed', 'true')
     render(<App />)

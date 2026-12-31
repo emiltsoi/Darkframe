@@ -57,6 +57,20 @@ describe('Toolbar breadcrumb, suggestions, and overflow', () => {
     expect(screen.getByRole('button', { name: 'Up one level' })).toBeDisabled()
   })
 
+  it('renders a sharpen toggle that reflects and toggles its pressed state', () => {
+    const onToggleSharpen = vi.fn()
+    const { rerender } = render(
+      <Toolbar {...baseProps} isSharpened={false} onToggleSharpen={onToggleSharpen} />,
+    )
+    const button = screen.getByRole('button', { name: 'Sharpen' })
+    expect(button).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(button)
+    expect(onToggleSharpen).toHaveBeenCalledTimes(1)
+
+    rerender(<Toolbar {...baseProps} isSharpened onToggleSharpen={onToggleSharpen} />)
+    expect(screen.getByRole('button', { name: 'Sharpen' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
   it('suggests recent folders while typing and opens the highlighted one on Enter', () => {
     const onOpenRecentFolder = vi.fn()
     render(

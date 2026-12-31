@@ -1144,6 +1144,20 @@ html[data-platform="windows"] .titlebar {
   pointer-events: none;
 }
 
+/* Sharpen toggle: a GPU-composited SVG convolution filter applied to the
+   decoded bitmap on the main canvas. No re-encode, no second cache — the
+   filter is defined once in App and toggled by class. */
+.viewer-image-sharpened {
+  filter: url(#pb-sharpen);
+}
+
+.svg-filter-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
 .viewer-image-checkerboard {
   background-color: var(--color-checker-b);
   background-image:

@@ -120,6 +120,7 @@ export default function App() {
   const [isPictureMode, setIsPictureMode] = useState(false)
   const [isHelpOpen, setIsHelpOpen] = useState(false)
   const [isExifOpen, setIsExifOpen] = usePersistedState<boolean>('pictureBrowser.exifOpen', false)
+  const [isSharpened, setIsSharpened] = usePersistedState<boolean>('pictureBrowser.sharpen', false)
   const [exifData, setExifData] = useState<ExifMetadata | null>(null)
   const [isExifLoading, setIsExifLoading] = useState(false)
   // LRU cache of readExif results per path: reopening the panel for an image
@@ -772,6 +773,7 @@ export default function App() {
   const handleShowTagFilter = useCallback(() => setIsTagFilterOpen(true), [])
   const handleToggleSidebar = useCallback(() => setIsSidebarCollapsed((prev) => !prev), [setIsSidebarCollapsed])
   const handleToggleExif = useCallback(() => setIsExifOpen((current) => !current), [setIsExifOpen])
+  const handleToggleSharpen = useCallback(() => setIsSharpened((current) => !current), [setIsSharpened])
   const handleClearFilters = useCallback(() => {
     setSelectedTags(new Set())
     setFilenameQuery('')
@@ -965,6 +967,9 @@ export default function App() {
       } else if (key === 'i') {
         event.preventDefault()
         setIsExifOpen((current) => !current)
+      } else if (key === 's') {
+        event.preventDefault()
+        setIsSharpened((current) => !current)
       } else if (event.key === '/') {
         event.preventDefault()
         setIsSidebarCollapsed(false)
@@ -1206,6 +1211,8 @@ export default function App() {
         onToggleSidebar={handleToggleSidebar}
         isExifOpen={isExifOpen}
         onToggleExif={handleToggleExif}
+        isSharpened={isSharpened}
+        onToggleSharpen={handleToggleSharpen}
         recentFolders={recentFolders}
         onOpenRecentFolder={handleOpenRecentFolder}
       />
@@ -1273,6 +1280,7 @@ export default function App() {
             selectionCount={selectedPaths.size}
             isExifOpen={isExifOpen}
             onToggleExif={handleToggleExif}
+            isSharpened={isSharpened}
             exifData={exifData}
             isExifLoading={isExifLoading}
             recentFolders={recentFolders}
@@ -1282,6 +1290,11 @@ export default function App() {
           />
         </section>
       </main>
+      <svg aria-hidden="true" focusable="false" className="svg-filter-defs">
+        <filter id="pb-sharpen" colorInterpolationFilters="sRGB">
+          <feConvolveMatrix order="3" kernelMatrix="0 -1 0 -1 5 -1 0 -1 0" edgeMode="duplicate" preserveAlpha="true" />
+        </filter>
+      </svg>
       <div ref={dropOverlayRef} className="drop-overlay" style={{ display: 'none' }} aria-hidden="true">
         <div className="drop-overlay-card">
           <FolderOpen size={36} strokeWidth={1.6} />

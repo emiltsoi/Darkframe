@@ -3,6 +3,7 @@ import {
   ArrowDownWideNarrow,
   ArrowRight,
   ArrowUpNarrowWide,
+  Contrast,
   CornerUpLeft,
   FolderOpen,
   MoreHorizontal,
@@ -70,6 +71,8 @@ interface ToolbarProps {
   onToggleSidebar?: () => void
   isExifOpen?: boolean
   onToggleExif?: () => void
+  isSharpened?: boolean
+  onToggleSharpen?: () => void
   recentFolders?: string[]
   onOpenRecentFolder?: (dir: string) => void
 }
@@ -180,6 +183,8 @@ function Toolbar({
   onToggleSidebar,
   isExifOpen = false,
   onToggleExif,
+  isSharpened = false,
+  onToggleSharpen,
   recentFolders,
   onOpenRecentFolder,
 }: ToolbarProps) {
@@ -693,6 +698,19 @@ function Toolbar({
             <Info size={16} strokeWidth={1.75} aria-hidden="true" />
           </button>
         ) : null}
+        {onToggleSharpen ? (
+          <button
+            type="button"
+            className={`toolbar-button toolbar-button-secondary toolbar-icon-button${isSharpened ? ' toolbar-button-active' : ''}`}
+            onClick={onToggleSharpen}
+            disabled={!hasSelectedImage}
+            aria-label="Sharpen"
+            aria-pressed={isSharpened}
+            title="Sharpen (S)"
+          >
+            <Contrast size={16} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        ) : null}
         <button
           type="button"
           className="toolbar-button toolbar-button-secondary toolbar-icon-button"
@@ -752,6 +770,20 @@ function Toolbar({
                     }}
                   >
                     Photo info
+                  </button>
+                ) : null}
+                {onToggleSharpen ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={!hasSelectedImage}
+                    aria-pressed={isSharpened}
+                    onClick={() => {
+                      setIsMoreOpen(false)
+                      onToggleSharpen()
+                    }}
+                  >
+                    Sharpen
                   </button>
                 ) : null}
                 <button
