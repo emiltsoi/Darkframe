@@ -245,6 +245,9 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
         // The folder can't be read — but destroying the user's current
         // session over a typo or an unplugged network drive is worse than
         // useless. Keep what they have; the banner says WHY it happened.
+        // A superseded prior load's fillMetadata never cleared the streaming
+        // flag, so reset it here or warming stays blocked for the session.
+        setMetadataStreaming(false)
         setError(load.message)
         return
       }
@@ -276,6 +279,7 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
         return
       }
       // Same principle as the null-result path above: report, don't destroy.
+      setMetadataStreaming(false)
       setError(loadError instanceof Error ? loadError.message : 'Failed to load the directory.')
     } finally {
       activeLoadIdsRef.current.delete(requestId)
@@ -321,6 +325,9 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
     activeLoadIdsRef.current.clear()
     setIsLoading(false)
     setContentStale(false)
+    // The cancelled load's fillMetadata finally is superseded and never clears
+    // the flag; reset it so warming isn't blocked for the rest of the session.
+    setMetadataStreaming(false)
   }, [])
 
   const openImageFile = useCallback(async () => {

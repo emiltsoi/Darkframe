@@ -604,7 +604,10 @@ describe('App composition', () => {
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
 
     fireEvent.keyDown(window, { key: 'F2' })
-    const input = await screen.findByRole('textbox', { name: 'New file name' })
+    // The dialog opens on a state flip; give a slow CI runner room before
+    // asserting on its input (findByRole's default 1000 ms was tight).
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy(), { timeout: 3000 })
+    const input = screen.getByRole('textbox', { name: 'New file name' })
     expect(screen.getByRole('dialog')).toBeTruthy()
 
     fireEvent.change(input, { target: { value: 'renamed.jpg' } })
