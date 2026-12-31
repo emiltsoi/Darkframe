@@ -35,7 +35,7 @@ interface GridViewProps {
   // on screen belongs elsewhere, so skeletons replace it. False for
   // same-folder reloads: the content stays truthful and visible.
   contentStale: boolean
-  onSelectImage: (index: number, mods: { ctrlKey: boolean; shiftKey: boolean }) => void
+  onSelectImage: (index: number, mods: { ctrlKey: boolean; metaKey?: boolean; shiftKey: boolean }) => void
   onOpenImage: (index: number) => void
   onItemContextMenu: (image: ImageItem, event: ReactMouseEvent) => void
   onItemDragStart: (image: ImageItem) => void
@@ -54,6 +54,8 @@ interface GridViewProps {
    * Falls back to the filtered count alone when absent.
    */
   totalImageCount?: number
+  /** True when a tag filter, Untagged mode, or filename query narrows the list. */
+  hasActiveFilters?: boolean
 }
 
 const DENSITY_LABELS: Record<GridDensity, string> = {
@@ -74,7 +76,7 @@ interface GridTileProps {
   isSelected: boolean
   isMultiSelected: boolean
   thumbHeight: number
-  onSelect: (index: number, mods: { ctrlKey: boolean; shiftKey: boolean }) => void
+  onSelect: (index: number, mods: { ctrlKey: boolean; metaKey?: boolean; shiftKey: boolean }) => void
   onOpen: (index: number) => void
   tagIndex: TagIndex | null
   onContextMenu: (image: ImageItem, event: ReactMouseEvent) => void
@@ -108,7 +110,7 @@ const GridTile = memo(function GridTile({
       aria-selected={isSelected}
       tabIndex={-1}
       title={image.name}
-      onClick={(event) => onSelect(index, { ctrlKey: event.ctrlKey, shiftKey: event.shiftKey })}
+      onClick={(event) => onSelect(index, { ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey })}
       onDoubleClick={() => onOpen(index)}
       onContextMenu={(event) => onContextMenu(image, event)}
       draggable
@@ -168,6 +170,7 @@ function GridView({
   onLayoutChange,
   onCancelLoad,
   totalImageCount,
+  hasActiveFilters = false,
 }: GridViewProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const [containerWidth, setContainerWidth] = useState(0)
@@ -306,11 +309,13 @@ function GridView({
 
   const showSkeleton = disruptContent
   const hasQuery = searchQuery.trim() !== ''
-  const filteredEmpty = !showSkeleton && images.length === 0 && hasQuery
-  const plainEmpty = !showSkeleton && images.length === 0 && !hasQuery
+  // A tag filter or Untagged mode can empty the grid with no query typed, so
+  // the filtered-empty state (and the "0 of N" count) keys off both.
+  const filteredEmpty = !showSkeleton && images.length === 0 && (hasQuery || hasActiveFilters)
+  const plainEmpty = !showSkeleton && images.length === 0 && !hasQuery && !hasActiveFilters
 
   const totalCount = totalImageCount ?? images.length
-  const statusText = hasQuery
+  const statusText = hasQuery || hasActiveFilters
     ? `${images.length} of ${totalCount}`
     : `${images.length} ${images.length === 1 ? 'image' : 'images'}`
 
@@ -399,7 +404,9 @@ function GridView({
             <h1>{filteredEmpty ? 'No matches' : 'No images'}</h1>
             <p>
               {filteredEmpty
-                ? `Nothing in this folder matches “${searchQuery}”.`
+                ? hasQuery
+                  ? `Nothing in this folder matches “${searchQuery}”.`
+                  : 'No images in this folder match the active filters.'
                 : 'This folder contains no supported images.'}
             </p>
             {filteredEmpty ? (

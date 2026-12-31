@@ -1453,6 +1453,42 @@ describe('App composition', () => {
     expect(isGridView()).toBe(false)
   })
 
+  it('Enter on a focused grid button activates it instead of switching to Loupe', async () => {
+    api = makeApi({ getInitialFilePath: vi.fn(async () => null) })
+    window.pictureBrowserAPI = api
+    localStorage.setItem('pictureBrowser.lastFolder', '/a')
+    render(<App />)
+    await waitFor(() => expect(isGridView()).toBe(true))
+    await waitForGridTiles()
+
+    const mediumBtn = screen.getByRole('radio', { name: /medium/i })
+    mediumBtn.focus()
+    fireEvent.keyDown(window, { key: 'Enter' })
+    // The button owns Enter: the grid stays put.
+    expect(isGridView()).toBe(true)
+    // With focus off the button, Enter opens the active photo in Loupe.
+    mediumBtn.blur()
+    fireEvent.keyDown(window, { key: 'Enter' })
+    await waitFor(() => expect(isGridView()).toBe(false))
+  })
+
+  it('a bare arrow collapses an existing multi-selection in Grid View', async () => {
+    api = makeApi({ getInitialFilePath: vi.fn(async () => null) })
+    window.pictureBrowserAPI = api
+    localStorage.setItem('pictureBrowser.lastFolder', '/a')
+    render(<App />)
+    await waitFor(() => expect(isGridView()).toBe(true))
+    await waitForGridTiles()
+
+    fireEvent.click(document.getElementById('grid-tile-0') as HTMLElement)
+    fireEvent.click(document.getElementById('grid-tile-1') as HTMLElement, { ctrlKey: true })
+    await waitFor(() => expect(document.querySelector('.batch-bar')).toBeTruthy())
+
+    // Plain ArrowLeft moves to tile 1 and must collapse the selection to it.
+    fireEvent.keyDown(window, { key: 'ArrowLeft' })
+    await waitFor(() => expect(document.querySelector('.batch-bar')).toBeNull())
+  })
+
   it('keeps Loupe View across a same-folder watcher reload', async () => {
     let dirChanged: (() => void) | null = null
     api = makeApi({

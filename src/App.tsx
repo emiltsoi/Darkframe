@@ -1186,6 +1186,11 @@ export default function App() {
             const to = Math.max(base, clamped)
             setSelectedPaths(new Set(list.slice(from, to + 1).map((img) => img.path)))
             if (anchorPath === null) setAnchorPath(anchor)
+          } else {
+            // A bare arrow collapses the multi-selection to the new active
+            // tile — tiles already in selectedPaths must not stay selected.
+            setSelectedPaths(new Set([image.path]))
+            setAnchorPath(image.path)
           }
           const absoluteIndex = images.findIndex((img) => img.path === image.path)
           if (absoluteIndex >= 0) setSelectedIndex(absoluteIndex)
@@ -1230,10 +1235,18 @@ export default function App() {
             event.preventDefault()
             moveGridTo(count - 1, shift)
             return
-          case 'Enter':
+          case 'Enter': {
+            // Buttons and selects own Enter (mirroring the Space guard below);
+            // an empty grid has nothing to open.
+            const active = document.activeElement
+            if (active instanceof HTMLElement && (active.tagName === 'BUTTON' || active.tagName === 'SELECT')) {
+              return
+            }
+            if (count === 0) return
             event.preventDefault()
             setViewMode('loupe')
             return
+          }
           default:
             break
         }
@@ -1633,7 +1646,7 @@ export default function App() {
           return
         }
         const target = classifyDroppedPath(droppedPath)
-        void loadDirectory(target.directory, target.preferredFile)
+        void loadDirectory(target.directory, target.preferredFile, Boolean(target.preferredFile))
       }}
     >
       <TitleBar title={windowTitle} isHidden={isFullscreen || isPictureMode} />
@@ -1729,6 +1742,7 @@ export default function App() {
               onLayoutChange={handleLayoutChange}
               onCancelLoad={cancelLoad}
               totalImageCount={images.length}
+              hasActiveFilters={Boolean(filenameQuery.trim() || selectedTags.size > 0 || tagFilterMode === 'untagged')}
             />
           ) : (
           <Viewer

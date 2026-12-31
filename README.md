@@ -1,27 +1,27 @@
-# Picture Browser
+# Darkframe
 
 ![Version](https://img.shields.io/badge/version-1.8.0-blue)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Picture Browser is a fast desktop image viewer built with Electron, React, TypeScript, and Vite. It is designed for quick browsing of large local folders and Windows network shares, with disk-cached previews, background warming, thumbnail navigation, fullscreen viewing, and precise zoom/pan control.
+Darkframe is a fast desktop image viewer built with Electron, React, TypeScript, and Vite. It is designed for quick browsing of large local folders and Windows network shares, with disk-cached previews, background warming, thumbnail navigation, fullscreen viewing, and precise zoom/pan control.
 
-![Picture Browser — Obsidian theme](docs/screenshots/obsidian.png)
+![Darkframe — Obsidian theme](docs/screenshots/obsidian.png)
 
 ## Screenshots
 
 | Darkroom theme (warm amber on neutral carbon) | Mid-Gray theme & Controls overlay |
 | --- | --- |
-| ![Picture Browser — Darkroom theme](docs/screenshots/darkroom.png) | ![Picture Browser — Controls overlay](docs/screenshots/controls-midgray.png) |
+| ![Darkframe — Darkroom theme](docs/screenshots/darkroom.png) | ![Darkframe — Controls overlay](docs/screenshots/controls-midgray.png) |
 
 ### Tagging & sharpening
 
 | Quick Tag Editor (`T`) with autocomplete | Multi-selection: solid + partial `k/N` chips |
 | --- | --- |
-| ![Picture Browser — Quick Tag Editor](docs/screenshots/tag-editor.png) | ![Picture Browser — multi-select tag chips](docs/screenshots/tag-editor-multi.png) |
+| ![Darkframe — Quick Tag Editor](docs/screenshots/tag-editor.png) | ![Darkframe — multi-select tag chips](docs/screenshots/tag-editor-multi.png) |
 
 | Tag filter with live counts and Untagged mode | Sharpen strength popover |
 | --- | --- |
-| ![Picture Browser — tag filter](docs/screenshots/tag-filter.png) | ![Picture Browser — sharpen popover](docs/screenshots/sharpen-popover.png) |
+| ![Darkframe — tag filter](docs/screenshots/tag-filter.png) | ![Darkframe — sharpen popover](docs/screenshots/sharpen-popover.png) |
 
 Captured against the installed binary with `node scripts/screenshots.cjs`.
 
@@ -29,7 +29,7 @@ Captured against the installed binary with `node scripts/screenshots.cjs`.
 
 Grab the latest installer from [GitHub Releases](https://github.com/emiltsoi/Picture-browser/releases):
 
-- **Windows**: `Picture Browser Setup {version}.exe` — NSIS installer for Windows x64. Registers image file associations so Picture Browser appears in the "Open with" menu (it does not hijack your existing defaults).
+- **Windows**: `Darkframe-Setup-{version}.exe` — NSIS installer for Windows x64. Registers image file associations so Darkframe appears in the "Open with" menu (it does not hijack your existing defaults).
 - **macOS / Linux**: buildable from source (see below); no prebuilt artifacts currently.
 
 ## Features
@@ -98,7 +98,7 @@ Animated GIF and animated WebP files are displayed through Chromium's native ima
 - Type or paste a folder path and press Enter — local (`C:\Pictures`) or network (`\\server\share\photos`)
 - Drag and drop a folder or image anywhere into the window
 - Use File → Open Folder / Open Image, or the toolbar buttons
-- Right-click an image in Explorer → Open with → Picture Browser (after installing)
+- Right-click an image in Explorer → Open with → Darkframe (after installing)
 - Click thumbnails to switch images; the filmstrip follows your position
 - Ctrl/Cmd-click or Shift-click thumbnails to build a selection; the batch bar appears for copy, tagging, renaming, and trashing
 - Click a breadcrumb segment or the up button to move between folders without retyping paths

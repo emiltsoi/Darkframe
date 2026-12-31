@@ -90,11 +90,11 @@ describe('GridView', () => {
     const { container } = render(<GridView {...props} />)
     const tile = container.querySelectorAll('.grid-tile')[0] as HTMLElement
     fireEvent.click(tile)
-    expect(props.onSelectImage).toHaveBeenLastCalledWith(0, { ctrlKey: false, shiftKey: false })
+    expect(props.onSelectImage).toHaveBeenLastCalledWith(0, { ctrlKey: false, metaKey: false, shiftKey: false })
     fireEvent.click(tile, { ctrlKey: true })
-    expect(props.onSelectImage).toHaveBeenLastCalledWith(0, { ctrlKey: true, shiftKey: false })
+    expect(props.onSelectImage).toHaveBeenLastCalledWith(0, { ctrlKey: true, metaKey: false, shiftKey: false })
     fireEvent.click(tile, { shiftKey: true })
-    expect(props.onSelectImage).toHaveBeenLastCalledWith(0, { ctrlKey: false, shiftKey: true })
+    expect(props.onSelectImage).toHaveBeenLastCalledWith(0, { ctrlKey: false, metaKey: false, shiftKey: true })
   })
 
   it('double click opens the image', () => {
@@ -302,6 +302,26 @@ describe('GridView', () => {
     // Plain wheel never touches density.
     scroll.dispatchEvent(wheelEvent(false, -100))
     expect(onDensityChange).toHaveBeenCalledTimes(2)
+  })
+
+  it('treats an empty list under active tag filters as filtered-empty, not plain-empty', () => {
+    const onClearFilters = vi.fn()
+    const { container } = render(
+      <GridView {...defaultProps({ images: [], hasActiveFilters: true, totalImageCount: 142, onClearFilters })} />,
+    )
+    expect(screen.getByRole('heading', { name: 'No matches' })).toBeTruthy()
+    expect(screen.getByText('No images in this folder match the active filters.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    expect(onClearFilters).toHaveBeenCalled()
+    expect(within(container).getByText('0 of 142')).toBeTruthy()
+  })
+
+  it('passes metaKey through on click so macOS Cmd+click selects', () => {
+    const onSelectImage = vi.fn()
+    const { container } = render(<GridView {...defaultProps({ onSelectImage })} />)
+    const tile = container.querySelectorAll('.grid-tile')[1] as HTMLElement
+    fireEvent.click(tile, { metaKey: true })
+    expect(onSelectImage).toHaveBeenCalledWith(1, { ctrlKey: false, metaKey: true, shiftKey: false })
   })
 
   it('reports layout metrics to the root', () => {
