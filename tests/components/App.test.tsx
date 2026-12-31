@@ -220,7 +220,12 @@ describe('App composition', () => {
     render(<App />)
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
 
+    const first = document.getElementById('thumbnail-option-0') as HTMLElement
     const second = document.getElementById('thumbnail-option-1') as HTMLElement
+    // Establish the single selection deterministically (a plain click routes
+    // through the same handler as the mount effect) before extending it, so the
+    // ctrl-click can't race the mount-selection effect on a slow runner.
+    fireEvent.click(first)
     fireEvent.click(second, { ctrlKey: true })
     await waitFor(() => expect(screen.getByRole('toolbar', { name: 'Batch actions' })).toBeInTheDocument())
     expect(within(screen.getByRole('toolbar', { name: 'Batch actions' })).getByText('2 selected')).toBeInTheDocument()
@@ -235,9 +240,11 @@ describe('App composition', () => {
     render(<App />)
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
 
+    const first = document.getElementById('thumbnail-option-0') as HTMLElement
     const second = document.getElementById('thumbnail-option-1') as HTMLElement
-    // The mount effect already selected the first image; Ctrl-click adds the
-    // second to make a two-image selection.
+    // Select the first explicitly, then Ctrl-click the second to make a
+    // two-image selection — deterministic regardless of mount-effect timing.
+    fireEvent.click(first)
     fireEvent.click(second, { ctrlKey: true })
     await waitFor(() => expect(screen.getByRole('toolbar', { name: 'Batch actions' })).toBeInTheDocument())
     expect(screen.getByLabelText('Selection size')).toHaveTextContent('2 selected')
@@ -272,6 +279,7 @@ describe('App composition', () => {
 
     const first = document.getElementById('thumbnail-option-0') as HTMLElement
     const second = document.getElementById('thumbnail-option-1') as HTMLElement
+    fireEvent.click(first)
     fireEvent.click(second, { ctrlKey: true })
     await waitFor(() => expect(screen.getByRole('toolbar', { name: 'Batch actions' })).toBeInTheDocument())
 
@@ -303,6 +311,7 @@ describe('App composition', () => {
 
     const first = document.getElementById('thumbnail-option-0') as HTMLElement
     const second = document.getElementById('thumbnail-option-1') as HTMLElement
+    fireEvent.click(first)
     fireEvent.click(second, { ctrlKey: true })
     await waitFor(() => expect(screen.getByRole('toolbar', { name: 'Batch actions' })).toBeInTheDocument())
 
