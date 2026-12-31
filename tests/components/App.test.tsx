@@ -645,8 +645,37 @@ describe('App composition', () => {
   })
 
   it('unrelated root state does not re-render the memoized Viewer', async () => {
+    // Gate the post-scan metadata batch so its merge render lands before the
+    // baseline instead of racing the context-menu assertion. The default mock
+    // resolves immediately, and on a slower CI runner that merge can land
+    // inside the window and read as a spurious Viewer render.
+    let releaseMetadata: (value: Array<{ path: string; size: number; modifiedTime: number; width: number | null; height: number | null; mimeType: string; isAnimated: boolean }>) => void = () => {}
+    api = makeApi({
+      loadMetadata: vi.fn(
+        () =>
+          new Promise<Array<{ path: string; size: number; modifiedTime: number; width: number | null; height: number | null; mimeType: string; isAnimated: boolean }>>((resolve) => {
+            releaseMetadata = resolve
+          }),
+      ),
+    })
+    window.pictureBrowserAPI = api
     render(<App />)
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    // Land the metadata batch and flush its merge render before the baseline.
+    await act(async () => {
+      releaseMetadata(
+        ['/a/1.jpg', '/a/2.jpg'].map((path) => ({
+          path,
+          size: 2048,
+          modifiedTime: 1000,
+          width: 4000,
+          height: 3000,
+          mimeType: 'image/jpeg',
+          isAnimated: false,
+        })),
+      )
+    })
 
     const viewerBefore = viewerRenders.count
     // Opening the context menu is root state the Viewer does not consume.
