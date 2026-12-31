@@ -103,6 +103,15 @@ function makeApi(overrides: Partial<ApiType> = {}): ApiType {
   }
 }
 
+// The virtualized sidebar renders its rows only after its ResizeObserver
+// measures the viewport, which on a slow runner can land after the viewer's
+// position label. Wait for the thumbnail options before grabbing them.
+async function waitForThumbnails(count = 2) {
+  for (let i = 0; i < count; i++) {
+    await waitFor(() => expect(document.getElementById(`thumbnail-option-${i}`)).toBeTruthy())
+  }
+}
+
 describe('App composition', () => {
   let api: ApiType
 
@@ -220,6 +229,7 @@ describe('App composition', () => {
     render(<App />)
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
 
+    await waitForThumbnails()
     const first = document.getElementById('thumbnail-option-0') as HTMLElement
     const second = document.getElementById('thumbnail-option-1') as HTMLElement
     // Establish the single selection deterministically (a plain click routes
@@ -240,6 +250,7 @@ describe('App composition', () => {
     render(<App />)
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
 
+    await waitForThumbnails()
     const first = document.getElementById('thumbnail-option-0') as HTMLElement
     const second = document.getElementById('thumbnail-option-1') as HTMLElement
     // Select the first explicitly, then Ctrl-click the second to make a
@@ -259,6 +270,7 @@ describe('App composition', () => {
     expect(api.renameFile).toHaveBeenNthCalledWith(2, '/a/2.jpg', '2 (2).jpg')
 
     // The rename reload resets the list; rebuild the selection and tag.
+    await waitForThumbnails()
     const firstAfter = document.getElementById('thumbnail-option-0') as HTMLElement
     const secondAfter = document.getElementById('thumbnail-option-1') as HTMLElement
     fireEvent.click(firstAfter)
@@ -277,6 +289,7 @@ describe('App composition', () => {
     render(<App />)
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
 
+    await waitForThumbnails()
     const first = document.getElementById('thumbnail-option-0') as HTMLElement
     const second = document.getElementById('thumbnail-option-1') as HTMLElement
     fireEvent.click(first)
@@ -296,6 +309,7 @@ describe('App composition', () => {
     render(<App />)
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
 
+    await waitForThumbnails()
     const first = document.getElementById('thumbnail-option-0') as HTMLElement
     const second = document.getElementById('thumbnail-option-1') as HTMLElement
     fireEvent.click(first)
@@ -309,6 +323,7 @@ describe('App composition', () => {
     render(<App />)
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
 
+    await waitForThumbnails()
     const first = document.getElementById('thumbnail-option-0') as HTMLElement
     const second = document.getElementById('thumbnail-option-1') as HTMLElement
     fireEvent.click(first)
