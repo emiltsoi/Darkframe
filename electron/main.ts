@@ -475,7 +475,11 @@ if (!gotTheLock) {
         const directory = path.dirname(filePath)
         const oldName = path.basename(filePath)
         const newName = path.basename(result.newPath)
-        void enqueueTagWrite(directory, async () => {
+        // Awaited, not fire-and-forget: the renderer reloads right after a
+        // successful rename and reads _tags.json, so the migrated entry must
+        // be on disk before the handler returns. The catch keeps a sync
+        // failure from ever turning a succeeded rename into a failed one.
+        await enqueueTagWrite(directory, async () => {
           try {
             const tagsPath = path.join(directory, '_tags.json')
             let existing: unknown = null

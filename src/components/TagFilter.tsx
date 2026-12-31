@@ -88,9 +88,9 @@ export function TagFilter({
             <span>Untagged</span>
           </label>
         </div>
-        {selectedCount > 0 && (
+        {(selectedCount > 0 || isUntagged) && (
           <button type="button" className="tag-filter-clear" onClick={onClear}>
-            Clear ({selectedCount})
+            {selectedCount > 0 ? `Clear (${selectedCount})` : 'Clear'}
           </button>
         )}
       </div>

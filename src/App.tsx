@@ -1154,10 +1154,14 @@ export default function App() {
         // must be branched explicitly here.
         if (event.shiftKey) {
           event.preventDefault()
-          setIsTagFilterOpen(true)
           if (tagIndex === null) {
+            // Nothing to filter yet. Opening the empty modal would leave its
+            // focused search box swallowing the very T the toast tells the
+            // user to press, so toast only.
             showToast('No tags in this folder yet — press T to add tags')
+            return
           }
+          setIsTagFilterOpen(true)
         } else if (selectedPaths.size > 1 && selectedImages.length > 0) {
           event.preventDefault()
           handleOpenTagEditor(
@@ -1635,7 +1639,10 @@ export default function App() {
             tagCounts={tagCounts}
             onTagToggle={handleTagToggle}
             onModeChange={setTagFilterMode}
-            onClear={() => setSelectedTags(new Set())}
+            onClear={() => {
+              setSelectedTags(new Set())
+              setTagFilterMode('and')
+            }}
           />
         </Modal>
       )}

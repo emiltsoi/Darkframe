@@ -456,15 +456,17 @@ describe('App composition', () => {
     await waitFor(() => expect(screen.getByText('Tags · 2 selected')).toBeInTheDocument(), { timeout: 3000 })
   })
 
-  it('Shift+T opens the tag filter and toasts when the folder has no tags', async () => {
+  it('Shift+T toasts without opening the filter when the folder has no tags', async () => {
     render(<App />)
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
 
     fireEvent.keyDown(window, { key: 'T', shiftKey: true })
-    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument())
     await waitFor(() =>
       expect(screen.getByRole('status')).toHaveTextContent('No tags in this folder yet — press T to add tags'),
     )
+    // The empty modal must NOT open: its focused search box would swallow the
+    // very T the toast tells the user to press next.
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('Untagged mode shows only untagged photos and tagging one updates the list live', async () => {
@@ -502,6 +504,19 @@ describe('App composition', () => {
     )
     // The filtered list updates live: 2.jpg is tagged now, leaving only 3.jpg.
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 1'))
+
+    // Clear while Untagged is active resets the mode back to AND (and the
+    // empty selection), so the full list returns instead of staying stuck.
+    // The editor is still open after the commit (Enter-with-text only
+    // clears the input), and anyModalOpen swallows Shift+T behind it — so
+    // close it with an empty Enter first.
+    fireEvent.keyDown(editorInput, { key: 'Enter' })
+    await waitFor(() => expect(screen.queryByText('Tag · 2.jpg')).not.toBeInTheDocument())
+    fireEvent.keyDown(window, { key: 'T', shiftKey: true })
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    // The full list returns (selection stays on 3.jpg, the last one).
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('3 / 3'))
   })
 
   it('Ctrl+A selects all filtered images and yields in inputs and modals', async () => {

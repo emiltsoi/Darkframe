@@ -86,6 +86,18 @@ describe('TagFilter', () => {
     expect(onModeChange).not.toHaveBeenCalled()
   })
 
+  it('shows Clear for selected tags and for Untagged mode with none selected', () => {
+    const selected = renderFilter({ selectedTags: new Set(['portrait']) })
+    fireEvent.click(screen.getByRole('button', { name: 'Clear (1)' }))
+    expect(selected.onClear).toHaveBeenCalled()
+
+    const untagged = renderFilter({ mode: 'untagged' })
+    const clearButton = untagged.container.querySelector('.tag-filter-clear')
+    expect(clearButton?.textContent).toBe('Clear')
+    fireEvent.click(clearButton!)
+    expect(untagged.onClear).toHaveBeenCalled()
+  })
+
   it('preserves curatedTags order', () => {
     const { container } = renderFilter()
     const labels = Array.from(container.querySelectorAll('.tag-filter-item span:first-of-type')).map(
