@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { memo, type ComponentProps } from 'react'
 import App from '../../src/App'
+import { usePreviewWarmer } from '../../src/hooks/usePreviewWarmer'
 import type { DirectoryLoadResult, ImageItem } from '../../src/types'
 
 // Render counters for the memoized components: the acceptance criteria are
@@ -110,6 +111,11 @@ async function waitForThumbnails(count = 2) {
   for (let i = 0; i < count; i++) {
     await waitFor(() => expect(document.getElementById(`thumbnail-option-${i}`)).toBeTruthy())
   }
+}
+
+function WarmerHarness({ images }: { images: ImageItem[] }) {
+  usePreviewWarmer(images, 0, false)
+  return null
 }
 
 describe('App composition', () => {
@@ -822,6 +828,66 @@ describe('App composition', () => {
     expect(screen.getByText('SONY ILCE-7M4')).toBeTruthy()
   })
 
+  it('invalidates the cached EXIF when the file content changes on disk', async () => {
+    const readExif = vi.fn(async () => ({
+      make: 'SONY',
+      model: 'ILCE-7M4',
+      lens: null,
+      focalLength: null,
+      focalLength35mm: null,
+      aperture: null,
+      shutterSpeed: null,
+      iso: null,
+      exposureBias: null,
+      dateTaken: null,
+      colorSpace: null,
+      orientation: 1,
+    }))
+    let dirChanged: (() => void) | null = null
+    const skeleton = (path: string, size: number, modifiedTime: number) => ({
+      path,
+      name: path.split('/').pop() ?? path,
+      size,
+      modifiedTime,
+      width: 4000,
+      height: 3000,
+      resolution: 12000000,
+      mimeType: 'image/jpeg',
+      isAnimated: false,
+      metadataPending: false,
+    })
+    const loadDirectory = vi.fn(async () => ({
+      ok: true as const,
+      images: [skeleton('/a/1.jpg', 2048, 1000), skeleton('/a/2.jpg', 2048, 1000)],
+    }))
+    api = makeApi({
+      readExif,
+      loadDirectory,
+      onDirectoryChanged: vi.fn((cb: () => void) => {
+        dirChanged = cb
+        return () => {}
+      }),
+    })
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    fireEvent.keyDown(window, { key: 'i' })
+    await waitFor(() => expect(readExif).toHaveBeenCalledTimes(1))
+
+    // External edit at the same path: new mtime/size. The watcher reload updates
+    // the list; the EXIF cache key (path|mtime|size) no longer matches, so the
+    // open panel re-reads instead of serving the stale entry.
+    loadDirectory.mockResolvedValue({
+      ok: true as const,
+      images: [skeleton('/a/1.jpg', 4096, 2000), skeleton('/a/2.jpg', 2048, 1000)],
+    })
+    await act(async () => {
+      dirChanged?.()
+    })
+    await waitFor(() => expect(readExif).toHaveBeenCalledTimes(2))
+  })
+
   it('hides the cursor and shows the exit pill via direct DOM writes in picture mode', async () => {
     render(<App />)
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
@@ -920,5 +986,36 @@ describe('App composition', () => {
     await waitFor(() => expect(warmPreviews).toHaveBeenCalledTimes(1), { timeout: 2000 })
     const warmed = warmPreviews.mock.calls[0][0] as Array<{ path: string }>
     expect(warmed.length).toBe(2)
+  })
+
+  it('re-warms when an order-only re-sort changes a neighbour of the selection', async () => {
+    const warmPreviews = vi.fn(async (_items: Array<{ path: string; mtime: number; size: number }>) => {})
+    window.pictureBrowserAPI = { ...makeApi(), warmPreviews }
+    const mk = (path: string, size: number): ImageItem => ({
+      path,
+      name: path.split('/').pop() ?? path,
+      size,
+      modifiedTime: 1000,
+      width: 4000,
+      height: 3000,
+      resolution: 12000000,
+      mimeType: 'image/jpeg',
+      isAnimated: false,
+      metadataPending: false,
+    })
+    // a.jpg is the smallest, so it stays at index 0 across the re-sort; b and c
+    // swap, changing the neighbour at index 1.
+    const before = [mk('/a/a.jpg', 1000), mk('/a/b.jpg', 3000), mk('/a/c.jpg', 2000)]
+    const after = [mk('/a/a.jpg', 1000), mk('/a/c.jpg', 2000), mk('/a/b.jpg', 3000)]
+    const { rerender } = render(<WarmerHarness images={before} />)
+    await waitFor(() => expect(warmPreviews).toHaveBeenCalledTimes(1), { timeout: 2000 })
+    // Order-only re-sort: the selection stays at index 0, but the neighbour at
+    // index 1 is now c. The signature includes neighbour paths, so warming
+    // re-fires (the old size/modified sums alone were commutative and looked
+    // identical, which would have skipped the new neighbour).
+    rerender(<WarmerHarness images={after} />)
+    await waitFor(() => expect(warmPreviews).toHaveBeenCalledTimes(2), { timeout: 2000 })
+    const second = warmPreviews.mock.calls[1][0] as Array<{ path: string }>
+    expect(second.map((item) => item.path)).toContain('/a/c.jpg')
   })
 })

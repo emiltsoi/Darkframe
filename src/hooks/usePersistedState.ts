@@ -31,6 +31,10 @@ export function usePersistedState<T>(
   })
 
   const writeTimerRef = useRef<number | null>(null)
+  // A pending write is tracked independently of the timer handle: the debounce
+  // effect's cleanup nulls the timer before the unmount flush runs, so checking
+  // the timer there would never flush. dirtyRef survives that ordering.
+  const dirtyRef = useRef(false)
   const latestRef = useRef({ key, value })
   useEffect(() => {
     latestRef.current = { key, value }
@@ -40,8 +44,10 @@ export function usePersistedState<T>(
     if (writeTimerRef.current !== null) {
       window.clearTimeout(writeTimerRef.current)
     }
+    dirtyRef.current = true
     writeTimerRef.current = window.setTimeout(() => {
       writeTimerRef.current = null
+      dirtyRef.current = false
       try {
         localStorage.setItem(key, JSON.stringify(value))
       } catch {
@@ -56,21 +62,30 @@ export function usePersistedState<T>(
     }
   }, [key, value])
 
-  // Flush the pending write on unmount so the last value always survives.
-  useEffect(
-    () => () => {
+  // Flush the pending write on unmount AND on page teardown, so the last value
+  // survives even when the window closes within the debounce window.
+  useEffect(() => {
+    const flush = () => {
+      if (!dirtyRef.current) return
+      dirtyRef.current = false
       if (writeTimerRef.current !== null) {
         window.clearTimeout(writeTimerRef.current)
         writeTimerRef.current = null
-        try {
-          localStorage.setItem(latestRef.current.key, JSON.stringify(latestRef.current.value))
-        } catch {
-          // Best-effort.
-        }
       }
-    },
-    [],
-  )
+      try {
+        localStorage.setItem(latestRef.current.key, JSON.stringify(latestRef.current.value))
+      } catch {
+        // Best-effort.
+      }
+    }
+    window.addEventListener('pagehide', flush)
+    window.addEventListener('beforeunload', flush)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      window.removeEventListener('beforeunload', flush)
+      flush()
+    }
+  }, [])
 
   return [value, setValue]
 }

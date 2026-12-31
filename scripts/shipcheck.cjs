@@ -21,7 +21,7 @@ const sharp = require('sharp')
 const REPO_ROOT = path.resolve(__dirname, '..')
 
 const INSTALLED_EXE = process.env.PB_SHIPCHECK_EXE
-  || 'C:\\Users\\tsoiy\\AppData\\Local\\Programs\\Picture Browser\\Picture Browser.exe'
+  || path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Picture Browser', 'Picture Browser.exe')
 const USER_DATA = process.env.PB_SHIPCHECK_USERDATA
   || path.join(REPO_ROOT, 'bench-data', 'shipcheck-userdata')
 const EXIF_FIXTURE_DIR = process.env.PB_SHIPCHECK_FIXTURE_DIR

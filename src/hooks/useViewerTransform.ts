@@ -134,6 +134,21 @@ export function useViewerTransform({
     }
   }, [])
 
+  const cancelPendingWheelZoom = useCallback(() => {
+    if (wheelZoomRafRef.current !== null) {
+      cancelAnimationFrame(wheelZoomRafRef.current)
+      wheelZoomRafRef.current = null
+    }
+    wheelZoomRef.current = null
+  }, [])
+
+  const cancelPendingWheelPan = useCallback(() => {
+    if (wheelPanRafRef.current !== null) {
+      cancelAnimationFrame(wheelPanRafRef.current)
+      wheelPanRafRef.current = null
+    }
+  }, [])
+
   const commitPendingZoom = useCallback(() => {
     const zoom = pendingZoomRef.current
     pendingZoomRef.current = null
@@ -275,10 +290,12 @@ export function useViewerTransform({
     cancelPendingDoubleClickScrollRaf()
     cancelPendingZoomAnchorRaf()
     cancelPendingWheelPanQuiet()
+    cancelPendingWheelZoom()
+    cancelPendingWheelPan()
     setFitMode(nextFitMode)
     cancelPendingPanRaf()
     setPicturePanIfChanged({ x: 0, y: 0 })
-  }, [fitMode, selectedPath, getCurrentDisplayZoomPercent, setFitMode, cancelPendingPanRaf, cancelPendingDoubleClickScrollRaf, cancelPendingZoomAnchorRaf, cancelPendingWheelPanQuiet, setPicturePanIfChanged])
+  }, [fitMode, selectedPath, getCurrentDisplayZoomPercent, setFitMode, cancelPendingPanRaf, cancelPendingDoubleClickScrollRaf, cancelPendingZoomAnchorRaf, cancelPendingWheelPanQuiet, cancelPendingWheelZoom, cancelPendingWheelPan, setPicturePanIfChanged])
 
   const zoomIn = useCallback(() => {
     if (fitMode === 'custom') {
@@ -336,7 +353,7 @@ export function useViewerTransform({
       if (wheelZoomRafRef.current === null) {
         wheelZoomRafRef.current = requestAnimationFrame(() => {
           wheelZoomRafRef.current = null
-          commitWheelZoom()
+          commitWheelZoomRef.current()
         })
       }
       return
@@ -659,6 +676,14 @@ export function useViewerTransform({
     wheelHandlerRef.current = handleViewerWheel
   })
 
+  // The wheel-zoom rAF callback must run the latest commitWheelZoom, not the
+  // closure captured when the gesture started — a navigation or fit-mode change
+  // in the same frame would otherwise commit a stale zoom.
+  const commitWheelZoomRef = useRef<() => void>(() => {})
+  useEffect(() => {
+    commitWheelZoomRef.current = commitWheelZoom
+  })
+
   // React registers onWheel as a passive listener at the root, which makes
   // preventDefault() a no-op — bind a native non-passive listener on the stage.
   // Keyed on path (not the item object) so background dimension merges don't
@@ -744,6 +769,8 @@ export function useViewerTransform({
   useEffect(() => {
     cancelPendingPanRaf()
     cancelPendingWheelPanQuiet()
+    cancelPendingWheelZoom()
+    cancelPendingWheelPan()
     if (pendingPanRef.current !== null) {
       const nextPan = pendingPanRef.current
       pendingPanRef.current = null
@@ -752,7 +779,7 @@ export function useViewerTransform({
       return
     }
     setPicturePanIfChanged({ x: 0, y: 0 })
-  }, [selectedIndex, isPictureMode, fitMode, cancelPendingPanRaf, cancelPendingWheelPanQuiet, setPicturePanIfChanged])
+  }, [selectedIndex, isPictureMode, fitMode, cancelPendingPanRaf, cancelPendingWheelPanQuiet, cancelPendingWheelZoom, cancelPendingWheelPan, setPicturePanIfChanged])
 
   useEffect(() => {
     if (!isPictureMode) {

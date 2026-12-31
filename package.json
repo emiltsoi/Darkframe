@@ -74,7 +74,7 @@
     ],
     "afterPack": "./scripts/after-pack.cjs",
     "asarUnpack": [
-      "node_modules/@img/sharp-win32-x64/**"
+      "node_modules/@img/sharp-*/**"
     ],
     "win": {
       "target": [

@@ -18,7 +18,7 @@ import { previewWarmOrder } from '../utils/warm-order'
  * churn. While the metadata stream is in flight the warmer skips entirely;
  * the settled state re-triggers it.
  */
-export function usePreviewWarmer(images: ImageItem[], selectedIndex: number | null): void {
+export function usePreviewWarmer(images: ImageItem[], selectedIndex: number | null, metadataStreaming: boolean): void {
   const lastSignatureRef = useRef('')
   const timerRef = useRef<number | null>(null)
 
@@ -45,21 +45,22 @@ export function usePreviewWarmer(images: ImageItem[], selectedIndex: number | nu
     // Cheap signature: O(N) simple arithmetic, no sorting and no per-item
     // string join. Rebuilt per effect run, but the gate below makes the heavy
     // candidate work run only when the signature actually changed.
-    let pending = 0
     let sizeSum = 0
     let modifiedSum = 0
     for (const image of images) {
-      if (image.metadataPending === true) {
-        pending += 1
-      }
       sizeSum += image.size
       modifiedSum += image.modifiedTime
     }
-    const signature = `${selectedIndex}|${images.length}|${pending}|${sizeSum}|${modifiedSum}`
+    // The signature includes the immediate neighbours by path, not just their
+    // sums: sizeSum/modifiedSum are commutative, so an order-only re-sort that
+    // leaves the selected index (and the sums) unchanged would otherwise look
+    // identical and skip warming the new neighbours.
+    const neighbourPath = (index: number) => images[index]?.path ?? ''
+    const signature = `${selectedIndex}|${images.length}|${neighbourPath(selectedIndex - 1)}|${neighbourPath(selectedIndex)}|${neighbourPath(selectedIndex + 1)}|${sizeSum}|${modifiedSum}`
 
     // The metadata stream is in flight: warming now would ship placeholder
     // URLs and re-walk on every batch. Skip; the settled state re-triggers.
-    if (pending > 0) {
+    if (metadataStreaming) {
       return
     }
 
@@ -96,5 +97,5 @@ export function usePreviewWarmer(images: ImageItem[], selectedIndex: number | nu
       }))
       void api.warmPreviews(items)
     }, 300)
-  }, [images, selectedIndex])
+  }, [images, selectedIndex, metadataStreaming])
 }

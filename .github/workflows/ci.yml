@@ -58,11 +58,6 @@ jobs:
     # real exe under the e2e probe.
     runs-on: windows-latest
     timeout-minutes: 30
-    env:
-      # electron-builder auto-publishes in CI and exits non-zero when the token
-      # is absent. This job only builds and probes, so hand it the default
-      # token; with no draft release for a push, nothing is uploaded.
-      GH_TOKEN: ${{ github.token }}
     concurrency:
       group: ci-packaged-${{ github.ref }}
       cancel-in-progress: true
@@ -93,7 +88,7 @@ jobs:
         run: npx electron scripts/bench/generate-dataset.cjs 12 bench-data/album-probe 1920 1080
 
       - name: Package (unpacked dir build)
-        run: npx electron-builder --win nsis --x64 --dir
+        run: npx electron-builder --win nsis --x64 --dir --publish never
 
       - name: Launch packaged exe under the e2e probe
         env:

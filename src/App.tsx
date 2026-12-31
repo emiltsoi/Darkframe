@@ -191,6 +191,7 @@ export default function App() {
     tagIndex,
     isLoading,
     contentStale,
+    metadataStreaming,
     error,
     setError,
     loadDirectory,
@@ -267,11 +268,15 @@ export default function App() {
       return
     }
     const exifCache = exifCacheRef.current
-    const cached = exifCache.get(selectedPath)
+    // Key on content identity, not just the path: an external edit (watcher
+    // pickup) or an overwrite at the same path must invalidate the cached EXIF
+    // instead of serving stale metadata for the rest of the session.
+    const exifCacheKey = `${selectedPath}|${selectedImage?.modifiedTime ?? 0}|${selectedImage?.size ?? 0}`
+    const cached = exifCache.get(exifCacheKey)
     if (cached !== undefined) {
       // LRU touch: re-insert to mark recency.
-      exifCache.delete(selectedPath)
-      exifCache.set(selectedPath, cached)
+      exifCache.delete(exifCacheKey)
+      exifCache.set(exifCacheKey, cached)
       setExifData(cached)
       setIsExifLoading(false)
       return
@@ -282,7 +287,7 @@ export default function App() {
     void readExif(selectedPath)
       .then((result) => {
         if (!cancelled) {
-          exifCache.set(selectedPath, result ?? null)
+          exifCache.set(exifCacheKey, result ?? null)
           if (exifCache.size > EXIF_CACHE_LIMIT) {
             const oldest = exifCache.keys().next().value
             if (oldest !== undefined) {
@@ -302,7 +307,7 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [api, isExifOpen, selectedPath])
+  }, [api, isExifOpen, selectedPath, selectedImage?.modifiedTime, selectedImage?.size])
 
   const sortOrderCacheRef = useRef<SortedOrderCache | null>(null)
   const sortedImages = useMemo(() => {
@@ -469,7 +474,7 @@ export default function App() {
     onStop: () => setIsSlideshowPlaying(false),
   })
 
-  usePreviewWarmer(filteredImages, displaySelectedIndex)
+  usePreviewWarmer(filteredImages, displaySelectedIndex, metadataStreaming)
 
   const directoryPathRef = useRef(directoryPath)
   const selectedImagePathRef = useRef(selectedImage?.path)
@@ -1292,7 +1297,7 @@ export default function App() {
       </main>
       <svg aria-hidden="true" focusable="false" className="svg-filter-defs">
         <filter id="pb-sharpen" colorInterpolationFilters="sRGB">
-          <feConvolveMatrix order="3" kernelMatrix="0 -1 0 -1 5 -1 0 -1 0" edgeMode="duplicate" preserveAlpha="true" />
+          <feConvolveMatrix order="3" kernelMatrix="0 -0.5 0 -0.5 3 -0.5 0 -0.5 0" edgeMode="duplicate" preserveAlpha="true" />
         </filter>
       </svg>
       <div ref={dropOverlayRef} className="drop-overlay" style={{ display: 'none' }} aria-hidden="true">

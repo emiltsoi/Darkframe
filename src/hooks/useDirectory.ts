@@ -154,6 +154,11 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
   // screen belongs elsewhere. False during same-folder reloads so refreshes
   // (manual or file-watcher) don't flash skeletons or reset scroll.
   const [contentStale, setContentStale] = useState(false)
+  // True while the post-scan metadata stream (Phase B stats + Phase C dimension
+  // fills) is in flight. The preview warmer gates on this rather than on a
+  // pending-metadata count, so one file that fails stat can't disable warming
+  // for the whole folder forever.
+  const [metadataStreaming, setMetadataStreaming] = useState(false)
   const loadedDirectoryPathRef = useRef(loadedDirectoryPath)
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [tagIndex, setTagIndex] = useState<TagIndex | null>(null)
@@ -258,7 +263,14 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
       onLoadedRef.current?.(pathToLoad)
       setSelectedIndex(preferredFilePath ? getSelectedImageIndex(loadedImages, preferredFilePath) : 0)
 
-      void fillMetadata(api, loadedImages, requestId, loadRequestIdRef, setImages)
+      setMetadataStreaming(true)
+      void fillMetadata(api, loadedImages, requestId, loadRequestIdRef, setImages).finally(() => {
+        // Only the current request clears the flag; a superseded load leaves it
+        // for the load that actually owns the stream.
+        if (requestId === loadRequestIdRef.current) {
+          setMetadataStreaming(false)
+        }
+      })
     } catch (loadError) {
       if (requestId !== loadRequestIdRef.current) {
         return
@@ -390,6 +402,7 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
     setSelectedIndex,
     tagIndex,
     isLoading,
+    metadataStreaming,
     error,
     setError,
     loadDirectory,

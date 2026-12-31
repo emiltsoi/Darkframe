@@ -130,12 +130,14 @@ function createWindow() {
   installWebContentsGuards(win)
 
   win.once('ready-to-show', () => {
+    // Maximize before showing: on Windows win.maximize() synchronously shows
+    // the window (SW_SHOWMAXIMIZED), so calling it outside ready-to-show would
+    // flash an unrendered window for anyone who last closed the app maximized.
+    if (windowState.isMaximized) {
+      win.maximize()
+    }
     win.show()
   })
-
-  if (windowState.isMaximized) {
-    win.maximize()
-  }
 
   // Bounds persist on close: users expect the window back where they left
   // it. getNormalBounds is exactly right here — it reports the restored
