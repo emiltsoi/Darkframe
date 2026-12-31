@@ -30,7 +30,13 @@ export function useFocusTrap(isOpen: boolean, onClose: () => void) {
       'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
     const focusableElements = () => Array.from(container.querySelectorAll<HTMLElement>(focusableSelector))
 
-    focusableElements()[0]?.focus()
+    // If the container already owns focus — a child's mount effect focused
+    // its own input (e.g. the Tag Filter's search box) — keep it. Stealing
+    // focus to the first focusable element would run after the child's
+    // effect and break that autofocus contract.
+    if (!container.contains(document.activeElement)) {
+      focusableElements()[0]?.focus()
+    }
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {

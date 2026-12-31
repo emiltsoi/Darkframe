@@ -14,7 +14,7 @@ import { installApplicationMenu } from './menu.js'
 import { createScheduler } from './scheduler.js'
 import { createDirectoryWatcher } from './watcher.js'
 import { createPbimgHandler, createPbthumbHandler, createPbprevHandler } from './protocols.js'
-import { mergeTagsIntoIndex } from './tags-write.js'
+import { renameTagEntryInIndex, updateTagsInIndex, type TagUpdateOptions } from './tags-write.js'
 import { writeFileAtomic } from './fs-utils.js'
 import { renameImageFile, trashImageFile } from './file-ops.js'
 
@@ -28,6 +28,71 @@ const directoryWatcher = createDirectoryWatcher(() => {
     mainWindow.webContents.send('directory:changed')
   }
 })
+
+// Per-directory serialized _tags.json queue: every read-modify-write for the
+// same folder chains onto the previous one, so rapid chip clicks — and rename
+// migrations racing a tag write — can never interleave and clobber each other.
+const tagWriteQueues = new Map<string, Promise<unknown>>()
+
+function enqueueTagWrite<T>(directoryPath: string, task: () => Promise<T>): Promise<T> {
+  const key = path.resolve(directoryPath)
+  const previous = tagWriteQueues.get(key) ?? Promise.resolve()
+  // A failed predecessor must not deadlock the folder: the task runs either way.
+  const current = previous.then(task, task)
+  tagWriteQueues.set(key, current)
+  // Drop the queue tail once this task is still the latest, so the map doesn't
+  // grow without bound across a long session.
+  void current
+    .finally(() => {
+      if (tagWriteQueues.get(key) === current) {
+        tagWriteQueues.delete(key)
+      }
+    })
+    .catch(() => {})
+  return current
+}
+
+type TagUpdateResult = { ok: true; index: TagIndex } | { ok: false; message: string }
+
+// The single read-modify-write path for _tags.json: a fresh index ONLY on
+// ENOENT, any other read/parse error aborts with a message, and the write is
+// preceded by watcher suppression so the save doesn't reload the folder.
+async function updateTagsForDirectory(directoryPath: string, options: TagUpdateOptions): Promise<TagUpdateResult> {
+  return enqueueTagWrite(directoryPath, async () => {
+    const tagsPath = path.join(directoryPath, '_tags.json')
+    let existing: unknown = null
+    try {
+      existing = JSON.parse(await fs.readFile(tagsPath, 'utf-8'))
+    } catch (error) {
+      // Only a missing file means "start fresh". A locked share, an EBUSY, or
+      // corrupt JSON must abort rather than silently replace the user's tags.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        console.error('Failed to read tags index:', error)
+        return { ok: false, message: error instanceof Error ? error.message : 'Could not read the tags index.' }
+      }
+    }
+    try {
+      const index = updateTagsInIndex(existing, options)
+      // The write itself (and its .tmp file) fires fs.watch; suppress the
+      // self-triggered reload so the renderer keeps its in-memory index.
+      directoryWatcher.suppressFor(800)
+      await writeFileAtomic(tagsPath, JSON.stringify(index, null, 2))
+      return { ok: true, index }
+    } catch (error) {
+      console.error('Failed to write tags index:', error)
+      return { ok: false, message: error instanceof Error ? error.message : 'Could not write the tags index.' }
+    }
+  })
+}
+
+function normalizeTagList(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+  return value
+    .filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0)
+    .map((tag) => tag.trim())
+}
 
 // Custom schemes that stream image bytes straight from disk — avoids base64
 // data URLs and per-image IPC roundtrips. Registered before app ready.
@@ -398,11 +463,45 @@ if (!gotTheLock) {
       return false
     })
 
-    ipcMain.handle('file:rename', (_event, filePath: unknown, nextName: unknown) => {
+    ipcMain.handle('file:rename', async (_event, filePath: unknown, nextName: unknown) => {
       if (typeof filePath !== 'string' || typeof nextName !== 'string') {
         return { ok: false as const, message: 'Invalid rename request.' }
       }
-      return renameImageFile(filePath, nextName)
+      const result = await renameImageFile(filePath, nextName)
+      if (result.ok) {
+        // Best-effort tag migration: the _tags.json entry for the old name
+        // moves to the new one. Queued behind any in-flight tag writes for the
+        // folder; a sync failure warns but never fails the rename itself.
+        const directory = path.dirname(filePath)
+        const oldName = path.basename(filePath)
+        const newName = path.basename(result.newPath)
+        void enqueueTagWrite(directory, async () => {
+          try {
+            const tagsPath = path.join(directory, '_tags.json')
+            let existing: unknown = null
+            try {
+              existing = JSON.parse(await fs.readFile(tagsPath, 'utf-8'))
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+                console.warn('Tag sync: failed to read tags index after rename:', error)
+              }
+              // ENOENT: the folder has no tags yet — nothing to migrate.
+              return
+            }
+            const index = renameTagEntryInIndex(existing, oldName, newName)
+            if (index === null) {
+              return
+            }
+            directoryWatcher.suppressFor(800)
+            await writeFileAtomic(tagsPath, JSON.stringify(index, null, 2))
+          } catch (error) {
+            console.warn('Tag sync failed after rename:', error)
+          }
+        }).catch((error) => {
+          console.warn('Tag sync failed after rename:', error)
+        })
+      }
+      return result
     })
 
     ipcMain.handle('file:trash', (_event, filePath: unknown) => {
@@ -523,38 +622,39 @@ if (!gotTheLock) {
 
     // Batch tagging writes through the same _tags.json the scanner reads:
     // keys are extension-less filenames, matching the renderer's lookup.
+    // Still returns a bare boolean for the existing preload addTags contract.
     ipcMain.handle('tags:add', async (_event, directoryPath: unknown, names: unknown, tags: unknown) => {
       if (typeof directoryPath !== 'string' || !Array.isArray(names) || !Array.isArray(tags)) {
         return false
       }
       const validNames = names.filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
-      const validTags = tags
-        .filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0)
-        .map((tag) => tag.trim())
+      const validTags = normalizeTagList(tags)
       if (validNames.length === 0 || validTags.length === 0) {
         return false
       }
-      const tagsPath = path.join(directoryPath, '_tags.json')
-      let existing: unknown = null
-      try {
-        existing = JSON.parse(await fs.readFile(tagsPath, 'utf-8'))
-      } catch (error) {
-        // Only a missing file means "start fresh". A locked share, an EBUSY,
-        // or corrupt JSON must abort rather than silently replace the
-        // user's existing tags with a brand-new index.
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-          console.error('Failed to read tags index:', error)
-          return false
-        }
+      const result = await updateTagsForDirectory(directoryPath, { names: validNames, add: validTags })
+      return result.ok
+    })
+
+    // The unified update path: add and remove in one round trip, returning the
+    // fresh index so the renderer can apply it in memory without a rescan.
+    ipcMain.handle('tags:update', async (_event, directoryPath: unknown, payload: unknown) => {
+      if (typeof directoryPath !== 'string' || directoryPath.length === 0) {
+        return { ok: false as const, message: 'Invalid directory path.' }
       }
-      try {
-        const index = mergeTagsIntoIndex(existing, validNames, validTags)
-        await writeFileAtomic(tagsPath, JSON.stringify(index, null, 2))
-        return true
-      } catch (error) {
-        console.error('Failed to write tags index:', error)
-        return false
+      if (typeof payload !== 'object' || payload === null || !Array.isArray((payload as { names?: unknown }).names)) {
+        return { ok: false as const, message: 'Invalid tag update payload.' }
       }
+      const { names, add, remove } = payload as { names: unknown[]; add?: unknown[]; remove?: unknown[] }
+      const validNames = names.filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
+      if (validNames.length === 0) {
+        return { ok: false as const, message: 'No images to update.' }
+      }
+      return updateTagsForDirectory(directoryPath, {
+        names: validNames,
+        add: normalizeTagList(add),
+        remove: normalizeTagList(remove),
+      })
     })
 
     createWindow()

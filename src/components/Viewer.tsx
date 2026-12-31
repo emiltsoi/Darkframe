@@ -13,6 +13,7 @@ import {
   Maximize,
   Minus,
   Plus,
+  Tag,
 } from 'lucide-react'
 import { formatFileSize, formatResolution, formatDate } from '../utils/format'
 import { getRenderedImageSize } from '../utils/zoom'
@@ -60,6 +61,7 @@ interface ViewerProps {
   onActualSize?: () => void
   onTagClick?: (tag: string) => void
   selectedTags?: Set<string>
+  onEditTags?: () => void
   positionText?: string
   selectionCount?: number
   isExifOpen?: boolean
@@ -183,6 +185,7 @@ function Viewer({
   onActualSize,
   onTagClick,
   selectedTags,
+  onEditTags,
   positionText,
   selectionCount,
   isExifOpen,
@@ -708,6 +711,17 @@ function Viewer({
               )
             ))}
           </div>
+        ) : null}
+        {onEditTags ? (
+          <button
+            type="button"
+            className="viewer-info-btn"
+            aria-label="Edit tags"
+            title="Edit tags (T)"
+            onClick={onEditTags}
+          >
+            <Tag size={14} strokeWidth={1.75} aria-hidden="true" />
+          </button>
         ) : null}
         {onToggleExif ? (
           <button

@@ -141,4 +141,53 @@ describe('createDirectoryWatcher', () => {
 
     watcher.unwatch()
   })
+
+  it('suppressFor silences fs.watch events inside the window; later events still fire', async () => {
+    const dir = makeTmpDir()
+    let calls = 0
+    const watcher = createDirectoryWatcher(() => {
+      calls++
+    }, 40)
+    watcher.watch(dir)
+
+    fs.writeFileSync(path.join(dir, 'before.jpg'), 'x')
+    await wait(120)
+    expect(calls).toBe(1)
+
+    // Self-write window: events inside it are ignored outright.
+    watcher.suppressFor(300)
+    fs.writeFileSync(path.join(dir, 'during.jpg'), 'x')
+    await wait(150)
+    expect(calls).toBe(1)
+
+    // Past the window, normal debounced behaviour resumes.
+    await wait(250)
+    fs.writeFileSync(path.join(dir, 'after.jpg'), 'x')
+    await wait(200)
+    expect(calls).toBe(2)
+
+    watcher.unwatch()
+  })
+
+  it('suppressFor clears a debounce timer armed before the window', async () => {
+    const dir = makeTmpDir()
+    let calls = 0
+    const watcher = createDirectoryWatcher(() => {
+      calls++
+    }, 40)
+    watcher.watch(dir)
+
+    fs.writeFileSync(path.join(dir, 'pending.jpg'), 'x')
+    // The trailing edge is armed but hasn't fired; suppression must clear it.
+    watcher.suppressFor(100)
+    await wait(150)
+    expect(calls).toBe(0)
+
+    // After the window, a fresh event fires normally.
+    fs.writeFileSync(path.join(dir, 'later.jpg'), 'x')
+    await wait(200)
+    expect(calls).toBe(1)
+
+    watcher.unwatch()
+  })
 })

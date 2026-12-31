@@ -14,9 +14,11 @@ import fs from 'node:fs'
 //   load, and some filesystems don't support watching at all. Errors are
 //   swallowed deliberately — watching is an enhancement, manual Refresh is
 //   the fallback, and a crashing watcher must never take the app down.
-// - The watched directory's own scan output never triggers the watcher:
-//   the app writes nothing into watched folders (caches live in userData),
-//   so there is no feedback loop to guard against.
+// - Self-writes are suppressed: the app writes _tags.json (and its atomic
+//   .tmp file) inside the watched folder, so every tag save would otherwise
+//   fire fs.watch and trigger a redundant full-folder reload. suppressFor()
+//   arms a window during which watch events are ignored and any pending
+//   debounce is cleared; events after the window fire normally.
 // - Watching is top-level only (fs.watch without `recursive`): the app's
 //   folder model is flat, so subdirectory changes are deliberately ignored
 //   rather than watched and discarded.
@@ -26,18 +28,28 @@ export interface DirectoryWatcher {
   watch: (directoryPath: string) => void
   unwatch: () => void
   watchedPath: () => string | null
+  suppressFor: (durationMs?: number) => void
 }
 
 export function createDirectoryWatcher(onChanged: () => void, debounceMs = DEBOUNCE_MS): DirectoryWatcher {
   let watcher: fs.FSWatcher | null = null
   let currentPath: string | null = null
   let debounceTimer: NodeJS.Timeout | null = null
+  let suppressUntil = 0
 
   function clearDebounce() {
     if (debounceTimer !== null) {
       clearTimeout(debounceTimer)
       debounceTimer = null
     }
+  }
+
+  // Self-write suppression window: tag saves (and rename migrations) write
+  // _tags.json inside the watched folder; events inside the window are the
+  // app's own writes and must not reload the folder.
+  function suppressFor(durationMs = 800) {
+    suppressUntil = Date.now() + durationMs
+    clearDebounce()
   }
 
   function unwatch() {
@@ -57,6 +69,9 @@ export function createDirectoryWatcher(onChanged: () => void, debounceMs = DEBOU
     currentPath = directoryPath
     try {
       watcher = fs.watch(directoryPath, () => {
+        if (Date.now() < suppressUntil) {
+          return
+        }
         clearDebounce()
         debounceTimer = setTimeout(() => {
           debounceTimer = null
@@ -82,5 +97,6 @@ export function createDirectoryWatcher(onChanged: () => void, debounceMs = DEBOU
     watch,
     unwatch,
     watchedPath: () => currentPath,
+    suppressFor,
   }
 }

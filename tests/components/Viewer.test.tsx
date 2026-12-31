@@ -881,3 +881,80 @@ describe('Viewer Wave 1C enhancements', () => {
     expect(onStartFileDrag).toHaveBeenCalledWith(sampleImage.path)
   })
 })
+
+describe('Viewer info-bar edit tags button', () => {
+  const editImage = {
+    path: '/test/edit.jpg',
+    name: 'edit.jpg',
+    size: 1024000,
+    modifiedTime: 1704067200000,
+    width: 1920,
+    height: 1080,
+    resolution: 2073600,
+    mimeType: 'image/jpeg',
+    isAnimated: false,
+  }
+
+  const baseProps = {
+    selectedImage: editImage,
+    fitMode: 'fit-screen' as FitMode,
+    customZoomPercent: 100,
+    isPictureMode: false,
+    picturePan: { x: 0, y: 0 },
+    naturalImageSize: { width: 1920, height: 1080 },
+    isImageLoading: false,
+    imageLoadError: false,
+    isSlideshowPlaying: false,
+    slideshowTransition: 'none' as SlideshowTransition,
+    slideshowTransitionMs: 400,
+    navigationDirection: 1 as 1 | -1,
+    onDoubleClick: vi.fn(),
+    onPointerDown: vi.fn(),
+    onPointerMove: vi.fn(),
+    onPointerUp: vi.fn(),
+    onPointerCancel: vi.fn(),
+    onImageLoad: vi.fn(),
+    onImageError: vi.fn(),
+    viewerStageRef: { current: document.createElement('div') },
+    viewerImageRef: { current: null },
+    tagIndex: null,
+  }
+
+  it('renders the quiet + button only when onEditTags is provided and fires on click', () => {
+    const { rerender } = render(<Viewer {...baseProps} />)
+    expect(screen.queryByRole('button', { name: 'Edit tags' })).not.toBeInTheDocument()
+
+    const onEditTags = vi.fn()
+    rerender(<Viewer {...baseProps} onEditTags={onEditTags} />)
+    const button = screen.getByRole('button', { name: 'Edit tags' })
+    expect(button).toHaveClass('viewer-info-btn')
+    expect(button).toHaveAttribute('title', 'Edit tags (T)')
+
+    fireEvent.click(button)
+    expect(onEditTags).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the existing clickable tag chips working alongside the + button', () => {
+    const onTagClick = vi.fn()
+    const onEditTags = vi.fn()
+    render(
+      <Viewer
+        {...baseProps}
+        tagIndex={{
+          version: 1,
+          totalImages: 1,
+          curatedTags: ['sunset'],
+          images: { 'edit.jpg': { tags: ['sunset'], ext: '.jpg', sizeKb: 10 } },
+        }}
+        onTagClick={onTagClick}
+        onEditTags={onEditTags}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'sunset' }))
+    expect(onTagClick).toHaveBeenCalledWith('sunset')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit tags' }))
+    expect(onEditTags).toHaveBeenCalledTimes(1)
+  })
+})

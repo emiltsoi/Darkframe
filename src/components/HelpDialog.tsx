@@ -49,8 +49,28 @@ const keyboardShortcuts: ShortcutRow[] = [
     keys: <Kbd>S</Kbd>,
   },
   {
+    label: 'Edit tags',
+    keys: <Kbd>T</Kbd>,
+  },
+  {
+    label: 'Filter by tags',
+    keys: (
+      <>
+        <Kbd>Shift</Kbd> + <Kbd>T</Kbd>
+      </>
+    ),
+  },
+  {
     label: 'Filter by filename',
     keys: <Kbd>/</Kbd>,
+  },
+  {
+    label: 'Select all images',
+    keys: (
+      <>
+        <Kbd>Ctrl</Kbd> + <Kbd>A</Kbd>
+      </>
+    ),
   },
   {
     label: 'Copy image',

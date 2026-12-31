@@ -67,6 +67,7 @@ interface ToolbarProps {
   onShowSlideshowConfig: () => void
   hasTagIndex: boolean
   activeTagCount: number
+  isUntaggedFilter?: boolean
   onShowTagFilter: () => void
   isLoading: boolean
   hasSelectedImage: boolean
@@ -182,6 +183,7 @@ function Toolbar({
   onShowSlideshowConfig,
   hasTagIndex,
   activeTagCount,
+  isUntaggedFilter = false,
   onShowTagFilter,
   isLoading,
   hasSelectedImage,
@@ -783,10 +785,22 @@ function Toolbar({
         {hasTagIndex ? (
           <button
             type="button"
-            className={`toolbar-button toolbar-button-secondary toolbar-icon-button toolbar-tags-button${activeTagCount > 0 ? ' toolbar-button-active' : ''}`}
+            className={`toolbar-button toolbar-button-secondary toolbar-icon-button toolbar-tags-button${activeTagCount > 0 || isUntaggedFilter ? ' toolbar-button-active' : ''}`}
             onClick={onShowTagFilter}
-            aria-label={activeTagCount > 0 ? `Filter by tags (${activeTagCount} active)` : 'Filter by tags'}
-            title={activeTagCount > 0 ? `Filtering by ${activeTagCount} tag${activeTagCount === 1 ? '' : 's'}` : 'Filter by tags'}
+            aria-label={
+              activeTagCount > 0
+                ? `Filter by tags (${activeTagCount} active)`
+                : isUntaggedFilter
+                  ? 'Filter by tags (untagged active)'
+                  : 'Filter by tags'
+            }
+            title={
+              activeTagCount > 0
+                ? `Filtering by ${activeTagCount} tag${activeTagCount === 1 ? '' : 's'}`
+                : isUntaggedFilter
+                  ? 'Filtering: Untagged images'
+                  : 'Filter by tags'
+            }
           >
             <Tags size={16} strokeWidth={1.75} aria-hidden="true" />
             {activeTagCount > 0 ? <span className="toolbar-badge">{activeTagCount}</span> : null}

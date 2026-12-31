@@ -3,7 +3,7 @@ import { render, screen, fireEvent, waitFor, act, within } from '@testing-librar
 import { memo, type ComponentProps } from 'react'
 import App from '../../src/App'
 import { usePreviewWarmer } from '../../src/hooks/usePreviewWarmer'
-import type { DirectoryLoadResult, ImageItem } from '../../src/types'
+import type { DirectoryLoadResult, ImageItem, TagIndex } from '../../src/types'
 import { buildSharpenKernelMatrix } from '../../src/utils/sharpen'
 
 // Render counters for the memoized components: the acceptance criteria are
@@ -58,6 +58,44 @@ function makeImage(path: string): ImageItem {
   }
 }
 
+function makeTagIndex(images: Record<string, { tags: string[]; ext: string; sizeKb: number }>): TagIndex {
+  return {
+    version: 1,
+    totalImages: Object.keys(images).length,
+    curatedTags: [...new Set(Object.values(images).flatMap((entry) => entry.tags))],
+    images,
+  }
+}
+
+// Simulates the main-process tags:update: applies add/remove to the named
+// images' entries, drops entries whose tags become empty, and recomputes
+// curatedTags — so composition tests can assert the full round trip.
+function applyTagUpdate(
+  existing: TagIndex | null,
+  payload: { names: string[]; add?: string[]; remove?: string[] },
+): TagIndex {
+  const images: Record<string, { tags: string[]; ext: string; sizeKb: number }> = {}
+  for (const [key, entry] of Object.entries(existing?.images ?? {})) {
+    images[key] = { ...entry, tags: [...entry.tags] }
+  }
+  for (const name of payload.names) {
+    const entry = images[name] ?? { tags: [], ext: name.slice(name.lastIndexOf('.')), sizeKb: 2 }
+    const tags = [...entry.tags]
+    for (const tag of payload.add ?? []) {
+      if (!tags.includes(tag)) {
+        tags.push(tag)
+      }
+    }
+    const nextTags = tags.filter((tag) => !(payload.remove ?? []).includes(tag))
+    if (nextTags.length === 0) {
+      delete images[name]
+    } else {
+      images[name] = { ...entry, tags: nextTags }
+    }
+  }
+  return makeTagIndex(images)
+}
+
 type ApiType = NonNullable<typeof window.pictureBrowserAPI>
 
 function makeApi(overrides: Partial<ApiType> = {}): ApiType {
@@ -86,6 +124,10 @@ function makeApi(overrides: Partial<ApiType> = {}): ApiType {
     getPathForFile: vi.fn(() => '/a/1.jpg'),
     readTagIndex: vi.fn(async () => null),
     addTags: vi.fn(async () => true),
+    updateTags: vi.fn(async (_directoryPath: string, payload: { names: string[]; add?: string[]; remove?: string[] }) => ({
+      ok: true as const,
+      index: applyTagUpdate(null, payload),
+    })),
     readExif: vi.fn(async () => null),
     copyFilePath: vi.fn(async () => true),
     copyImageToClipboard: vi.fn(async () => true),
@@ -103,6 +145,37 @@ function makeApi(overrides: Partial<ApiType> = {}): ApiType {
     onMenuAction: vi.fn(() => () => {}),
     ...overrides,
   }
+}
+
+// A folder with a live tag index: readTagIndex serves the current index and
+// updateTags applies add/remove to it exactly like the main process would, so
+// composition tests can assert the full round trip without a real disk.
+function makeTaggingApi(initialIndex: TagIndex | null, overrides: Partial<ApiType> = {}) {
+  let index = initialIndex
+  const updateTags = vi.fn(
+    async (_directoryPath: string, payload: { names: string[]; add?: string[]; remove?: string[] }) => {
+      index = applyTagUpdate(index, payload)
+      return { ok: true as const, index }
+    },
+  )
+  const api = makeApi({
+    readTagIndex: vi.fn(async () => index),
+    updateTags,
+    ...overrides,
+  })
+  return { api, updateTags }
+}
+
+// The TagEditor auto-focuses its input on open; grab it without depending on
+// the component's markup (it is owned by another agent).
+async function waitForTagEditorInput(): Promise<HTMLInputElement> {
+  return waitFor(() => {
+    const active = document.activeElement
+    if (!(active instanceof HTMLInputElement)) {
+      throw new Error('Tag editor input is not focused')
+    }
+    return active
+  })
 }
 
 // The virtualized sidebar renders its rows only after its ResizeObserver
@@ -315,12 +388,189 @@ describe('App composition', () => {
     fireEvent.click(secondAfter, { ctrlKey: true })
     await waitFor(() => expect(screen.getByRole('toolbar', { name: 'Batch actions' })).toBeInTheDocument())
 
+    // "Add tags…" now opens the unified TagEditor instead of the old modal:
+    // type into its auto-focused input and press Enter to commit.
+    const loadMock = api.loadDirectory as unknown as ReturnType<typeof vi.fn>
+    const loadCallsBefore = loadMock.mock.calls.length
     fireEvent.click(screen.getByRole('button', { name: 'Add tags…' }))
-    fireEvent.change(screen.getByLabelText('Tags to add'), { target: { value: 'nature, sunset' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Add to 2' }))
+    const editorInput = await waitForTagEditorInput()
+    fireEvent.change(editorInput, { target: { value: 'nature' } })
+    fireEvent.keyDown(editorInput, { key: 'Enter' })
     await waitFor(() =>
-      expect(api.addTags).toHaveBeenCalledWith('/a', ['1.jpg', '2.jpg'], ['nature', 'sunset']),
+      expect(api.updateTags).toHaveBeenCalledWith('/a', { names: ['1.jpg', '2.jpg'], add: ['nature'] }),
     )
+    // The viewer chip updates immediately from the returned index, and the
+    // batch path never rescans the folder.
+    await waitFor(() => {
+      const viewerBar = document.querySelector('.viewer-info-bar')
+      expect(viewerBar?.textContent).toContain('nature')
+    })
+    expect(loadMock.mock.calls.length).toBe(loadCallsBefore)
+  })
+
+  it('T opens the quick tag editor for a single image and updates chips without reloading', async () => {
+    const { api: taggingApi, updateTags } = makeTaggingApi(
+      makeTagIndex({ '1.jpg': { tags: ['landscape'], ext: '.jpg', sizeKb: 2 } }),
+    )
+    api = taggingApi
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    const loadMock = api.loadDirectory as unknown as ReturnType<typeof vi.fn>
+    const loadCallsBefore = loadMock.mock.calls.length
+
+    fireEvent.keyDown(window, { key: 't' })
+    // The editor-open waits get the same slack the F2 dialog test uses: under
+    // parallel worker load the 1000 ms default was occasionally tight.
+    await waitFor(() => expect(screen.getByText('Tag · 1.jpg')).toBeInTheDocument(), { timeout: 3000 })
+
+    const editorInput = await waitForTagEditorInput()
+    fireEvent.change(editorInput, { target: { value: 'portrait' } })
+    fireEvent.keyDown(editorInput, { key: 'Enter' })
+
+    await waitFor(() =>
+      expect(updateTags).toHaveBeenCalledWith('/a', { names: ['1.jpg'], add: ['portrait'] }),
+    )
+    // The viewer chip updates immediately from the returned index...
+    await waitFor(() => {
+      const viewerBar = document.querySelector('.viewer-info-bar')
+      expect(viewerBar?.textContent).toContain('portrait')
+    })
+    // ...and the folder was never rescanned.
+    expect(loadMock.mock.calls.length).toBe(loadCallsBefore)
+  })
+
+  it('T with two images selected opens the multi-selection editor', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    await waitForThumbnails()
+    const first = document.getElementById('thumbnail-option-0') as HTMLElement
+    const second = document.getElementById('thumbnail-option-1') as HTMLElement
+    fireEvent.click(first)
+    fireEvent.click(second, { ctrlKey: true })
+    await waitFor(() => expect(screen.getByRole('toolbar', { name: 'Batch actions' })).toBeInTheDocument())
+
+    fireEvent.keyDown(window, { key: 't' })
+    await waitFor(() => expect(screen.getByText('Tags · 2 selected')).toBeInTheDocument(), { timeout: 3000 })
+  })
+
+  it('Shift+T opens the tag filter and toasts when the folder has no tags', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    fireEvent.keyDown(window, { key: 'T', shiftKey: true })
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument())
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('No tags in this folder yet — press T to add tags'),
+    )
+  })
+
+  it('Untagged mode shows only untagged photos and tagging one updates the list live', async () => {
+    const { api: taggingApi, updateTags } = makeTaggingApi(
+      makeTagIndex({ '1.jpg': { tags: ['landscape'], ext: '.jpg', sizeKb: 2 } }),
+      {
+        loadDirectory: vi.fn(async () => ({
+          ok: true as const,
+          images: [makeImage('/a/1.jpg'), makeImage('/a/2.jpg'), makeImage('/a/3.jpg')],
+        })),
+      },
+    )
+    api = taggingApi
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 3'))
+
+    fireEvent.keyDown(window, { key: 'T', shiftKey: true })
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('radio', { name: 'Untagged' }))
+    // Only the two untagged photos remain.
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    // Close the filter and tag the first untagged photo.
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    fireEvent.keyDown(window, { key: 't' })
+    await waitFor(() => expect(screen.getByText('Tag · 2.jpg')).toBeInTheDocument(), { timeout: 3000 })
+
+    const editorInput = await waitForTagEditorInput()
+    fireEvent.change(editorInput, { target: { value: 'night' } })
+    fireEvent.keyDown(editorInput, { key: 'Enter' })
+    await waitFor(() =>
+      expect(updateTags).toHaveBeenCalledWith('/a', { names: ['2.jpg'], add: ['night'] }),
+    )
+    // The filtered list updates live: 2.jpg is tagged now, leaving only 3.jpg.
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 1'))
+  })
+
+  it('Ctrl+A selects all filtered images and yields in inputs and modals', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    // Start from a single selection so select-all is observable.
+    await waitForThumbnails()
+    fireEvent.click(document.getElementById('thumbnail-option-0') as HTMLElement)
+
+    fireEvent.keyDown(window, { key: 'a', ctrlKey: true })
+    await waitFor(() =>
+      expect(within(screen.getByRole('toolbar', { name: 'Batch actions' })).getByText('2 selected')).toBeInTheDocument(),
+    )
+
+    // Narrow the filter to one image: the selection (2) is now a superset of
+    // the filtered list (1), so a fired Ctrl+A would shrink it to 1.
+    const input = screen.getByRole('textbox', { name: 'Filter by filename' })
+    fireEvent.change(input, { target: { value: '2.jpg' } })
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 1'))
+
+    input.focus()
+    fireEvent.keyDown(input, { key: 'a', ctrlKey: true })
+    // Yielded inside the input: the selection is untouched.
+    expect(within(screen.getByRole('toolbar', { name: 'Batch actions' })).getByText('2 selected')).toBeInTheDocument()
+
+    // Same yield while a modal owns the keyboard.
+    input.blur()
+    fireEvent.keyDown(window, { key: 'F1' })
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument())
+    fireEvent.keyDown(window, { key: 'a', ctrlKey: true })
+    expect(within(screen.getByRole('toolbar', { name: 'Batch actions' })).getByText('2 selected')).toBeInTheDocument()
+  })
+
+  it('bare viewer shortcuts do not fire behind the open tag editor', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    fireEvent.keyDown(window, { key: 't' })
+    await waitFor(() => expect(screen.getByText('Tag · 1.jpg')).toBeInTheDocument())
+
+    const toggleFullscreen = api.toggleFullscreen as unknown as ReturnType<typeof vi.fn>
+
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2')
+    fireEvent.keyDown(window, { key: ' ' })
+    expect(screen.queryByText('Slideshow playing')).toBeNull()
+    fireEvent.keyDown(window, { key: 'f' })
+    expect(toggleFullscreen).not.toHaveBeenCalled()
+    fireEvent.keyDown(window, { key: 's' })
+    expect((document.querySelector('.viewer-image') as HTMLElement).classList.contains('viewer-image-sharpened')).toBe(false)
+  })
+
+  it('context menu Edit tags… and the viewer info-bar button open the tag editor', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    const stage = document.querySelector('.viewer-stage') as HTMLElement
+    fireEvent.contextMenu(stage, { clientX: 120, clientY: 160 })
+    await waitFor(() => expect(screen.getByRole('menu')).toBeTruthy())
+    fireEvent.click(screen.getByRole('menuitem', { name: /Edit tags/ }))
+    await waitFor(() => expect(screen.getByText('Tag · 1.jpg')).toBeInTheDocument(), { timeout: 3000 })
+
+    // Close the editor with Escape, then use the viewer info-bar button.
+    const editorInput = await waitForTagEditorInput()
+    fireEvent.keyDown(editorInput, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByText('Tag · 1.jpg')).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Edit tags' }))
+    await waitFor(() => expect(screen.getByText('Tag · 1.jpg')).toBeInTheDocument(), { timeout: 3000 })
   })
 
   it('Escape collapses a multi-selection and Clear empties it', async () => {

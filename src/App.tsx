@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
-import { Copy, FolderOpen, Info, Link2, Pause, Pencil, Play, Trash2 } from 'lucide-react'
+import { Copy, FolderOpen, Info, Link2, Pause, Pencil, Play, Tag, Trash2 } from 'lucide-react'
 import type { ExifMetadata, ImageItem, SortDirection, SortField, SlideshowConfig } from './types'
 import TitleBar from './components/TitleBar'
 import Toolbar from './components/Toolbar'
@@ -9,6 +9,7 @@ import HelpDialog from './components/HelpDialog'
 import Modal from './components/Modal'
 import SlideshowConfigDialog from './components/SlideshowConfig'
 import { TagFilter, type TagFilterMode } from './components/TagFilter'
+import TagEditor from './components/TagEditor'
 import ContextMenu, { type ContextMenuItem } from './components/ContextMenu'
 import RenameDialog from './components/RenameDialog'
 import { useDirectory } from './hooks/useDirectory'
@@ -181,8 +182,11 @@ export default function App() {
   const [isTagFilterOpen, setIsTagFilterOpen] = useState(false)
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set())
   const [anchorPath, setAnchorPath] = useState<string | null>(null)
-  const [isBatchTagsOpen, setIsBatchTagsOpen] = useState(false)
-  const [batchTagsInput, setBatchTagsInput] = useState('')
+  // Unified quick-tag editor: one control for the active photo and for
+  // multi-selections. targets carries the names + header title so the editor
+  // mounts exactly when open and never holds stale selection state.
+  const [isTagEditorOpen, setIsTagEditorOpen] = useState(false)
+  const [tagEditorTargets, setTagEditorTargets] = useState<{ names: string[]; title: string } | null>(null)
   const [isBatchTrashOpen, setIsBatchTrashOpen] = useState(false)
   const [isBatchRenameOpen, setIsBatchRenameOpen] = useState(false)
   const [renameSequenceLabel, setRenameSequenceLabel] = useState('')
@@ -206,6 +210,7 @@ export default function App() {
     selectedIndex,
     setSelectedIndex,
     tagIndex,
+    setTagIndex,
     isLoading,
     contentStale,
     metadataStreaming,
@@ -351,11 +356,32 @@ export default function App() {
     return map
   }, [tagIndex])
 
+  // Live per-tag counts for the TagFilter rows, computed against the loaded
+  // folder: memoized on the images list and the tag map, so zoom, pan,
+  // sharpen, and navigation never recompute it.
+  const tagCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    if (!tagSetByKey) {
+      return counts
+    }
+    for (const image of images) {
+      const tagSet = getTagSet(tagSetByKey, image.name)
+      if (!tagSet) {
+        continue
+      }
+      for (const tag of tagSet) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1)
+      }
+    }
+    return counts
+  }, [images, tagSetByKey])
+
   const filteredImages = useMemo(() => {
     const normalizedFilenameQuery = deferredFilenameQuery.trim().toLowerCase()
+    const isUntaggedMode = tagFilterMode === 'untagged'
     const hasTagFilter = Boolean(tagSetByKey && selectedTags.size > 0)
 
-    if (!normalizedFilenameQuery && !hasTagFilter) {
+    if (!normalizedFilenameQuery && !hasTagFilter && !isUntaggedMode) {
       return sortedImages
     }
 
@@ -365,6 +391,11 @@ export default function App() {
     return sortedImages.filter((image, index) => {
       if (normalizedFilenameQuery && lowercasedNames && !lowercasedNames[index].includes(normalizedFilenameQuery)) {
         return false
+      }
+
+      if (isUntaggedMode) {
+        const tagSet = tagSetByKey ? getTagSet(tagSetByKey, image.name) : undefined
+        return !tagSet || tagSet.size === 0
       }
 
       if (!hasTagFilter || !tagSetByKey) {
@@ -717,17 +748,70 @@ export default function App() {
     }
   }, [api, loadedDirectoryPath, loadDirectory, selectedImages, showToast])
 
-  const handleBatchTags = useCallback(async () => {
-    const tags = batchTagsInput.split(',').map((tag) => tag.trim()).filter(Boolean)
-    if (tags.length === 0 || selectedImages.length === 0 || !loadedDirectoryPath) return
-    const ok = await api?.addTags?.(loadedDirectoryPath, selectedImages.map((img) => img.name), tags)
-    setIsBatchTagsOpen(false)
-    setBatchTagsInput('')
-    showToast(ok ? `Tagged ${selectedImages.length} image${selectedImages.length === 1 ? '' : 's'}` : 'Could not write tags')
-    if (ok) {
-      void loadDirectory(loadedDirectoryPath)
+  // Unified quick-tag editor openers. handleOpenTagEditor is referentially
+  // stable (no deps) so the memoized Viewer keeps hitting on unrelated root
+  // re-renders; every entry point funnels through it.
+  const handleOpenTagEditor = useCallback((names: string[], title: string) => {
+    setTagEditorTargets({ names, title })
+    setIsTagEditorOpen(true)
+  }, [])
+
+  const handleCloseTagEditor = useCallback(() => {
+    setIsTagEditorOpen(false)
+    setTagEditorTargets(null)
+  }, [])
+
+  // Instant-save: apply the returned index straight into state — no
+  // loadDirectory() rescan, so preview/thumbnail caches, scroll position, and
+  // selection are completely untouched.
+  const handleUpdateTags = useCallback(
+    async (payload: { names: string[]; add?: string[]; remove?: string[] }) => {
+      if (!loadedDirectoryPath) {
+        return
+      }
+      const updateTags = api?.updateTags
+      if (!updateTags) {
+        showToast('Could not update tags')
+        return
+      }
+      const result = await updateTags(loadedDirectoryPath, payload)
+      if (result.ok) {
+        setTagIndex(result.index)
+      } else {
+        showToast(result.message || 'Could not update tags')
+      }
+    },
+    [api, loadedDirectoryPath, setTagIndex, showToast],
+  )
+
+  // Viewer info-bar entry point: open the editor for the active selection —
+  // the whole multi-selection when 2+ images are selected, else the viewed
+  // image. Ref-backed so the callback stays stable for memo(Viewer).
+  const handleViewerEditTags = useCallback(() => {
+    const paths = selectedPathsRef.current
+    if (paths.size > 1) {
+      const selected = filteredImagesRef.current.filter((img) => paths.has(img.path))
+      if (selected.length > 0) {
+        handleOpenTagEditor(selected.map((img) => img.name), `Tags · ${selected.length} selected`)
+        return
+      }
     }
-  }, [api, batchTagsInput, loadedDirectoryPath, loadDirectory, selectedImages, showToast])
+    const image = imagesListRef.current[selectedIndexRef.current]
+    if (image) {
+      handleOpenTagEditor([image.name], `Tag · ${image.name}`)
+    }
+  }, [handleOpenTagEditor])
+
+  // Batch bar "Add tags…": the same unified editor over the selection.
+  const handleBatchBarAddTags = useCallback(() => {
+    if (selectedImages.length === 0) {
+      return
+    }
+    handleOpenTagEditor(
+      selectedImages.map((img) => img.name),
+      `Tags · ${selectedImages.length} selected`,
+    )
+  }, [handleOpenTagEditor, selectedImages])
 
   const handleStageContextMenu = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
     if (!selectedImage) return
@@ -771,6 +855,24 @@ export default function App() {
         icon: <Info size={14} />,
         onSelect: () => setIsExifOpen((current) => !current),
       },
+      {
+        id: 'edit-tags',
+        label: 'Edit tags…',
+        shortcut: 'T',
+        icon: <Tag size={14} />,
+        onSelect: () => {
+          // Target the clicked image, or the whole multi-selection when the
+          // clicked image is part of it.
+          if (selectedPaths.size > 1 && selectedPaths.has(img.path)) {
+            handleOpenTagEditor(
+              selectedImages.map((item) => item.name),
+              `Tags · ${selectedImages.length} selected`,
+            )
+          } else {
+            handleOpenTagEditor([img.name], `Tag · ${img.name}`)
+          }
+        },
+      },
       { type: 'separator' },
       {
         id: 'rename',
@@ -788,7 +890,7 @@ export default function App() {
         onSelect: () => { void handleTrashImage(img) },
       },
     ]
-  }, [contextMenu, handleCopyImage, handleCopyPath, handleRevealInExplorer, handleTrashImage, setIsExifOpen])
+  }, [contextMenu, handleCopyImage, handleCopyPath, handleRevealInExplorer, handleTrashImage, setIsExifOpen, handleOpenTagEditor, selectedPaths, selectedImages])
 
   const handleShowHelp = useCallback(() => setIsHelpOpen(true), [])
   const handleShowSlideshowConfig = useCallback(() => setIsSlideshowConfigOpen(true), [])
@@ -840,6 +942,7 @@ export default function App() {
   const handleClearFilters = useCallback(() => {
     setSelectedTags(new Set())
     setFilenameQuery('')
+    setTagFilterMode('and')
   }, [])
   const handleTagToggle = useCallback((tag: string) => {
     setSelectedTags((prev) => {
@@ -894,7 +997,7 @@ export default function App() {
         isSlideshowConfigOpen ||
         isTagFilterOpen ||
         renameTarget !== null ||
-        isBatchTagsOpen ||
+        isTagEditorOpen ||
         isBatchTrashOpen ||
         isBatchRenameOpen
 
@@ -920,6 +1023,31 @@ export default function App() {
             return
           }
         }
+      }
+
+      // Ctrl+A / Cmd+A: select every filtered image in the filmstrip. Handled
+      // alongside the Ctrl+C block, before shouldIgnoreKeyEvent; yields whenever
+      // a modal is open or focus sits in a text control, so the browser's own
+      // select-all keeps working there.
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'a'
+      ) {
+        const target = event.target as HTMLElement | null
+        const tagName = target?.tagName ?? ''
+        const isEditable =
+          tagName === 'INPUT' ||
+          tagName === 'TEXTAREA' ||
+          tagName === 'SELECT' ||
+          target?.isContentEditable === true
+        if (!anyModalOpen && !isEditable && filteredImages.length > 0) {
+          event.preventDefault()
+          setSelectedPaths(new Set(filteredImages.map((img) => img.path)))
+          setAnchorPath((prev) => prev ?? filteredImages[0].path)
+        }
+        return
       }
 
       // Text controls, selects, and modified combos own their keys —
@@ -1021,6 +1149,27 @@ export default function App() {
       }
 
       const key = event.key.toLowerCase()
+      if (key === 't') {
+        // shouldIgnoreKeyEvent deliberately allows Shift, so T and Shift+T
+        // must be branched explicitly here.
+        if (event.shiftKey) {
+          event.preventDefault()
+          setIsTagFilterOpen(true)
+          if (tagIndex === null) {
+            showToast('No tags in this folder yet — press T to add tags')
+          }
+        } else if (selectedPaths.size > 1 && selectedImages.length > 0) {
+          event.preventDefault()
+          handleOpenTagEditor(
+            selectedImages.map((img) => img.name),
+            `Tags · ${selectedImages.length} selected`,
+          )
+        } else if (selectedImage) {
+          event.preventDefault()
+          handleOpenTagEditor([selectedImage.name], `Tag · ${selectedImage.name}`)
+        }
+        return
+      }
       if (key === 'f') {
         event.preventDefault()
         void handleToggleFullscreen()
@@ -1270,6 +1419,7 @@ export default function App() {
         onShowSlideshowConfig={handleShowSlideshowConfig}
         hasTagIndex={tagIndex !== null}
         activeTagCount={selectedTags.size}
+        isUntaggedFilter={tagFilterMode === 'untagged'}
         onShowTagFilter={handleShowTagFilter}
         isLoading={isLoading}
         hasSelectedImage={!!selectedImage}
@@ -1347,6 +1497,7 @@ export default function App() {
             onFitScreen={handleFitScreen}
             onActualSize={handleActualSize}
             onTagClick={handleTagToggle}
+            onEditTags={handleViewerEditTags}
             selectedTags={selectedTags}
             positionText={positionText}
             selectionCount={selectedPaths.size}
@@ -1362,6 +1513,16 @@ export default function App() {
           />
         </section>
       </main>
+      {isTagEditorOpen && tagEditorTargets ? (
+        <TagEditor
+          targetNames={tagEditorTargets.names}
+          title={tagEditorTargets.title}
+          tagIndex={tagIndex}
+          isPictureMode={isPictureMode}
+          onUpdateTags={handleUpdateTags}
+          onClose={handleCloseTagEditor}
+        />
+      ) : null}
       <svg aria-hidden="true" focusable="false" className="svg-filter-defs">
         <filter id="pb-sharpen" colorInterpolationFilters="sRGB">
           <feConvolveMatrix
@@ -1385,7 +1546,7 @@ export default function App() {
           <button type="button" className="batch-bar-btn" onClick={handleBatchCopy}>
             Copy
           </button>
-          <button type="button" className="batch-bar-btn" onClick={() => setIsBatchTagsOpen(true)}>
+          <button type="button" className="batch-bar-btn" onClick={handleBatchBarAddTags}>
             Add tags…
           </button>
           <button type="button" className="batch-bar-btn" onClick={() => setIsBatchRenameOpen(true)}>
@@ -1465,12 +1626,13 @@ export default function App() {
         onClose={() => setRenameTarget(null)}
       />
       <HelpDialog isOpen={isHelpOpen} onClose={() => setIsHelpOpen(false)} />
-      {isTagFilterOpen && tagIndex && (
+      {isTagFilterOpen && (
         <Modal title="Tag Filter" onClose={() => setIsTagFilterOpen(false)}>
           <TagFilter
             curatedTags={curatedTags}
             selectedTags={selectedTags}
             mode={tagFilterMode}
+            tagCounts={tagCounts}
             onTagToggle={handleTagToggle}
             onModeChange={setTagFilterMode}
             onClear={() => setSelectedTags(new Set())}
@@ -1483,38 +1645,6 @@ export default function App() {
         isOpen={isSlideshowConfigOpen}
         onClose={() => setIsSlideshowConfigOpen(false)}
       />
-      {isBatchTagsOpen ? (
-        <Modal title="Add tags" onClose={() => setIsBatchTagsOpen(false)}>
-          <form
-            className="batch-tags-form"
-            onSubmit={(event) => {
-              event.preventDefault()
-              void handleBatchTags()
-            }}
-          >
-            <input
-              className="rename-input"
-              value={batchTagsInput}
-              onChange={(event) => setBatchTagsInput(event.target.value)}
-              placeholder="tag, tag, tag"
-              aria-label="Tags to add"
-              autoFocus
-            />
-            <div className="rename-actions">
-              <button
-                type="button"
-                className="empty-state-action empty-state-action-secondary"
-                onClick={() => setIsBatchTagsOpen(false)}
-              >
-                Cancel
-              </button>
-              <button type="submit" className="empty-state-action">
-                Add to {selectedImages.length}
-              </button>
-            </div>
-          </form>
-        </Modal>
-      ) : null}
       {isBatchRenameOpen ? (
         <Modal title="Rename sequence" onClose={() => setIsBatchRenameOpen(false)}>
           <form

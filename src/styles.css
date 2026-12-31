@@ -1769,6 +1769,252 @@ html[data-platform="windows"] .titlebar {
   color: var(--color-accent);
 }
 
+/* The quiet info-bar buttons read as one group: tighten the gap between
+   adjacent icon buttons so the + and Info buttons pair up visually. */
+.viewer-info-btn + .viewer-info-btn {
+  margin-left: calc(var(--spacing-md) * -0.5);
+}
+
+/* Quick Tag Editor — compact floating bar anchored bottom-center above the
+   viewer info bar. No full-screen backdrop: the photo stays unobstructed
+   while tagging. All colors come from theme tokens, so the three themes
+   (obsidian/darkroom/midgray) are covered by this single block. */
+.tag-editor {
+  position: fixed;
+  bottom: 44px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(520px, calc(100% - 32px));
+  z-index: var(--z-modal);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-hud-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);
+}
+
+/* Picture mode hides the info bar, so the bar sits closer to the bottom. */
+.tag-editor-picture-mode {
+  bottom: 20px;
+}
+
+.tag-editor-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tag-editor-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+}
+
+.tag-editor-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.tag-editor-close:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.tag-editor-close:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.tag-editor-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tag-editor-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 4px 3px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-elevated);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+/* Partial chips (tag present on only some of the selected images) read
+   dashed and muted; clicking the chip body promotes it to every target. */
+.tag-editor-chip-partial {
+  border-style: dashed;
+  border-color: var(--color-border-strong);
+  background: transparent;
+  color: var(--color-text-muted);
+}
+
+.tag-editor-chip-label {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+button.tag-editor-chip-label {
+  cursor: pointer;
+  transition: color var(--transition-fast);
+}
+
+.tag-editor-chip-partial button.tag-editor-chip-label:hover {
+  color: var(--color-text-primary);
+}
+
+.tag-editor-chip-count {
+  margin-left: 4px;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tag-editor-chip-partial .tag-editor-chip-count {
+  color: inherit;
+}
+
+.tag-editor-chip-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.tag-editor-chip-x:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.tag-editor-chip-x:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.tag-editor-input {
+  flex: 1 1 120px;
+  min-width: 120px;
+  height: 24px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+}
+
+.tag-editor-input::placeholder {
+  color: var(--color-text-muted);
+}
+
+.tag-editor-input:focus {
+  outline: none;
+}
+
+/* Autocomplete list opens UPWARD above the bar, up to 6 items. */
+.tag-editor-suggestions {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-hud-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tag-editor-suggestion {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-md);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.tag-editor-suggestion:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.tag-editor-suggestion-active {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.tag-editor-suggestion-active:hover {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.tag-editor-suggestion-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tag-editor-suggestion-count {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.tag-editor-suggestion-active .tag-editor-suggestion-count {
+  color: inherit;
+}
+
 /* Skeleton Utilities */
 /* The sweep is a transform on an overlay pseudo-element: compositor-only,
    no per-frame gradient repaint across every visible skeleton. */
@@ -2497,6 +2743,24 @@ html[data-platform="windows"] .titlebar {
 
 .tag-filter-item:hover span {
   color: var(--color-text-primary);
+}
+
+/* Live per-tag image count, right-aligned in muted tabular numerals. */
+.tag-filter-count {
+  margin-left: auto;
+  padding-left: 8px;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Compact note shown above the list while the Untagged segment is active. */
+.tag-filter-untagged-note {
+  margin: 0;
+  padding: 2px 8px;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
 }
 
 /* Cursor Hidden & Slideshow Indicator */

@@ -408,6 +408,10 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
     selectedIndex,
     setSelectedIndex,
     tagIndex,
+    // Direct in-memory tag updates from the tags:update IPC result: applying
+    // the returned index here keeps caches, scroll, and selection untouched
+    // (no loadDirectory rescan).
+    setTagIndex,
     isLoading,
     metadataStreaming,
     error,
