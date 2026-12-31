@@ -19,7 +19,7 @@ const sharp = require('sharp')
 const REPO_ROOT = path.resolve(__dirname, '..')
 
 const EXE = process.env.PB_SHOT_EXE
-  || path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Picture Browser', 'Picture Browser.exe')
+  || path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Darkframe', 'Darkframe.exe')
 const USER_DATA = process.env.PB_SHOT_USERDATA || path.join(REPO_ROOT, 'bench-data', 'shots-userdata')
 const ALBUM = process.env.PB_SHOT_ALBUM || path.join(REPO_ROOT, 'bench-data', 'screenshots-album')
 const OUT = process.env.PB_SHOT_OUT || path.join(REPO_ROOT, 'docs', 'screenshots')

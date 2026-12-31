@@ -210,7 +210,7 @@ export default function HelpDialog({ isOpen, onClose }: HelpDialogProps) {
         <ShortcutSection title="Mouse & Touch" rows={pointerShortcuts} />
         <ShortcutSection title="Opening files" rows={fileShortcuts} />
       </div>
-      {version && <p className="help-version">Picture Browser v{version}</p>}
+      {version && <p className="help-version">Darkframe v{version}</p>}
     </Modal>
   )
 }

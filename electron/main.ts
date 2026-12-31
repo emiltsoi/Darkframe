@@ -299,7 +299,7 @@ if (!gotTheLock) {
     if (process.platform === 'win32') {
       // Taskbar grouping and notifications key off this; without it Windows
       // groups the window under the generic Electron identity.
-      app.setAppUserModelId('com.emil.picturebrowser')
+      app.setAppUserModelId('com.emil.darkframe')
     }
     installApplicationMenu(() => mainWindow)
     // Defer initial cache eviction so startup doesn't compete with first paint.

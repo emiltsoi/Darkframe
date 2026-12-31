@@ -386,7 +386,7 @@ function Viewer({
           event.dataTransfer.dropEffect = 'copy'
         }}
         role="main"
-        aria-label="Picture Browser empty state"
+        aria-label="Darkframe empty state"
       >
         <div className="empty-state-card">
           {emptyState === 'filtered-empty' ? (
@@ -409,7 +409,7 @@ function Viewer({
               <div className="empty-state-icon empty-state-icon-spin" aria-hidden="true">
                 <Loader2 size={28} strokeWidth={1.6} />
               </div>
-              <h1>Picture Browser</h1>
+              <h1>Darkframe</h1>
               <p>Loading folder…</p>
             </>
           ) : emptyState === 'folder-empty' ? (
@@ -417,7 +417,7 @@ function Viewer({
               <div className="empty-state-icon" aria-hidden="true">
                 <ImageOff size={28} strokeWidth={1.6} />
               </div>
-              <h1>Picture Browser</h1>
+              <h1>Darkframe</h1>
               <p>No supported images found in this folder.</p>
               {showOpenActions ? (
                 <div className="empty-state-actions">
@@ -440,7 +440,7 @@ function Viewer({
               <div className="empty-state-icon" aria-hidden="true">
                 <FolderOpen size={28} strokeWidth={1.6} />
               </div>
-              <h1>Picture Browser</h1>
+              <h1>Darkframe</h1>
               <p>Open a local folder or network share to browse images.</p>
               <p>Use Left and Right arrow keys to move between pictures.</p>
               {showOpenActions ? (

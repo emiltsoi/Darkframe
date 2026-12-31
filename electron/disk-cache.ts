@@ -6,10 +6,14 @@ import { normaliseCachePath } from './utils.js'
 
 const ensuredDirs = new Map<string, Promise<void>>()
 
-export function getContentCacheKey(filePath: string, mtime: number, size: number): string {
+// `version` namespaces the digest so one cache family can be invalidated
+// without touching the other: thumbnails moved to 'v3' when their canonical
+// size changed, while previews stay on 'v2' and keep their whole 4 GB cache.
+// A stale entry simply misses under the new prefix and regenerates.
+export function getContentCacheKey(filePath: string, mtime: number, size: number, version = 'v2'): string {
   return crypto
     .createHash('sha256')
-    .update(`v2|${normaliseCachePath(filePath)}|${mtime}|${size}`)
+    .update(`${version}|${normaliseCachePath(filePath)}|${mtime}|${size}`)
     .digest('hex')
 }
 

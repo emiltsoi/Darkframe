@@ -5,6 +5,7 @@ import { getContentCacheKey, readCachedFile, writeCachedFile } from './disk-cach
 import { mapWithConcurrency, normaliseCachePath } from './utils.js'
 import {
   getSharp,
+  getThumbnailCacheKey,
   type SharpLoader,
   THUMBNAIL_CANONICAL_HEIGHT,
   THUMBNAIL_CANONICAL_WIDTH,
@@ -25,7 +26,8 @@ export function getPreviewCacheDir(): string {
 }
 
 // Keyed by identity of file content only — the output size is canonical,
-// so unlike thumbnails there is one cache entry per file, ever.
+// so unlike thumbnails there is one cache entry per file, ever. Stays on the
+// 'v2' namespace: the thumbnail size bump must not invalidate these.
 export function getPreviewCacheKey(filePath: string, mtime: number, size: number): string {
   return getContentCacheKey(filePath, mtime, size)
 }
@@ -178,7 +180,11 @@ async function generatePreviewJpeg(filePath: string, loadSharp: SharpLoader): Pr
           .jpeg({ quality: 80 })
           .toBuffer()
         if (thumbBuf.length > 0) {
-          void writeCachedThumbnail(cacheKey, thumbBuf)
+          // Written under the THUMBNAIL key, not the preview key: the two
+          // families are namespaced separately ('v3' vs 'v2'), so reusing
+          // cacheKey here would store the thumbnail where no thumbnail read
+          // ever looks for it.
+          void writeCachedThumbnail(getThumbnailCacheKey(filePath, stats.mtimeMs, stats.size), thumbBuf)
         }
       } catch {
         // Thumbnail derivation is opportunistic — the preview is what matters.
@@ -222,7 +228,7 @@ async function generatePreviewJpeg(filePath: string, loadSharp: SharpLoader): Pr
           quality: 'good',
         })
         if (!thumbnail.isEmpty()) {
-          void writeCachedThumbnail(cacheKey, thumbnail.toJPEG(80))
+          void writeCachedThumbnail(getThumbnailCacheKey(filePath, stats.mtimeMs, stats.size), thumbnail.toJPEG(80))
         }
       }
     } catch {

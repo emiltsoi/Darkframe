@@ -42,9 +42,10 @@ export function getSharp(loader: SharpLoader = async () => (await import('sharp'
 // selected in the UI: the browser scales them down losslessly, and a single
 // cache entry per file means switching thumbnail size never regenerates the
 // entire cache. Canonical is the largest UI size so downscaling always has
-// enough pixels.
-export const THUMBNAIL_CANONICAL_WIDTH = 192
-export const THUMBNAIL_CANONICAL_HEIGHT = 144
+// enough pixels — 320x240 covers the 260px grid tile on a 1.5x–2x display
+// and the 190px/260px contact-sheet densities without ever upscaling.
+export const THUMBNAIL_CANONICAL_WIDTH = 320
+export const THUMBNAIL_CANONICAL_HEIGHT = 240
 
 // Concurrent requests for the same thumbnail share one decode instead of
 // generating twice.
@@ -124,8 +125,11 @@ export function getThumbnailCacheDir() {
   return path.join(app.getPath('userData'), 'thumbs')
 }
 
+// Thumbnails are keyed under their own 'v3' namespace, separate from the
+// 'v2' preview keys: bumping the canonical size regenerates stale 192x144
+// thumbnails on demand while leaving the preview cache completely intact.
 export function getThumbnailCacheKey(filePath: string, mtime: number, size: number) {
-  return getContentCacheKey(filePath, mtime, size)
+  return getContentCacheKey(filePath, mtime, size, 'v3')
 }
 
 export function readCachedThumbnail(cacheKey: string): Promise<Buffer | null> {

@@ -145,7 +145,8 @@ describe('Viewer Component', () => {
     
     render(<Viewer {...props} />)
     
-    expect(screen.getByText('Picture Browser')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Darkframe' })).toBeInTheDocument()
+    expect(screen.getByRole('main', { name: 'Darkframe empty state' })).toBeInTheDocument()
     expect(screen.getByText('Open a local folder or network share to browse images.')).toBeInTheDocument()
   })
 

@@ -62,8 +62,8 @@
     "wait-on": "8.0.3"
   },
   "build": {
-    "appId": "com.emil.picturebrowser",
-    "productName": "Picture Browser",
+    "appId": "com.emil.darkframe",
+    "productName": "Darkframe",
     "directories": {
       "output": "release"
     },
@@ -85,7 +85,8 @@
           ]
         }
       ],
-      "icon": "build/icon.ico"
+      "icon": "build/icon.ico",
+      "artifactName": "Darkframe-Setup-${version}.${ext}"
     },
     "fileAssociations": [
       {

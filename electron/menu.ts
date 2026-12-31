@@ -90,13 +90,13 @@ export function installApplicationMenu(getWindow: () => BrowserWindow | null, re
       submenu: [
         { label: 'Keyboard Controls', click: forward('show-help') },
         {
-          label: 'About Picture Browser',
+          label: 'About Darkframe',
           click: () => {
             const win = getWindow()
             const options = {
               type: 'info' as const,
-              title: 'About Picture Browser',
-              message: `Picture Browser v${app.getVersion()}`,
+              title: 'About Darkframe',
+              message: `Darkframe v${app.getVersion()}`,
               detail: 'A fast desktop image viewer built with Electron, React, and TypeScript.\n\nCopyright © 2026 Emil Tsoi',
               buttons: ['OK'],
             }

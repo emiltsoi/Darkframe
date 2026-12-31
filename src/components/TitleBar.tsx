@@ -12,13 +12,13 @@ function TitleBar({ title, isHidden = false }: TitleBarProps) {
   }
 
   const trimmedTitle = title.trim()
-  const showDetail = trimmedTitle.length > 0 && trimmedTitle !== 'Picture Browser'
+  const showDetail = trimmedTitle.length > 0 && trimmedTitle !== 'Darkframe'
 
   return (
     <div className="titlebar">
       <div className="titlebar-brand">
         <Image size={14} strokeWidth={1.75} aria-hidden="true" />
-        <span className="titlebar-app-name">Picture Browser</span>
+        <span className="titlebar-app-name">Darkframe</span>
       </div>
       {showDetail && (
         <>

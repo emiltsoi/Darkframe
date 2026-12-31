@@ -92,7 +92,7 @@ jobs:
 
       - name: Launch packaged exe under the e2e probe
         env:
-          PB_ELECTRON_EXE: release\win-unpacked\Picture Browser.exe
+          PB_ELECTRON_EXE: release\win-unpacked\Darkframe.exe
           PB_PACKAGED_APP: "1"
         run: node scripts/bench/bench-e2e.mjs bench-data/album-probe/photo_00000.jpg 10
 

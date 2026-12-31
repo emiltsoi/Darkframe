@@ -13,6 +13,7 @@ import {
   readCachedPreview,
   writeCachedPreview,
 } from '../../electron/preview-cache.js'
+import { getThumbnailCacheKey } from '../../electron/thumbnail-cache.js'
 
 vi.mock('electron', () => {
   const electron = {
@@ -57,6 +58,12 @@ describe('preview cache', () => {
   describe('getPreviewCacheKey', () => {
     it('is stable for the same file identity', () => {
       expect(getPreviewCacheKey('/img/a.jpg', 1000, 2048)).toBe(getPreviewCacheKey('/img/a.jpg', 1000, 2048))
+    })
+
+    it('stays on the v2 namespace while thumbnails moved to v3', () => {
+      // The thumbnail size bump must not invalidate the preview cache, so the
+      // preview key keeps its 'v2' digest and differs from the thumbnail's.
+      expect(getPreviewCacheKey('/img/a.jpg', 1000, 2048)).not.toBe(getThumbnailCacheKey('/img/a.jpg', 1000, 2048))
     })
 
     it('changes when content identity changes but ignores output dimensions', () => {
@@ -207,16 +214,20 @@ describe('preview cache', () => {
 
       await getPreviewJpeg('/img/a.jpg')
 
-      // Aspect-preserving fit into the canonical thumbnail box: 192/2560 is
-      // the tighter ratio, so height lands at 1707 * (192/2560) = 128.
-      expect(resize).toHaveBeenCalledWith({ width: 192, height: 128, quality: 'good' })
+      // Aspect-preserving fit into the canonical 320x240 thumbnail box:
+      // 320/2560 is the tighter ratio, so height lands at 1707 * (320/2560) = 213.
+      expect(resize).toHaveBeenCalledWith({ width: 320, height: 213, quality: 'good' })
       // Both cache entries written — one read of the original produced both,
-      // reusing the exact same cache key hash.
+      // each under its OWN namespaced key (preview v2, thumbnail v3).
       await vi.waitFor(() => expect(mockFs.writeFile).toHaveBeenCalledTimes(2))
-      const expectedKey = getPreviewCacheKey('/img/a.jpg', 1000, 2048)
+      const previewKey = getPreviewCacheKey('/img/a.jpg', 1000, 2048)
+      const thumbnailKey = getThumbnailCacheKey('/img/a.jpg', 1000, 2048)
       const writtenPaths = mockFs.writeFile.mock.calls.map((call) => String(call[0]))
-      expect(writtenPaths.some((p) => p.includes('previews') && p.includes(`${expectedKey}.jpg.tmp-`))).toBe(true)
-      expect(writtenPaths.some((p) => p.includes('thumbs') && p.includes(`${expectedKey}.jpg.tmp-`))).toBe(true)
+      expect(writtenPaths.some((p) => p.includes('previews') && p.includes(`${previewKey}.jpg.tmp-`))).toBe(true)
+      expect(writtenPaths.some((p) => p.includes('thumbs') && p.includes(`${thumbnailKey}.jpg.tmp-`))).toBe(true)
+      // The jointly-derived thumbnail must land under the thumbnail key, never
+      // the preview key — that was the bug the v3 split fixes.
+      expect(writtenPaths.some((p) => p.includes('thumbs') && p.includes(`${previewKey}.jpg.tmp-`))).toBe(false)
     })
 
     it('deduplicates concurrent generations using normalised paths', async () => {

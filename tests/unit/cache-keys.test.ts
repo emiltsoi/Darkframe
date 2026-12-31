@@ -53,13 +53,22 @@ describe('cache key normalisation', () => {
     expect(getCachedDimensions('C:\\PHOTOS\\A.JPG', 2048, 1000)).toEqual({ width: 1920, height: 1080 })
   })
 
-  it('prefixes content cache keys with v2| to invalidate pre-sharp entries', () => {
+  it('namespaces previews under v2| and thumbnails under v3|', () => {
     const filePath = '/img/a.jpg'
-    const expected = crypto
-      .createHash('sha256')
-      .update(`v2|${normaliseCachePath(filePath)}|1000|2048`)
-      .digest('hex')
-    expect(getPreviewCacheKey(filePath, 1000, 2048)).toBe(expected)
-    expect(getThumbnailCacheKey(filePath, 1000, 2048)).toBe(expected)
+    const digest = (version: string) =>
+      crypto
+        .createHash('sha256')
+        .update(`${version}|${normaliseCachePath(filePath)}|1000|2048`)
+        .digest('hex')
+    expect(getPreviewCacheKey(filePath, 1000, 2048)).toBe(digest('v2'))
+    expect(getThumbnailCacheKey(filePath, 1000, 2048)).toBe(digest('v3'))
+  })
+
+  it('keeps the v3 thumbnail key distinct from the v2 preview key', () => {
+    // The 320x240 thumbnail bump must regenerate stale thumbnails without
+    // invalidating the preview cache — which only holds while the two keys
+    // are different digests for identical file identity.
+    const filePath = '/img/a.jpg'
+    expect(getThumbnailCacheKey(filePath, 1000, 2048)).not.toBe(getPreviewCacheKey(filePath, 1000, 2048))
   })
 })

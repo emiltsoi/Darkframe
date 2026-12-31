@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { dialog } from 'electron'
 
 const builtTemplates: Array<unknown> = []
 
@@ -67,5 +68,24 @@ describe('installApplicationMenu', () => {
     expect(openRecent?.submenu?.[0]?.label).toContain('trip-1')
     openRecent?.submenu?.[0]?.click?.()
     expect(send).toHaveBeenCalledWith('menu:open-recent-folder', '/photos/trip-1')
+  })
+
+  it('offers About Darkframe and shows the Darkframe version in the dialog', async () => {
+    installApplicationMenu(() => null)
+    const template = builtTemplates[0] as Array<{
+      label: string
+      submenu?: Array<{ label?: string; click?: () => void }>
+    }>
+    const help = template.find((item) => item.label === 'Help')
+    const about = help?.submenu?.find((item) => item.label === 'About Darkframe')
+    expect(about).toBeTruthy()
+
+    const showMessageBox = vi.mocked(dialog.showMessageBox)
+    showMessageBox.mockClear()
+    about?.click?.()
+    await vi.waitFor(() => expect(showMessageBox).toHaveBeenCalled())
+    const options = showMessageBox.mock.calls[0][0] as { title?: string; message?: string }
+    expect(options.title).toBe('About Darkframe')
+    expect(options.message).toBe('Darkframe v1.4.4-test')
   })
 })

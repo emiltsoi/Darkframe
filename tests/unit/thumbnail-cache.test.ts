@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
+import crypto from 'node:crypto'
 import { app, nativeImage } from 'electron'
 import path from 'node:path'
 import sharp from 'sharp'
@@ -15,6 +16,7 @@ import {
   THUMBNAIL_CANONICAL_WIDTH,
   THUMBNAIL_CANONICAL_HEIGHT,
 } from '../../electron/thumbnail-cache.js'
+import { normaliseCachePath } from '../../electron/utils.js'
 
 vi.mock('electron', () => {
   const electron = {
@@ -99,6 +101,29 @@ describe('Thumbnail Cache', () => {
       expect(getThumbnailCacheKey('/path/to/other.jpg', 1234567890, 1024)).not.toBe(base)
       expect(getThumbnailCacheKey('/path/to/image.jpg', 999, 1024)).not.toBe(base)
       expect(getThumbnailCacheKey('/path/to/image.jpg', 1234567890, 2048)).not.toBe(base)
+    })
+  })
+
+  describe('canonical thumbnail size', () => {
+    it('is 320x240 — sharp enough for the 260px grid tile on HiDPI displays', () => {
+      expect(THUMBNAIL_CANONICAL_WIDTH).toBe(320)
+      expect(THUMBNAIL_CANONICAL_HEIGHT).toBe(240)
+    })
+
+    it('keys thumbnails under the v3 namespace so the size bump regenerates them', () => {
+      const filePath = '/path/to/image.jpg'
+      const v3 = crypto
+        .createHash('sha256')
+        .update(`v3|${normaliseCachePath(filePath)}|1234567890|1024`)
+        .digest('hex')
+      const v2 = crypto
+        .createHash('sha256')
+        .update(`v2|${normaliseCachePath(filePath)}|1234567890|1024`)
+        .digest('hex')
+      expect(getThumbnailCacheKey(filePath, 1234567890, 1024)).toBe(v3)
+      // Distinct from the preview namespace: the 4 GB v2 preview cache is
+      // never invalidated by the thumbnail size change.
+      expect(v3).not.toBe(v2)
     })
   })
 
