@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { Copy, FolderOpen, Info, Link2, Pause, Pencil, Play, Trash2 } from 'lucide-react'
 import type { ExifMetadata, ImageItem, SortDirection, SortField, SlideshowConfig } from './types'
 import TitleBar from './components/TitleBar'
@@ -24,7 +24,7 @@ import { getEscapeAction } from './utils/escape'
 import { normalizeSlideshowConfig } from './utils/slideshow'
 import { shouldIgnoreKeyEvent } from './utils/keyboard'
 import { getDisplaySelectedIndex } from './utils/image'
-import { sortImages } from './utils/sort'
+import { buildSortedOrderCache, reuseCachedSortOrder, sortImages, type SortedOrderCache } from './utils/sort'
 import {
   DEFAULT_THEME,
   applyTheme,
@@ -43,6 +43,25 @@ const DEFAULT_SLIDESHOW_CONFIG: SlideshowConfig = {
 }
 
 const EMPTY_TAGS: string[] = []
+
+// LRU bound for the readExif result cache: enough to cover a browsing
+// session without growing without limit.
+const EXIF_CACHE_LIMIT = 64
+
+// Hoisted per-item lowercase names for the filename filter: computed once per
+// filtered-list identity and reused across every query and filter pass,
+// instead of re-lowercasing every name on every keystroke. WeakMap so the
+// cache dies with the list it belongs to.
+const lowercasedNamesCache = new WeakMap<ImageItem[], string[]>()
+
+function getLowercasedNames(images: ImageItem[]): string[] {
+  let cached = lowercasedNamesCache.get(images)
+  if (!cached) {
+    cached = images.map((image) => image.name.toLowerCase())
+    lowercasedNamesCache.set(images, cached)
+  }
+  return cached
+}
 
 function normalizeSavedSlideshowConfig(raw: unknown): SlideshowConfig {
   // Persisted config can be hand-edited nonsense — validate ranges and
@@ -93,14 +112,20 @@ export default function App() {
   const renderedWidthRef = useRef<number>(0)
   const lastLoadedPathRef = useRef<string | null>(null)
   const dragEnterCountRef = useRef(0)
+  const appShellRef = useRef<HTMLDivElement | null>(null)
+  const dropOverlayRef = useRef<HTMLDivElement | null>(null)
+  const modeExitPillRef = useRef<HTMLButtonElement | null>(null)
 
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [isPictureMode, setIsPictureMode] = useState(false)
   const [isHelpOpen, setIsHelpOpen] = useState(false)
-  const [isDragOver, setIsDragOver] = useState(false)
   const [isExifOpen, setIsExifOpen] = usePersistedState<boolean>('pictureBrowser.exifOpen', false)
   const [exifData, setExifData] = useState<ExifMetadata | null>(null)
   const [isExifLoading, setIsExifLoading] = useState(false)
+  // LRU cache of readExif results per path: reopening the panel for an image
+  // already read this session answers from the cache instead of another IPC
+  // roundtrip.
+  const exifCacheRef = useRef<Map<string, ExifMetadata | null>>(new Map())
   const [theme, setTheme] = usePersistedState<ThemeId>(
     'pictureBrowser.theme',
     DEFAULT_THEME,
@@ -125,6 +150,9 @@ export default function App() {
   const [renameTarget, setRenameTarget] = useState<ImageItem | null>(null)
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; image: ImageItem } | null>(null)
   const [filenameQuery, setFilenameQuery] = useState('')
+  // The input stays synchronous; the filter chain renders at low priority so
+  // typing never blocks on the filtered-list recomputation.
+  const deferredFilenameQuery = useDeferredValue(filenameQuery)
   const [sortField, setSortField] = usePersistedState<SortField>('pictureBrowser.sortField', 'name')
   const [sortDirection, setSortDirection] = usePersistedState<SortDirection>('pictureBrowser.sortDirection', 'asc')
   const [thumbnailSize, setThumbnailSize] = usePersistedState<{ width: number; height: number }>('pictureBrowser.thumbnailSize', { width: 96, height: 72 })
@@ -206,6 +234,16 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToastMessage(''), 2200)
   }, [])
 
+  // The drop overlay is always mounted and shown/hidden by direct DOM write:
+  // dragenter/dragleave fire per element boundary during a drag, and a root
+  // state per flip re-rendered the whole tree for one overlay.
+  const setDropOverlayVisible = useCallback((visible: boolean) => {
+    const overlay = dropOverlayRef.current
+    if (overlay) {
+      overlay.style.display = visible ? '' : 'none'
+    }
+  }, [])
+
   useEffect(() => {
     void api?.isFullscreen().then(setIsFullscreen)
   }, [api])
@@ -227,12 +265,29 @@ export default function App() {
       setIsExifLoading(false)
       return
     }
+    const exifCache = exifCacheRef.current
+    const cached = exifCache.get(selectedPath)
+    if (cached !== undefined) {
+      // LRU touch: re-insert to mark recency.
+      exifCache.delete(selectedPath)
+      exifCache.set(selectedPath, cached)
+      setExifData(cached)
+      setIsExifLoading(false)
+      return
+    }
     let cancelled = false
     setIsExifLoading(true)
     setExifData(null)
     void readExif(selectedPath)
       .then((result) => {
         if (!cancelled) {
+          exifCache.set(selectedPath, result ?? null)
+          if (exifCache.size > EXIF_CACHE_LIMIT) {
+            const oldest = exifCache.keys().next().value
+            if (oldest !== undefined) {
+              exifCache.delete(oldest)
+            }
+          }
           setExifData(result)
           setIsExifLoading(false)
         }
@@ -248,39 +303,17 @@ export default function App() {
     }
   }, [api, isExifOpen, selectedPath])
 
-  const sortedNameOrderRef = useRef<{ paths: string[]; direction: SortDirection } | null>(null)
+  const sortOrderCacheRef = useRef<SortedOrderCache | null>(null)
   const sortedImages = useMemo(() => {
-    if (sortField !== 'name') {
-      sortedNameOrderRef.current = null
-      return sortImages(images, sortField, sortDirection)
-    }
-    const cached = sortedNameOrderRef.current
-    if (cached && cached.direction === sortDirection && cached.paths.length === images.length) {
-      const byPath = new Map<string, ImageItem>()
-      for (const image of images) {
-        byPath.set(image.path, image)
-      }
-      if (byPath.size === images.length) {
-        const reordered: ImageItem[] = new Array(cached.paths.length)
-        let allMatched = true
-        for (let i = 0; i < cached.paths.length; i++) {
-          const item = byPath.get(cached.paths[i])
-          if (!item) {
-            allMatched = false
-            break
-          }
-          reordered[i] = item
-        }
-        if (allMatched) {
-          return reordered
-        }
-      }
+    // The cache covers every sort field: a metadata batch that does not move
+    // the sort field's keys reuses the cached order instead of re-sorting
+    // O(N log N) per batch.
+    const reused = reuseCachedSortOrder(sortOrderCacheRef.current, images, sortField, sortDirection)
+    if (reused) {
+      return reused
     }
     const sorted = sortImages(images, sortField, sortDirection)
-    sortedNameOrderRef.current = {
-      paths: sorted.map((image) => image.path),
-      direction: sortDirection,
-    }
+    sortOrderCacheRef.current = buildSortedOrderCache(sorted, sortField, sortDirection)
     return sorted
   }, [images, sortField, sortDirection])
 
@@ -296,7 +329,7 @@ export default function App() {
   }, [tagIndex])
 
   const filteredImages = useMemo(() => {
-    const normalizedFilenameQuery = filenameQuery.trim().toLowerCase()
+    const normalizedFilenameQuery = deferredFilenameQuery.trim().toLowerCase()
     const hasTagFilter = Boolean(tagSetByKey && selectedTags.size > 0)
 
     if (!normalizedFilenameQuery && !hasTagFilter) {
@@ -304,9 +337,10 @@ export default function App() {
     }
 
     const selectedTagsArray = hasTagFilter ? Array.from(selectedTags) : []
+    const lowercasedNames = normalizedFilenameQuery ? getLowercasedNames(sortedImages) : null
 
-    return sortedImages.filter((image) => {
-      if (normalizedFilenameQuery && !image.name.toLowerCase().includes(normalizedFilenameQuery)) {
+    return sortedImages.filter((image, index) => {
+      if (normalizedFilenameQuery && lowercasedNames && !lowercasedNames[index].includes(normalizedFilenameQuery)) {
         return false
       }
 
@@ -325,7 +359,7 @@ export default function App() {
       }
       return selectedTagsArray.some((tag) => tagSet.has(tag))
     })
-  }, [sortedImages, tagSetByKey, selectedTags, tagFilterMode, filenameQuery])
+  }, [sortedImages, tagSetByKey, selectedTags, tagFilterMode, deferredFilenameQuery])
 
   const displaySelectedIndex = useMemo(
     () => getDisplaySelectedIndex(filteredImages, selectedImage?.path),
@@ -951,45 +985,52 @@ export default function App() {
   // Cursor auto-hide: in immersive modes (fullscreen, picture mode,
   // slideshow) the pointer is chrome. Hide after 2.5s of stillness,
   // restore on any movement.
-  const [isCursorHidden, setIsCursorHidden] = useState(false)
-  const isCursorHiddenRef = useRef(false)
-  // Picture mode hides every affordance; the exit pill fades in on pointer
-  // movement (armed inside the throttled cursor listener below) so mouse
-  // users are not stranded on keyboard-only knowledge.
-  const [showModeExit, setShowModeExit] = useState(false)
+  //
+  // The cursor flag and the picture-mode exit pill are written straight to
+  // the DOM: they flipped every 250 ms of pointer movement, and two root
+  // states re-rendered the whole tree for a class toggle and a pill
+  // visibility change.
   const modeExitTimerRef = useRef(0)
   const isImmersive = isFullscreen || isPictureMode || isSlideshowPlaying
   useEffect(() => {
+    const shell = appShellRef.current
+    const pill = modeExitPillRef.current
     if (!isImmersive) {
-      isCursorHiddenRef.current = false
-      setIsCursorHidden(false)
-      setShowModeExit(false)
+      shell?.classList.remove('app-shell-cursor-hidden')
+      if (pill) {
+        pill.style.display = 'none'
+      }
       return
     }
     let timer = 0
     let lastArmedAt = 0
+    const hideCursor = () => {
+      shell?.classList.add('app-shell-cursor-hidden')
+      // The pill hides with the cursor, as before.
+      if (modeExitPillRef.current) {
+        modeExitPillRef.current.style.display = 'none'
+      }
+    }
     const scheduleHide = () => {
       window.clearTimeout(timer)
-      timer = window.setTimeout(() => {
-        isCursorHiddenRef.current = true
-        setIsCursorHidden(true)
-      }, 2500)
+      timer = window.setTimeout(hideCursor, 2500)
     }
     const onMouseMove = () => {
-      if (isCursorHiddenRef.current) {
-        isCursorHiddenRef.current = false
-        setIsCursorHidden(false)
-      }
+      shell?.classList.remove('app-shell-cursor-hidden')
       const now = Date.now()
       if (now - lastArmedAt >= 250) {
         lastArmedAt = now
         scheduleHide()
         // The picture-mode exit pill rides the same throttled movement
         // listener instead of arming its own unthrottled one.
-        if (isPictureMode) {
-          setShowModeExit(true)
+        if (isPictureMode && modeExitPillRef.current) {
+          modeExitPillRef.current.style.display = ''
           window.clearTimeout(modeExitTimerRef.current)
-          modeExitTimerRef.current = window.setTimeout(() => setShowModeExit(false), 1800)
+          modeExitTimerRef.current = window.setTimeout(() => {
+            if (modeExitPillRef.current) {
+              modeExitPillRef.current.style.display = 'none'
+            }
+          }, 1800)
         }
       }
     }
@@ -1087,14 +1128,15 @@ export default function App() {
 
   return (
     <div
-      className={`app-shell${isPictureMode ? ' app-shell-picture-mode' : ''}${isCursorHidden && isImmersive ? ' app-shell-cursor-hidden' : ''}`}
+      ref={appShellRef}
+      className={`app-shell${isPictureMode ? ' app-shell-picture-mode' : ''}`}
       onDragEnter={(event) => {
         event.preventDefault()
         if (!isFileDragEvent(event)) {
           return
         }
         dragEnterCountRef.current += 1
-        setIsDragOver(true)
+        setDropOverlayVisible(true)
       }}
       onDragOver={(event) => {
         event.preventDefault()
@@ -1107,13 +1149,13 @@ export default function App() {
         }
         dragEnterCountRef.current = Math.max(0, dragEnterCountRef.current - 1)
         if (dragEnterCountRef.current === 0) {
-          setIsDragOver(false)
+          setDropOverlayVisible(false)
         }
       }}
       onDrop={(event) => {
         event.preventDefault()
         dragEnterCountRef.current = 0
-        setIsDragOver(false)
+        setDropOverlayVisible(false)
         const file = event.dataTransfer.files[0]
         if (!file || !api) {
           return
@@ -1240,14 +1282,12 @@ export default function App() {
           />
         </section>
       </main>
-      {isDragOver && (
-        <div className="drop-overlay" aria-hidden="true">
-          <div className="drop-overlay-card">
-            <FolderOpen size={36} strokeWidth={1.6} />
-            <span>Drop folder or image to open</span>
-          </div>
+      <div ref={dropOverlayRef} className="drop-overlay" style={{ display: 'none' }} aria-hidden="true">
+        <div className="drop-overlay-card">
+          <FolderOpen size={36} strokeWidth={1.6} />
+          <span>Drop folder or image to open</span>
         </div>
-      )}
+      </div>
       {selectedPaths.size > 1 ? (
         <div className="batch-bar" role="toolbar" aria-label="Batch actions">
           <span className="batch-bar-count">{selectedPaths.size} selected</span>
@@ -1277,8 +1317,14 @@ export default function App() {
           </button>
         </div>
       ) : null}
-      {isPictureMode && showModeExit && !isCursorHidden ? (
-        <button type="button" className="mode-exit-pill" onClick={handleTogglePictureMode}>
+      {isPictureMode ? (
+        <button
+          ref={modeExitPillRef}
+          type="button"
+          className="mode-exit-pill"
+          style={{ display: 'none' }}
+          onClick={handleTogglePictureMode}
+        >
           Exit picture mode <kbd className="kbd">Esc</kbd>
         </button>
       ) : null}

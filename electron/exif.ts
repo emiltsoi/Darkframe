@@ -1,5 +1,42 @@
-import exifr from 'exifr'
 import type { ExifMetadata } from './types.js'
+
+// Lazy exifr loader — same contract as getSharp() in thumbnail-cache.ts:
+// exifr (1.17 MB) loads on the first EXIF request rather than at startup,
+// the resolved instance is cached, and a failed load is not memoised so the
+// next request retries. `loader` is a test seam for the rejection path.
+type ExifrModule = typeof import('exifr')
+type ExifrInstance = ExifrModule['default']
+type ExifrLoader = () => Promise<ExifrInstance>
+
+let cachedExifr: ExifrInstance | null = null
+let pendingExifr: Promise<ExifrInstance> | null = null
+
+export function getExifr(
+  loader: ExifrLoader = async () =>
+    // exifr ships CJS with a hand-rolled d.ts; under NodeNext interop the
+    // namespace's .default is typed as the whole namespace, so narrow it to
+    // the declared default-export shape. At runtime .default is the exifr
+    // object (parse, gps, ...).
+    ((await import('exifr')).default as unknown as ExifrInstance),
+): Promise<ExifrInstance> {
+  if (cachedExifr) {
+    return Promise.resolve(cachedExifr)
+  }
+  if (!pendingExifr) {
+    pendingExifr = loader().then(
+      (exifr) => {
+        cachedExifr = exifr
+        pendingExifr = null
+        return exifr
+      },
+      (error: unknown) => {
+        pendingExifr = null
+        throw error
+      },
+    )
+  }
+  return pendingExifr
+}
 
 const EXIF_PARSE_OPTIONS = {
   tiff: true,
@@ -58,6 +95,7 @@ function resolveIso(value: unknown): number | null {
 
 export async function readExifMetadata(filePath: string): Promise<ExifMetadata | null> {
   try {
+    const exifr = await getExifr()
     const raw = (await exifr.parse(filePath, EXIF_PARSE_OPTIONS)) as Record<string, unknown> | undefined | null
     if (!raw || typeof raw !== 'object') {
       return null

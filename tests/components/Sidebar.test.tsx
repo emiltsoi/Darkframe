@@ -308,6 +308,12 @@ describe('Sidebar Component', () => {
   })
 
   it('clamps drag-to-resize sidebar width between 220 and 480 pixels', () => {
+    const rafCallbacks: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb)
+      return rafCallbacks.length
+    })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
     const onResizeWidth = vi.fn()
     const { container } = render(
       <Sidebar {...defaultProps} width={300} onResizeWidth={onResizeWidth} />,
@@ -323,21 +329,42 @@ describe('Sidebar Component', () => {
 
     fireEvent.pointerDown(handle, { pointerId: 1, button: 0, clientX: 300 })
     fireEvent.pointerMove(handle, { pointerId: 1, clientX: 350 })
-    expect(onResizeWidth).toHaveBeenLastCalledWith(350)
+    // rAF-batched: the width commits to the DOM once per frame, and the root
+    // is not touched mid-drag.
+    expect(rafCallbacks).toHaveLength(1)
+    expect(onResizeWidth).not.toHaveBeenCalled()
+    act(() => {
+      for (const cb of rafCallbacks.splice(0)) cb(16)
+    })
+    expect(aside.style.width).toBe('350px')
+    expect(handle).toHaveAttribute('aria-valuenow', '350')
 
     // Lower clamp
     fireEvent.pointerMove(handle, { pointerId: 1, clientX: 50 })
-    expect(onResizeWidth).toHaveBeenLastCalledWith(220)
+    act(() => {
+      for (const cb of rafCallbacks.splice(0)) cb(16)
+    })
+    expect(aside.style.width).toBe('220px')
 
     // Upper clamp
     fireEvent.pointerMove(handle, { pointerId: 1, clientX: 900 })
-    expect(onResizeWidth).toHaveBeenLastCalledWith(480)
+    act(() => {
+      for (const cb of rafCallbacks.splice(0)) cb(16)
+    })
+    expect(aside.style.width).toBe('480px')
+
+    // Release commits the final width to the root exactly once.
+    act(() => {
+      fireEvent.pointerUp(handle, { pointerId: 1, clientX: 900 })
+    })
+    expect(onResizeWidth).toHaveBeenCalledTimes(1)
+    expect(onResizeWidth).toHaveBeenCalledWith(480)
 
     // Ignored after pointerUp
     onResizeWidth.mockClear()
-    fireEvent.pointerUp(handle, { pointerId: 1, clientX: 900 })
     fireEvent.pointerMove(handle, { pointerId: 1, clientX: 400 })
     expect(onResizeWidth).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
   })
 
   it('forwards searchInputRef to the filename filter input', () => {

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { ImageItem } from '../../src/types.js'
-import { formatFileSize, formatResolution } from '../../src/utils/format'
+import { formatFileSize, formatResolution, formatDate } from '../../src/utils/format'
 
 describe('formatFileSize', () => {
   it('formats bytes', () => {
@@ -64,5 +64,20 @@ describe('formatResolution', () => {
   it('returns Unknown for undefined', () => {
     const item = {} as ImageItem
     expect(formatResolution(item)).toBe('Unknown')
+  })
+})
+
+describe('formatDate', () => {
+  it('formats a timestamp via the locale string', () => {
+    expect(formatDate(0)).toBe(new Date(0).toLocaleString())
+    expect(formatDate(1704067200000)).toBe(new Date(1704067200000).toLocaleString())
+  })
+
+  it('returns the same value for repeated calls — memoised per timestamp', () => {
+    expect(formatDate(1234567890)).toBe(formatDate(1234567890))
+  })
+
+  it('distinguishes different timestamps', () => {
+    expect(formatDate(1000)).not.toBe(formatDate(2000))
   })
 })

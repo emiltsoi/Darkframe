@@ -323,6 +323,12 @@ describe('useViewerTransform anchored wheel zoom', () => {
         preventDefault: vi.fn(),
       } as unknown as WheelEvent)
     })
+    // Coalesced: the gesture commits once per frame, not per wheel event —
+    // nothing has committed before the frame runs.
+    expect(result.current.fitMode).toBe('fit-screen')
+    act(() => {
+      for (const cb of rafCallbacks.splice(0)) cb(16)
+    })
     expect(result.current.fitMode).toBe('custom')
     expect(result.current.customZoomPercent).toBeGreaterThan(20)
 
@@ -340,6 +346,41 @@ describe('useViewerTransform anchored wheel zoom', () => {
     vi.unstubAllGlobals()
   })
 
+  it('coalesces multiple ctrl+wheel events in one frame into a single commit', () => {
+    const img = document.createElement('img')
+    stubImgRect(img)
+    const { result, stage } = setup({ scrollWidth: 2000, scrollHeight: 2000 }, {}, img)
+    const wheelListener = getWheelListener(stage)
+    const rafCallbacks: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb)
+      return rafCallbacks.length
+    })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+
+    act(() => {
+      for (let i = 0; i < 3; i++) {
+        wheelListener({
+          ctrlKey: true,
+          deltaY: -100,
+          clientX: 500,
+          clientY: 350,
+          timeStamp: i + 1,
+          preventDefault: vi.fn(),
+        } as unknown as WheelEvent)
+      }
+    })
+    // Three wheel events, one scheduled frame.
+    expect(rafCallbacks).toHaveLength(1)
+    act(() => {
+      for (const cb of rafCallbacks.splice(0)) cb(16)
+    })
+    // The 800px render of a 4000px image reads 20%; three notches of +10 land
+    // at 50% in ONE commit.
+    expect(result.current.customZoomPercent).toBe(50)
+    vi.unstubAllGlobals()
+  })
+
   it('ctrl+wheel in picture mode anchors the pan at the cursor', () => {
     const img = document.createElement('img')
     stubImgRect(img)
@@ -349,6 +390,12 @@ describe('useViewerTransform anchored wheel zoom', () => {
       img,
     )
     const wheelListener = getWheelListener(stage)
+    const rafCallbacks: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb)
+      return rafCallbacks.length
+    })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
 
     // Custom mode first: a fit-mode change resets pan by contract, so the
     // anchor only survives while the mode is already custom.
@@ -365,12 +412,202 @@ describe('useViewerTransform anchored wheel zoom', () => {
         preventDefault: vi.fn(),
       } as unknown as WheelEvent)
     })
+    // The gesture commits on the frame, not on the event.
+    act(() => {
+      for (const cb of rafCallbacks.splice(0)) cb(16)
+    })
     expect(result.current.fitMode).toBe('custom')
-    // 30% render is 1200x900 in an 800x600 viewport; pan clamps to ±200/±150.
+    // The cursor sits at the image centre, so the anchored pan lands at
+    // (+100, +50) whatever the base zoom is.
     expect(result.current.picturePan).toEqual({ x: 100, y: 50 })
+    vi.unstubAllGlobals()
   })
 })
 
+describe('useViewerTransform picture-mode wheel pan', () => {
+  it('writes the transform via rAF during the gesture and commits on quiet', () => {
+    vi.useFakeTimers()
+    const rafCallbacks: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb)
+      return rafCallbacks.length
+    })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+
+    const img = document.createElement('img')
+    const { result, stage } = setup(
+      { clientWidth: 800, clientHeight: 600 },
+      { isPictureMode: true, naturalImageSize: { width: 4000, height: 3000 } },
+      img,
+    )
+
+    // Switch to actual size so the image overflows and pan is non-zero.
+    act(() => {
+      result.current.changeFitMode('actual')
+    })
+
+    const wheelListener = getWheelListener(stage)
+    act(() => {
+      wheelListener({ deltaY: 120, timeStamp: 1, preventDefault: vi.fn() } as unknown as WheelEvent)
+      wheelListener({ deltaY: 60, timeStamp: 2, preventDefault: vi.fn() } as unknown as WheelEvent)
+    })
+    // No React commit mid-gesture: the pan lives in the ref and the DOM.
+    expect(result.current.picturePan).toEqual({ x: 0, y: 0 })
+    // One rAF for the whole gesture.
+    expect(rafCallbacks).toHaveLength(1)
+    act(() => {
+      rafCallbacks.shift()?.(16)
+    })
+    // 180px of downward wheel pans the image up by 180 — written directly.
+    expect(img.style.transform).toBe('translate(0px, -180px)')
+    expect(result.current.picturePan).toEqual({ x: 0, y: 0 })
+
+    // The quiet period commits the final pan into React state once.
+    act(() => {
+      vi.advanceTimersByTime(200)
+    })
+    expect(result.current.picturePan).toEqual({ x: 0, y: -180 })
+
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('a new wheel event within the quiet window extends the gesture', () => {
+    vi.useFakeTimers()
+    const rafCallbacks: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb)
+      return rafCallbacks.length
+    })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+
+    const img = document.createElement('img')
+    const { result, stage } = setup(
+      { clientWidth: 800, clientHeight: 600 },
+      { isPictureMode: true, naturalImageSize: { width: 4000, height: 3000 } },
+      img,
+    )
+    act(() => {
+      result.current.changeFitMode('actual')
+    })
+
+    const wheelListener = getWheelListener(stage)
+    act(() => {
+      wheelListener({ deltaY: 100, timeStamp: 1, preventDefault: vi.fn() } as unknown as WheelEvent)
+    })
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    // Still inside the 150ms quiet window: the gesture extends, no commit yet.
+    act(() => {
+      wheelListener({ deltaY: 50, timeStamp: 2, preventDefault: vi.fn() } as unknown as WheelEvent)
+    })
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    expect(result.current.picturePan).toEqual({ x: 0, y: 0 })
+    act(() => {
+      rafCallbacks.shift()?.(16)
+    })
+    expect(img.style.transform).toBe('translate(0px, -150px)')
+    act(() => {
+      vi.advanceTimersByTime(200)
+    })
+    expect(result.current.picturePan).toEqual({ x: 0, y: -150 })
+
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+})
+
+describe('useViewerTransform window resize binding', () => {
+  it('binds one resize listener for the hook lifetime and skips unchanged geometry', () => {
+    const { stage } = makeStage({ scrollWidth: 2000, scrollHeight: 600 })
+    const windowAdd = vi.spyOn(window, 'addEventListener')
+    const windowRemove = vi.spyOn(window, 'removeEventListener')
+
+    const stageRef = { current: stage }
+    // Refs held outside the hook callback: the app passes useRef objects, and
+    // fresh literals per render would churn the resize subscription itself.
+    const imageRef = { current: null }
+    const renderedWidthRef = { current: 0 }
+    const { result, unmount } = renderHook(() =>
+      useViewerTransform({
+        isPictureMode: false,
+        naturalImageSize: { width: 4000, height: 3000 },
+        selectedPath: '/a/1.jpg',
+        selectedIndex: 0,
+        viewerStageRef: stageRef,
+        viewerImageRef: imageRef,
+        renderedWidthRef,
+        onNavigateNext: vi.fn(),
+        onNavigatePrev: vi.fn(),
+      }),
+    )
+
+    // One resize listener bound once — not per state change.
+    expect(windowAdd.mock.calls.filter((call) => call[0] === 'resize')).toHaveLength(1)
+
+    // State churn must not re-bind the listener.
+    act(() => {
+      result.current.changeFitMode('actual')
+    })
+    act(() => {
+      result.current.changeFitMode('fit-screen')
+    })
+    expect(windowAdd.mock.calls.filter((call) => call[0] === 'resize')).toHaveLength(1)
+
+    const toggleSpy = vi.fn()
+    stage.classList.toggle = toggleSpy as unknown as DOMTokenList['toggle']
+
+    // First resize records the geometry and runs the updates.
+    window.dispatchEvent(new Event('resize'))
+    expect(toggleSpy).toHaveBeenCalledTimes(1)
+    // Same geometry again: skipped — no layout read, no class churn.
+    window.dispatchEvent(new Event('resize'))
+    expect(toggleSpy).toHaveBeenCalledTimes(1)
+    // Geometry changed: the updates run again.
+    Object.defineProperty(stage, 'clientWidth', { value: 900, configurable: true })
+    window.dispatchEvent(new Event('resize'))
+    expect(toggleSpy).toHaveBeenCalledTimes(2)
+
+    unmount()
+    expect(windowRemove.mock.calls.filter((call) => call[0] === 'resize')).toHaveLength(1)
+    windowAdd.mockRestore()
+    windowRemove.mockRestore()
+  })
+})
+
+describe('useViewerTransform stable gesture handlers', () => {
+  it('returns stable handler identities across re-renders', () => {
+    const { result, rerender } = renderHook(() =>
+      useViewerTransform({
+        isPictureMode: false,
+        naturalImageSize: { width: 4000, height: 3000 },
+        selectedPath: '/a/1.jpg',
+        selectedIndex: 0,
+        viewerStageRef: { current: makeStage().stage },
+        viewerImageRef: { current: null },
+        renderedWidthRef: { current: 0 },
+        onNavigateNext: vi.fn(),
+        onNavigatePrev: vi.fn(),
+      }),
+    )
+    const first = {
+      onDoubleClick: result.current.onDoubleClick,
+      onPointerDown: result.current.onPointerDown,
+      onPointerMove: result.current.onPointerMove,
+      onPointerUp: result.current.onPointerUp,
+      onPointerCancel: result.current.onPointerCancel,
+    }
+    rerender()
+    expect(result.current.onDoubleClick).toBe(first.onDoubleClick)
+    expect(result.current.onPointerDown).toBe(first.onPointerDown)
+    expect(result.current.onPointerMove).toBe(first.onPointerMove)
+    expect(result.current.onPointerUp).toBe(first.onPointerUp)
+    expect(result.current.onPointerCancel).toBe(first.onPointerCancel)
+  })
+})
 describe('useViewerTransform pannable affordance', () => {
   it('shows the grab cursor only while the image can pan', () => {
     const overflowing = setup({ scrollWidth: 2000, scrollHeight: 600 })

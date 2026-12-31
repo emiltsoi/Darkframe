@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react'
 import type { FitMode } from '../types'
 import {
@@ -10,6 +10,11 @@ import {
 } from '../utils/zoom'
 import { createWheelAccumulator } from '../utils/wheel'
 import { usePersistedState } from './usePersistedState'
+
+// Quiet period after which a picture-mode wheel-pan gesture commits its live
+// pan into React state. Mirrors the wheel accumulator's quiet window: a new
+// wheel event within this window extends the gesture instead of committing.
+const WHEEL_PAN_QUIET_MS = 150
 
 interface UseViewerTransformOptions {
   isPictureMode: boolean
@@ -72,6 +77,20 @@ export function useViewerTransform({
   const pendingZoomRef = useRef<number | null>(null)
   const zoomRafRef = useRef<number | null>(null)
   const swipeRef = useRef<{ pointerId: number; startX: number; startY: number } | null>(null)
+  // Ctrl+wheel zoom accumulates deltas per event and commits once per rAF —
+  // the same coalescing contract the pinch path uses. The anchor rects are
+  // read at commit time, BEFORE the zoom state change, so the reads never
+  // force a second layout in the same tick as the style write.
+  const wheelZoomRef = useRef<{ delta: number; clientX: number; clientY: number } | null>(null)
+  const wheelZoomRafRef = useRef<number | null>(null)
+  // Picture-mode wheel pan writes the transform directly per rAF (the drag
+  // path's contract) and commits to picturePan state on a quiet period.
+  const wheelPanRafRef = useRef<number | null>(null)
+  const wheelPanQuietTimerRef = useRef<number | null>(null)
+  // Window resize listeners bind once and read latest values from refs; the
+  // stage-size guard skips updates when the geometry did not actually change.
+  const lastStageSizeRef = useRef({ width: 0, height: 0 })
+  const pannableStateRef = useRef({ isPictureMode })
 
   const cancelPendingPanRaf = useCallback(() => {
     if (panRafRef.current !== null) {
@@ -108,6 +127,13 @@ export function useViewerTransform({
     }
   }, [])
 
+  const cancelPendingWheelPanQuiet = useCallback(() => {
+    if (wheelPanQuietTimerRef.current !== null) {
+      window.clearTimeout(wheelPanQuietTimerRef.current)
+      wheelPanQuietTimerRef.current = null
+    }
+  }, [])
+
   const commitPendingZoom = useCallback(() => {
     const zoom = pendingZoomRef.current
     pendingZoomRef.current = null
@@ -119,21 +145,26 @@ export function useViewerTransform({
   }, [fitMode, setCustomZoomPercent, setFitMode])
 
   // Keep the image point under the cursor fixed while the zoom percent
-  // changes — the same anchor contract double-click already honors.
-  function anchorZoomAtCursor(event: WheelEvent, newPercent: number) {
+  // changes — the same anchor contract double-click already honors. The
+  // caller reads the rects BEFORE committing the new zoom, so the reads never
+  // force layout after a style change within the same tick.
+  function anchorZoomAtCursor(
+    imgRect: DOMRect,
+    stageRect: DOMRect,
+    clientX: number,
+    clientY: number,
+    newPercent: number,
+  ) {
     const stage = viewerStageRef.current
-    const img = viewerImageRef.current
-    if (!stage || !img) return
+    if (!stage) return
     const natW = naturalImageSize.width
     const natH = naturalImageSize.height
     if (natW <= 0 || natH <= 0) return
-    const imgRect = img.getBoundingClientRect()
     if (imgRect.width <= 0 || imgRect.height <= 0) return
-    const fracX = Math.max(0, Math.min(1, (event.clientX - imgRect.left) / imgRect.width))
-    const fracY = Math.max(0, Math.min(1, (event.clientY - imgRect.top) / imgRect.height))
-    const stageRect = stage.getBoundingClientRect()
-    const cursorX = event.clientX - stageRect.left
-    const cursorY = event.clientY - stageRect.top
+    const fracX = Math.max(0, Math.min(1, (clientX - imgRect.left) / imgRect.width))
+    const fracY = Math.max(0, Math.min(1, (clientY - imgRect.top) / imgRect.height))
+    const cursorX = clientX - stageRect.left
+    const cursorY = clientY - stageRect.top
     const scale = newPercent / 100
     const newW = natW * scale
     const newH = natH * scale
@@ -170,6 +201,39 @@ export function useViewerTransform({
       currentStage.scrollLeft = Math.max(0, imgOffsetLeft + fracX * nextImgRect.width - cursorX)
       currentStage.scrollTop = Math.max(0, imgOffsetTop + fracY * nextImgRect.height - cursorY)
     })
+  }
+
+  // One commit per frame for the whole Ctrl+wheel gesture: the accumulated
+  // delta lands once, and the anchor rects are read before the state change
+  // so the gesture never reads layout after its own style write.
+  function commitWheelZoom() {
+    const pending = wheelZoomRef.current
+    wheelZoomRef.current = null
+    if (!pending) return
+    const stage = viewerStageRef.current
+    const img = viewerImageRef.current
+    if (!stage) return
+    const imgRect = img ? img.getBoundingClientRect() : null
+    const stageRect = stage.getBoundingClientRect()
+    const baseWidth = img && img.naturalWidth > 0 ? img.naturalWidth : naturalImageSize.width
+    // Non-custom fit modes derive the base zoom from the rect already read —
+    // no second getBoundingClientRect for the display-zoom computation.
+    const baseZoom =
+      fitMode === 'custom'
+        ? customZoomPercent
+        : isPictureMode
+          ? getDisplayZoomPercent(naturalImageSize, fitMode, customZoomPercent, true, baseWidth, 0)
+          : imgRect
+            ? getDisplayZoomPercent(naturalImageSize, fitMode, customZoomPercent, false, baseWidth, imgRect.width)
+            : customZoomPercent
+    const nextZoom = clampZoomPercent(baseZoom + pending.delta)
+    setCustomZoomPercent(nextZoom)
+    if (fitMode !== 'custom') {
+      setFitMode('custom')
+    }
+    if (imgRect) {
+      anchorZoomAtCursor(imgRect, stageRect, pending.clientX, pending.clientY, nextZoom)
+    }
   }
 
   const getCurrentClampedPicturePan = useCallback(
@@ -210,10 +274,11 @@ export function useViewerTransform({
     pendingPanRef.current = null
     cancelPendingDoubleClickScrollRaf()
     cancelPendingZoomAnchorRaf()
+    cancelPendingWheelPanQuiet()
     setFitMode(nextFitMode)
     cancelPendingPanRaf()
     setPicturePanIfChanged({ x: 0, y: 0 })
-  }, [fitMode, selectedPath, getCurrentDisplayZoomPercent, setFitMode, cancelPendingPanRaf, cancelPendingDoubleClickScrollRaf, cancelPendingZoomAnchorRaf, setPicturePanIfChanged])
+  }, [fitMode, selectedPath, getCurrentDisplayZoomPercent, setFitMode, cancelPendingPanRaf, cancelPendingDoubleClickScrollRaf, cancelPendingZoomAnchorRaf, cancelPendingWheelPanQuiet, setPicturePanIfChanged])
 
   const zoomIn = useCallback(() => {
     if (fitMode === 'custom') {
@@ -258,11 +323,22 @@ export function useViewerTransform({
     if (event.ctrlKey) {
       event.preventDefault()
       const delta = event.deltaY > 0 ? -ZOOM_STEP : ZOOM_STEP
-      const baseZoom = fitMode === 'custom' ? customZoomPercent : getCurrentDisplayZoomPercent()
-      const nextZoom = clampZoomPercent(baseZoom + delta)
-      setCustomZoomPercent(nextZoom)
-      setFitMode('custom')
-      anchorZoomAtCursor(event, nextZoom)
+      // Accumulate the gesture; one rAF commit per frame instead of one React
+      // commit per wheel event.
+      const pending = wheelZoomRef.current
+      if (pending) {
+        pending.delta += delta
+        pending.clientX = event.clientX
+        pending.clientY = event.clientY
+      } else {
+        wheelZoomRef.current = { delta, clientX: event.clientX, clientY: event.clientY }
+      }
+      if (wheelZoomRafRef.current === null) {
+        wheelZoomRafRef.current = requestAnimationFrame(() => {
+          wheelZoomRafRef.current = null
+          commitWheelZoom()
+        })
+      }
       return
     }
 
@@ -305,14 +381,30 @@ export function useViewerTransform({
       }
       return
     }
-    setPicturePan((current) => {
-      const next = getCurrentClampedPicturePan(
-        axis === 'x' ? current.x - delta : current.x,
-        axis === 'y' ? current.y - delta : current.y,
-      )
-      livePanRef.current = next
-      return next
-    })
+    // Picture mode: the same rAF-coalesced direct transform write the drag
+    // path uses — no React commit per wheel event. The gesture commits to
+    // picturePan state once the wheel goes quiet.
+    const next = getCurrentClampedPicturePan(
+      axis === 'x' ? livePanRef.current.x - delta : livePanRef.current.x,
+      axis === 'y' ? livePanRef.current.y - delta : livePanRef.current.y,
+    )
+    livePanRef.current = next
+    if (wheelPanRafRef.current === null) {
+      wheelPanRafRef.current = requestAnimationFrame(() => {
+        wheelPanRafRef.current = null
+        const img = viewerImageRef.current
+        if (img) {
+          img.style.transform = `translate(${livePanRef.current.x}px, ${livePanRef.current.y}px)`
+        }
+      })
+    }
+    if (wheelPanQuietTimerRef.current !== null) {
+      window.clearTimeout(wheelPanQuietTimerRef.current)
+    }
+    wheelPanQuietTimerRef.current = window.setTimeout(() => {
+      wheelPanQuietTimerRef.current = null
+      setPicturePanIfChanged(livePanRef.current)
+    }, WHEEL_PAN_QUIET_MS)
   }
 
   function handleViewerPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
@@ -343,6 +435,9 @@ export function useViewerTransform({
             panY: livePanRef.current.y,
           }
           stage.classList.add('viewer-stage-dragging')
+          // The drag owns the pan from here: a pending wheel-pan quiet
+          // commit must not land mid-drag.
+          cancelPendingWheelPanQuiet()
           if (event.pointerType === 'mouse') {
             event.preventDefault()
           }
@@ -578,28 +673,66 @@ export function useViewerTransform({
 
   // The grab cursor is an affordance: it must only show while the image can
   // actually be panned, not on every stage.
-  useEffect(() => {
+  const updatePannableClass = useCallback(() => {
     const stage = viewerStageRef.current
     if (!stage) {
       return
     }
-    const update = () => {
-      const canPan = isPictureMode
-        ? true
-        : stage.scrollWidth > stage.clientWidth || stage.scrollHeight > stage.clientHeight
-      stage.classList.toggle('viewer-stage-pannable', canPan)
+    const canPan = pannableStateRef.current.isPictureMode
+      ? true
+      : stage.scrollWidth > stage.clientWidth || stage.scrollHeight > stage.clientHeight
+    stage.classList.toggle('viewer-stage-pannable', canPan)
+  }, [viewerStageRef])
+
+  const updateRenderedWidth = useCallback(() => {
+    const imageElement = viewerImageRef.current
+    if (imageElement && imageElement.naturalWidth > 0) {
+      renderedWidthRef.current = imageElement.getBoundingClientRect().width
     }
-    update()
-    window.addEventListener('resize', update)
-    return () => window.removeEventListener('resize', update)
-  }, [isPictureMode, fitMode, customZoomPercent, naturalImageSize, selectedPath, viewerStageRef])
+  }, [viewerImageRef, renderedWidthRef])
+
+  // Both resize listeners were bound per state change and re-read layout on
+  // every event. One listener, bound once, reads latest values from refs and
+  // re-runs the updates only when the stage geometry actually changed.
+  const handleWindowResize = useCallback(() => {
+    const stage = viewerStageRef.current
+    if (!stage) {
+      return
+    }
+    if (
+      stage.clientWidth === lastStageSizeRef.current.width &&
+      stage.clientHeight === lastStageSizeRef.current.height
+    ) {
+      return
+    }
+    lastStageSizeRef.current = { width: stage.clientWidth, height: stage.clientHeight }
+    updatePannableClass()
+    updateRenderedWidth()
+  }, [viewerStageRef, updatePannableClass, updateRenderedWidth])
+
+  useEffect(() => {
+    pannableStateRef.current.isPictureMode = isPictureMode
+    updatePannableClass()
+  }, [isPictureMode, fitMode, customZoomPercent, naturalImageSize, selectedPath, updatePannableClass])
+
+  useEffect(() => {
+    updateRenderedWidth()
+  }, [fitMode, customZoomPercent, selectedPath, updateRenderedWidth])
+
+  useEffect(() => {
+    window.addEventListener('resize', handleWindowResize)
+    return () => window.removeEventListener('resize', handleWindowResize)
+  }, [handleWindowResize])
 
   useEffect(() => cancelPendingPanRaf, [cancelPendingPanRaf])
   useEffect(() => cancelPendingDoubleClickScrollRaf, [cancelPendingDoubleClickScrollRaf])
+  useEffect(() => cancelPendingWheelPanQuiet, [cancelPendingWheelPanQuiet])
   useEffect(
     () => () => {
       if (zoomAnchorRafRef.current !== null) cancelAnimationFrame(zoomAnchorRafRef.current)
       if (zoomRafRef.current !== null) cancelAnimationFrame(zoomRafRef.current)
+      if (wheelZoomRafRef.current !== null) cancelAnimationFrame(wheelZoomRafRef.current)
+      if (wheelPanRafRef.current !== null) cancelAnimationFrame(wheelPanRafRef.current)
     },
     [],
   )
@@ -610,6 +743,7 @@ export function useViewerTransform({
   // geometry changes the pan is instead re-clamped by the effect below.
   useEffect(() => {
     cancelPendingPanRaf()
+    cancelPendingWheelPanQuiet()
     if (pendingPanRef.current !== null) {
       const nextPan = pendingPanRef.current
       pendingPanRef.current = null
@@ -618,21 +752,7 @@ export function useViewerTransform({
       return
     }
     setPicturePanIfChanged({ x: 0, y: 0 })
-  }, [selectedIndex, isPictureMode, fitMode, cancelPendingPanRaf, setPicturePanIfChanged])
-
-  // Recompute renderedWidthRef on window resize and fit mode changes
-  useEffect(() => {
-    const updateRenderedWidth = () => {
-      const imageElement = viewerImageRef.current
-      if (imageElement && imageElement.naturalWidth > 0) {
-        renderedWidthRef.current = imageElement.getBoundingClientRect().width
-      }
-    }
-
-    updateRenderedWidth()
-    window.addEventListener('resize', updateRenderedWidth)
-    return () => window.removeEventListener('resize', updateRenderedWidth)
-  }, [fitMode, customZoomPercent, selectedPath, viewerImageRef, renderedWidthRef])
+  }, [selectedIndex, isPictureMode, fitMode, cancelPendingPanRaf, cancelPendingWheelPanQuiet, setPicturePanIfChanged])
 
   useEffect(() => {
     if (!isPictureMode) {
@@ -648,6 +768,39 @@ export function useViewerTransform({
     setPicturePanIfChanged(getCurrentClampedPicturePan(livePanRef.current.x, livePanRef.current.y))
   }, [isPictureMode, selectedPath, viewerStageRef, getCurrentClampedPicturePan, setPicturePanIfChanged])
 
+  // Stable identities for the returned gesture handlers: App passes them to
+  // the memoized Viewer, and a fresh function per render would defeat the
+  // memo on every unrelated root re-render. The wrappers dispatch through a
+  // ref that the latest render keeps current.
+  const gestureHandlersRef = useRef({
+    onDoubleClick: handleViewerDoubleClick,
+    onPointerDown: handleViewerPointerDown,
+    onPointerMove: handleViewerPointerMove,
+    onPointerUp: handleViewerPointerUp,
+  })
+  useEffect(() => {
+    gestureHandlersRef.current = {
+      onDoubleClick: handleViewerDoubleClick,
+      onPointerDown: handleViewerPointerDown,
+      onPointerMove: handleViewerPointerMove,
+      onPointerUp: handleViewerPointerUp,
+    }
+  })
+
+  const stableGestureHandlers = useMemo(
+    () => ({
+      onDoubleClick: (event?: ReactMouseEvent<HTMLDivElement>) =>
+        gestureHandlersRef.current.onDoubleClick(event),
+      onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) =>
+        gestureHandlersRef.current.onPointerDown(event),
+      onPointerMove: (event: ReactPointerEvent<HTMLDivElement>) =>
+        gestureHandlersRef.current.onPointerMove(event),
+      onPointerUp: (event: ReactPointerEvent<HTMLDivElement>) =>
+        gestureHandlersRef.current.onPointerUp(event),
+    }),
+    [],
+  )
+
   return {
     fitMode,
     customZoomPercent,
@@ -656,10 +809,10 @@ export function useViewerTransform({
     setCustomZoomPercent,
     zoomIn,
     zoomOut,
-    onDoubleClick: handleViewerDoubleClick,
-    onPointerDown: handleViewerPointerDown,
-    onPointerMove: handleViewerPointerMove,
-    onPointerUp: handleViewerPointerUp,
-    onPointerCancel: handleViewerPointerUp,
+    onDoubleClick: stableGestureHandlers.onDoubleClick,
+    onPointerDown: stableGestureHandlers.onPointerDown,
+    onPointerMove: stableGestureHandlers.onPointerMove,
+    onPointerUp: stableGestureHandlers.onPointerUp,
+    onPointerCancel: stableGestureHandlers.onPointerUp,
   }
 }

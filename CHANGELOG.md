@@ -5,6 +5,64 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.1] - 2026-12-31
+
+Review-driven performance pass across the renderer, the Electron main process, and
+packaging. Numbers below are measured on the benchmark album (`bench-data/album`,
+1000 images) and the packaged Windows x64 build unless noted.
+
+### Performance
+
+**Renderer — interaction latency**
+- Ctrl+wheel zoom and picture-mode wheel pan now commit at most once per frame
+  (rAF-coalesced, mirroring pinch) instead of per event; the zoom-anchor rects are
+  read before the commit so they no longer force layout after a style write.
+- The filename filter is deferred (`useDeferredValue`): the input stays synchronous
+  while the list re-filters at low priority; per-item name lowercasing is hoisted.
+- `Viewer`, `Sidebar`, and `ExifPanel` are memoized against stable gesture-handler
+  identities; cursor-hide, mode-exit, and drag-over flags moved off root state to
+  direct DOM writes, so high-frequency UI no longer reconciles the whole tree.
+- The sorted-order cache now covers every sort field — non-name sorts stop re-running
+  an O(N log N) sort on each streamed metadata batch.
+- Sidebar resize is rAF-batched and preference writes are debounced (300 ms trailing);
+  preview warming waits for the metadata stream to settle instead of walking
+  placeholder-heavy lists mid-stream.
+
+**Main process — startup**
+- `sharp` and `exifr` are lazy-loaded on first use instead of at boot, and the window
+  uses `show: false` + `ready-to-show`. Cold start (bench:startup, 5 runs): total
+  median **1253.4 ms → 615.2 ms (−50.9%)**, p95 **1557.8 ms → 676.5 ms (−56.6%)**;
+  ready→first-image **776.6 ms → 358 ms (−53.9%)**.
+
+**Packaging**
+- `react`, `react-dom`, and `lucide-react` moved to devDependencies (renderer-only,
+  inlined by Vite): `app.asar` **30.34 MB → 2.50 MB (−92%)**.
+- Locale packs pruned to `en-US` only: **41.6 MB → 0.48 MB**. `asarUnpack` narrowed
+  to `@img/sharp-win32-x64`. Installer **80.36 MB**.
+
+**Measured end-to-end (bench:e2e, 20 navigations)**
+- First image **862 ms → 662 ms (−23.3%)**; navigation mean **90.7 ms → 75.7 ms
+  (−16.5%)**, p50 61 ms. Main-process RSS peak rose 513.5 MB → 699.9 MB (+36.3%) as
+  the lazy-loaded libvips stays resident after first decode — a deliberate
+  startup-for-steady-state tradeoff, flagged for the record.
+- Installed-binary smoke test: first image renders, warm navigation flips in
+  single-digit ms, and the EXIF/ICC probe confirms `sharp` runs inside the packaged
+  `asarUnpack` (no `nativeImage` fallback).
+
+### Added
+- `bench:startup` cold-start benchmark (spawn → ready-to-show → first image, N runs,
+  median/p95) and memory sampling in `bench:e2e`; bench freshness guard, a recorded
+  results file, and a mixed-format album; a packaged-app CI job that launches the
+  built exe.
+
+### Changed
+- `shipcheck.cjs` relocated from gitignored `bench-data/` to `scripts/` with
+  env-var-driven paths, and hardened: it now picks the first *image* in the album
+  (a stray `Thumbs.db` previously sorted first and left the viewer empty), polls for
+  the CDP page target, and waits for the first image before asserting.
+- `eslint` enforces `no-console` (error/warn allowed) in prod code; tsconfig uses
+  `moduleResolution: "Bundler"` and incremental Electron builds.
+
 ## [1.7.0] - 2026-12-27
 
 UI/UX responsiveness and workflow pass: WCAG AA contrast and stacked notifications; immersion affordances, cursor-anchored zoom, and load cancellation; multi-select batch operations, breadcrumb navigation, path suggestions, and compact toolbar overflow.

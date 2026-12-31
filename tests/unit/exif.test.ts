@@ -3,7 +3,23 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import sharp from 'sharp'
-import { readExifMetadata } from '../../electron/exif.js'
+import { getExifr, readExifMetadata } from '../../electron/exif.js'
+
+describe('lazy exifr loading', () => {
+  // Ordered first on purpose: the rejection test must run before any real
+  // exifr load populates the module-level cache.
+  it('rejects cleanly when the dynamic import fails and does not cache the failure', async () => {
+    const error = new Error('exifr bundle missing')
+    await expect(getExifr(() => Promise.reject(error))).rejects.toBe(error)
+
+    const exifr = await getExifr()
+    expect(typeof exifr.parse).toBe('function')
+  })
+
+  it('caches the loaded module and shares one instance between callers', async () => {
+    expect(await getExifr()).toBe(await getExifr())
+  })
+})
 
 describe('readExifMetadata', () => {
   let tempDir: string

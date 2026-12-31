@@ -1,10 +1,16 @@
 // Baseline benchmark: full-original decode latency in the renderer — the
 // dominant cost of "next photo" navigation today.
 // Run with: electron scripts/bench/bench-decode.cjs <album-dir> [count]
-const { app, BrowserWindow, net, protocol } = require('electron')
-const fs = require('node:fs')
+const electronApi = require('electron')
+if (!electronApi.app) {
+  console.error('ELECTRON_RUN_AS_NODE is set in the environment — electron ran as plain node.')
+  console.error('Unset ELECTRON_RUN_AS_NODE and re-run (the bench must run as the Electron main process).')
+  process.exit(1)
+}
+const { app, BrowserWindow, net, protocol } = electronApi
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
+const { listAlbumFiles, recordResult } = require('./bench-common.cjs')
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'pbimg', privileges: { standard: true, secure: true, stream: true } },
@@ -33,10 +39,9 @@ async function main() {
     }
   })
 
-  const files = fs.readdirSync(albumDir)
-    .filter((f) => f.toLowerCase().endsWith('.jpg'))
-    .slice(0, count)
-    .map((f) => path.join(albumDir, f))
+  // E-20: format-agnostic album listing (no dist-electron imports here — this
+  // bench registers its own pbimg protocol — so no freshness guard applies).
+  const files = listAlbumFiles(albumDir).slice(0, count)
 
   console.log('=== Baseline: full-original decode (next-photo cost) ===')
   console.log(`Album: ${albumDir}, benchmarking ${files.length} files`)
@@ -106,6 +111,10 @@ async function main() {
   const warmValid = warm.filter((t) => t >= 0)
   const warmMean = warmValid.reduce((a, b) => a + b, 0) / warmValid.length
   console.log(`  re-decode of just-decoded image: ${warmMean.toFixed(0)}ms (Chromium does NOT cache the decoded bitmap across Image objects)`)
+
+  recordResult('decode.mean-ms', Number((total / valid.length).toFixed(1)), 'ms', { album: albumDir, files: valid.length })
+  recordResult('decode.p50-ms', Number(p50.toFixed(1)), 'ms', { album: albumDir })
+  recordResult('decode.p95-ms', Number(p95.toFixed(1)), 'ms', { album: albumDir })
 
   win.close()
   app.exit(0)

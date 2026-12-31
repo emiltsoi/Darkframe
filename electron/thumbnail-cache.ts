@@ -1,9 +1,42 @@
 import { app, nativeImage } from 'electron'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import sharp from 'sharp'
 import { getContentCacheKey, readCachedFile, writeCachedFile } from './disk-cache.js'
 import { mapWithConcurrency, normaliseCachePath } from './utils.js'
+
+// Lazy sharp loader. sharp's native libvips stack is the single biggest
+// main-process startup cost (~18 MB DLL plus bindings), and nothing needs it
+// until the first thumbnail/preview decode or clipboard copy — so the module
+// is dynamically imported on first use and the resolved factory cached. A
+// failed load is deliberately not memoised: a transient failure (locked DLL,
+// antivirus scan) must not poison every later decode, so the next request
+// retries. `loader` is a test seam for the rejection path.
+export type SharpModule = typeof import('sharp')
+export type SharpFactory = SharpModule['default']
+export type SharpLoader = () => Promise<SharpFactory>
+
+let cachedSharp: SharpFactory | null = null
+let pendingSharp: Promise<SharpFactory> | null = null
+
+export function getSharp(loader: SharpLoader = async () => (await import('sharp')).default): Promise<SharpFactory> {
+  if (cachedSharp) {
+    return Promise.resolve(cachedSharp)
+  }
+  if (!pendingSharp) {
+    pendingSharp = loader().then(
+      (sharp) => {
+        cachedSharp = sharp
+        pendingSharp = null
+        return sharp
+      },
+      (error: unknown) => {
+        pendingSharp = null
+        throw error
+      },
+    )
+  }
+  return pendingSharp
+}
 
 // Thumbnails are generated at one canonical size regardless of the size
 // selected in the UI: the browser scales them down losslessly, and a single
@@ -19,20 +52,23 @@ const inflightThumbnails = new Map<string, Promise<Buffer>>()
 
 // Returns the JPEG bytes for a thumbnail of `filePath`, reading from the
 // on-disk cache when possible and writing through on a miss.
-export function getThumbnailJpeg(filePath: string): Promise<Buffer> {
+export function getThumbnailJpeg(
+  filePath: string,
+  loadSharp: SharpLoader = getSharp,
+): Promise<Buffer> {
   const key = normaliseCachePath(filePath)
   const inflight = inflightThumbnails.get(key)
   if (inflight) {
     return inflight
   }
-  const generation = generateThumbnailJpeg(filePath).finally(() => {
+  const generation = generateThumbnailJpeg(filePath, loadSharp).finally(() => {
     inflightThumbnails.delete(key)
   })
   inflightThumbnails.set(key, generation)
   return generation
 }
 
-async function generateThumbnailJpeg(filePath: string): Promise<Buffer> {
+async function generateThumbnailJpeg(filePath: string, loadSharp: SharpLoader): Promise<Buffer> {
   const stats = await fs.stat(filePath)
   const cacheKey = getThumbnailCacheKey(filePath, stats.mtimeMs, stats.size)
 
@@ -42,6 +78,7 @@ async function generateThumbnailJpeg(filePath: string): Promise<Buffer> {
   }
 
   try {
+    const sharp = await loadSharp()
     const jpeg = await sharp(filePath)
       .rotate()
       .resize(THUMBNAIL_CANONICAL_WIDTH, THUMBNAIL_CANONICAL_HEIGHT, { fit: 'inside', withoutEnlargement: true })

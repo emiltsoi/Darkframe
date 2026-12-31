@@ -164,6 +164,31 @@ describe('preview cache', () => {
       await expect(getPreviewJpeg('/img/empty.svg')).resolves.toBeNull()
     })
 
+    it('falls back to nativeImage when the lazy sharp load rejects', async () => {
+      const jpeg = Buffer.from('fallback-preview')
+      const toJPEG = vi.fn(() => jpeg)
+      mockFs.stat.mockResolvedValue({ mtimeMs: 1000, size: 2048 } as never)
+      mockFs.readFile.mockRejectedValue(new Error('ENOENT'))
+      mockCreateThumbnailFromPath.mockResolvedValue({
+        toJPEG,
+        isEmpty: () => false,
+        getSize: () => ({ width: 2560, height: 1707 }),
+        resize: vi.fn(() => ({ toJPEG: vi.fn(() => Buffer.from('thumb')), isEmpty: () => false })),
+      } as never)
+      mockFs.mkdir.mockResolvedValue(undefined)
+      mockFs.writeFile.mockResolvedValue(undefined)
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+      const result = await getPreviewJpeg('/img/a.jpg', () => Promise.reject(new Error('load exploded')))
+
+      expect(result).toBe(jpeg)
+      expect(mockCreateThumbnailFromPath).toHaveBeenCalledWith('/img/a.jpg', {
+        width: PREVIEW_LONG_EDGE,
+        height: PREVIEW_LONG_EDGE,
+      })
+      warnSpy.mockRestore()
+    })
+
     it('jointly derives the filmstrip thumbnail from the same decode', async () => {
       const resize = vi.fn(() => ({
         toJPEG: vi.fn(() => Buffer.from('thumb-bytes')),

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { compareValues, sortImages } from '../../src/utils/sort'
+import { compareValues, sortImages, getSortKey, buildSortedOrderCache, reuseCachedSortOrder } from '../../src/utils/sort'
 import type { ImageItem } from '../../src/types'
 
 function makeImage(overrides: Partial<ImageItem> = {}): ImageItem {
@@ -140,5 +140,63 @@ describe('sortImages', () => {
     ]
     const sorted = sortImages(images, 'modified', 'asc')
     expect(sorted.map((i) => i.name)).toEqual(['a.jpg', 'b.jpg', 'c.jpg'])
+  })
+})
+
+describe('sorted-order cache', () => {
+  const images = [
+    makeImage({ path: '/a.jpg', name: 'a.jpg', size: 3000 }),
+    makeImage({ path: '/b.jpg', name: 'b.jpg', size: 1000 }),
+    makeImage({ path: '/c.jpg', name: 'c.jpg', size: 2000 }),
+  ]
+
+  it('getSortKey reads the field-specific key', () => {
+    expect(getSortKey(makeImage({ name: 'x.jpg' }), 'name')).toBe('x.jpg')
+    expect(getSortKey(makeImage({ size: 5 }), 'size')).toBe(5)
+    expect(getSortKey(makeImage({ modifiedTime: 7 }), 'modified')).toBe(7)
+    expect(getSortKey(makeImage({ resolution: 9 }), 'resolution')).toBe(9)
+  })
+
+  it('reuses the cached order when the sort keys are unchanged', () => {
+    const sorted = sortImages(images, 'size', 'asc')
+    const cache = buildSortedOrderCache(sorted, 'size', 'asc')
+    // A metadata batch replaces every item object but leaves the size keys
+    // untouched — the cached order stays valid.
+    const batched = images.map((image) => ({ ...image, modifiedTime: image.modifiedTime + 1 }))
+    const reused = reuseCachedSortOrder(cache, batched, 'size', 'asc')
+    expect(reused?.map((i) => i.path)).toEqual(['/b.jpg', '/c.jpg', '/a.jpg'])
+    // The reused slots hold the NEW objects, not the stale ones.
+    expect(reused?.[0]).toBe(batched[1])
+  })
+
+  it('rejects the cache when a sort key changed', () => {
+    const sorted = sortImages(images, 'size', 'asc')
+    const cache = buildSortedOrderCache(sorted, 'size', 'asc')
+    const resized = images.map((image) =>
+      image.path === '/a.jpg' ? { ...image, size: 100 } : image,
+    )
+    expect(reuseCachedSortOrder(cache, resized, 'size', 'asc')).toBeNull()
+  })
+
+  it('rejects the cache on a field or direction change', () => {
+    const sorted = sortImages(images, 'size', 'asc')
+    const cache = buildSortedOrderCache(sorted, 'size', 'asc')
+    expect(reuseCachedSortOrder(cache, images, 'name', 'asc')).toBeNull()
+    expect(reuseCachedSortOrder(cache, images, 'size', 'desc')).toBeNull()
+  })
+
+  it('rejects the cache when the path set changed', () => {
+    const sorted = sortImages(images, 'size', 'asc')
+    const cache = buildSortedOrderCache(sorted, 'size', 'asc')
+    expect(reuseCachedSortOrder(cache, images.slice(0, 2), 'size', 'asc')).toBeNull()
+    expect(reuseCachedSortOrder(cache, [...images, makeImage({ path: '/d.jpg' })], 'size', 'asc')).toBeNull()
+  })
+
+  it('reuses a name-sort cache across metadata batches', () => {
+    const sorted = sortImages(images, 'name', 'asc')
+    const cache = buildSortedOrderCache(sorted, 'name', 'asc')
+    const batched = images.map((image) => ({ ...image, size: image.size + 1 }))
+    const reused = reuseCachedSortOrder(cache, batched, 'name', 'asc')
+    expect(reused?.map((i) => i.path)).toEqual(['/a.jpg', '/b.jpg', '/c.jpg'])
   })
 })

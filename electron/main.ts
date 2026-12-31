@@ -2,11 +2,10 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, proto
 import { promises as fs, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import sharp from 'sharp'
 import type { DirectoryLoadResult, TagIndex } from './types.js'
 import { IMAGE_PICKER_EXTENSIONS, findImageFileInArgs, isImageFile } from './file-types.js'
 import { loadImageDimensions, loadMetadata, scanDirectory } from './scan.js'
-import { cleanupThumbnailCache, getThumbnailJpeg, readThumbnailByIdentity } from './thumbnail-cache.js'
+import { cleanupThumbnailCache, getSharp, getThumbnailJpeg, readThumbnailByIdentity } from './thumbnail-cache.js'
 import { flushMetadataCache, hasPendingMetadataFlush, initMetadataCache } from './metadata-cache.js'
 import { cleanupPreviewCache, getPreviewJpeg, hasPreviewByIdentity, readPreviewByIdentity } from './preview-cache.js'
 import { createPreviewWarmer } from './warming.js'
@@ -17,7 +16,6 @@ import { createDirectoryWatcher } from './watcher.js'
 import { createPbimgHandler, createPbthumbHandler, createPbprevHandler } from './protocols.js'
 import { mergeTagsIntoIndex } from './tags-write.js'
 import { writeFileAtomic } from './fs-utils.js'
-import { readExifMetadata } from './exif.js'
 import { renameImageFile, trashImageFile } from './file-ops.js'
 
 let mainWindow: BrowserWindow | null = null
@@ -108,6 +106,9 @@ function createWindow() {
     minHeight: 640,
     backgroundColor: '#0b0c0e',
     autoHideMenuBar: true,
+    // Hidden until the first frame is painted — see the ready-to-show
+    // handler below. Avoids the white flash of a visible empty window.
+    show: false,
     ...(process.platform === 'win32'
       ? {
           titleBarStyle: 'hidden' as const,
@@ -127,6 +128,10 @@ function createWindow() {
   })
   mainWindow = win
   installWebContentsGuards(win)
+
+  win.once('ready-to-show', () => {
+    win.show()
+  })
 
   if (windowState.isMaximized) {
     win.maximize()
@@ -334,9 +339,15 @@ if (!gotTheLock) {
       return loadImageDimensions(paths.filter((p) => typeof p === 'string' && isImageFile(p)))
     })
 
-    ipcMain.handle('file:read-exif', (_event, filePath: unknown) =>
-      typeof filePath === 'string' && isImageFile(filePath) ? readExifMetadata(filePath) : null,
-    )
+    // exifr (1.17 MB) loads on the first EXIF request, not at startup: the
+    // handler dynamic-imports the module on demand.
+    ipcMain.handle('file:read-exif', async (_event, filePath: unknown) => {
+      if (typeof filePath !== 'string' || !isImageFile(filePath)) {
+        return null
+      }
+      const { readExifMetadata } = await import('./exif.js')
+      return readExifMetadata(filePath)
+    })
 
     ipcMain.handle('file:copy-path', (_event, filePath: unknown) => {
       if (typeof filePath === 'string' && filePath) {
@@ -354,6 +365,8 @@ if (!gotTheLock) {
       // photos sideways; rotate via sharp first, falling back to nativeImage
       // for formats libvips doesn't load (e.g. BMP).
       try {
+        // Lazy: sharp's libvips stack must not load until the first copy.
+        const sharp = await getSharp()
         const png = await sharp(filePath).rotate().png().toBuffer()
         if (png.length > 0) {
           const rotated = nativeImage.createFromBuffer(png)

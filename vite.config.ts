@@ -5,6 +5,11 @@ import react from '@vitejs/plugin-react'
 export default defineConfig({
   base: './',
   plugins: [react()],
+  build: {
+    // Electron 35 ships Chromium 132 — matching the target lets Vite skip
+    // transpiling syntax the runtime already understands.
+    target: 'chrome132',
+  },
   server: {
     host: '127.0.0.1',
     port: 5173,

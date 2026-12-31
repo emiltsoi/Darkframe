@@ -1,6 +1,6 @@
 {
   "name": "picture-browser",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "A fast desktop image viewer built with Electron, React, and TypeScript",
   "author": "Emil Tsoi",
   "private": true,
@@ -23,6 +23,7 @@
     "bench:thumbs": "electron scripts/bench/bench-thumbs.cjs bench-data/album",
     "bench:decode": "electron scripts/bench/bench-decode.cjs bench-data/album",
     "bench:e2e": "node scripts/bench/bench-e2e.mjs",
+    "bench:startup": "node scripts/bench-startup.mjs",
     "dist:win": "npm run build && electron-builder --win nsis --x64",
     "dist:mac": "npm run build && electron-builder --mac dmg --x64",
     "dist:linux": "npm run build && electron-builder --linux AppImage deb --x64",
@@ -31,9 +32,6 @@
   "dependencies": {
     "exifr": "^7.1.3",
     "image-size": "1.2.1",
-    "lucide-react": "^1.96.0",
-    "react": "18.3.1",
-    "react-dom": "18.3.1",
     "sharp": "^0.35.6"
   },
   "devDependencies": {
@@ -45,7 +43,6 @@
     "@types/react-dom": "18.3.7",
     "@vitejs/plugin-react": "4.4.1",
     "@vitest/coverage-v8": "^4.1.12",
-    "@vitest/ui": "^4.1.7",
     "concurrently": "9.1.2",
     "cross-env": "7.0.3",
     "electron": "35.2.0",
@@ -55,6 +52,9 @@
     "eslint-plugin-react-refresh": "0.4.26",
     "globals": "16.5.0",
     "happy-dom": "^20.11.1",
+    "lucide-react": "^1.96.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
     "typescript": "5.8.3",
     "typescript-eslint": "8.70.0",
     "vite": "6.3.5",
@@ -72,9 +72,9 @@
       "dist-electron/**/*",
       "package.json"
     ],
+    "afterPack": "./scripts/after-pack.cjs",
     "asarUnpack": [
-      "node_modules/sharp/**/*",
-      "node_modules/@img/**/*"
+      "node_modules/@img/sharp-win32-x64/**"
     ],
     "win": {
       "target": [

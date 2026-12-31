@@ -1,10 +1,11 @@
 import { app, nativeImage } from 'electron'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import sharp from 'sharp'
 import { getContentCacheKey, readCachedFile, writeCachedFile } from './disk-cache.js'
 import { mapWithConcurrency, normaliseCachePath } from './utils.js'
 import {
+  getSharp,
+  type SharpLoader,
   THUMBNAIL_CANONICAL_HEIGHT,
   THUMBNAIL_CANONICAL_WIDTH,
   writeCachedThumbnail,
@@ -127,20 +128,23 @@ const inflightGenerations = new Map<string, Promise<Buffer | null>>()
 // (undecodable, or a format Chromium can't rasterize). Callers fall back to
 // streaming the original. Box scaling in createThumbnailFromPath preserves
 // aspect ratio, so passing a square box puts PREVIEW_LONG_EDGE on the long edge.
-export function getPreviewJpeg(filePath: string): Promise<Buffer | null> {
+export function getPreviewJpeg(
+  filePath: string,
+  loadSharp: SharpLoader = getSharp,
+): Promise<Buffer | null> {
   const key = normaliseCachePath(filePath)
   const inflight = inflightGenerations.get(key)
   if (inflight) {
     return inflight
   }
-  const generation = generatePreviewJpeg(filePath).finally(() => {
+  const generation = generatePreviewJpeg(filePath, loadSharp).finally(() => {
     inflightGenerations.delete(key)
   })
   inflightGenerations.set(key, generation)
   return generation
 }
 
-async function generatePreviewJpeg(filePath: string): Promise<Buffer | null> {
+async function generatePreviewJpeg(filePath: string, loadSharp: SharpLoader): Promise<Buffer | null> {
   let stats
   try {
     stats = await fs.stat(filePath)
@@ -155,6 +159,7 @@ async function generatePreviewJpeg(filePath: string): Promise<Buffer | null> {
   }
 
   try {
+    const sharp = await loadSharp()
     const jpeg = await sharp(filePath)
       .rotate()
       .resize(PREVIEW_LONG_EDGE, PREVIEW_LONG_EDGE, { fit: 'inside', withoutEnlargement: true })

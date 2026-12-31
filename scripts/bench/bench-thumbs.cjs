@@ -1,8 +1,15 @@
 // Baseline benchmark: thumbnail generation, cold and warm cache.
 // Run with: electron scripts/bench/bench-thumbs.cjs <album-dir> [count]
-const { app } = require('electron')
+const electronApi = require('electron')
+if (!electronApi.app) {
+  console.error('ELECTRON_RUN_AS_NODE is set in the environment — electron ran as plain node.')
+  console.error('Unset ELECTRON_RUN_AS_NODE and re-run (the bench must run as the Electron main process).')
+  process.exit(1)
+}
+const { app } = electronApi
 const fs = require('node:fs')
 const path = require('node:path')
+const { assertDistElectronFresh, listAlbumFiles, recordResult } = require('./bench-common.cjs')
 
 function fmt(ms) {
   return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${ms.toFixed(0)}ms`
@@ -20,10 +27,10 @@ async function main() {
 
   const { getThumbnailJpeg, getThumbnailCacheDir } = await import('../../dist-electron/thumbnail-cache.js')
 
-  const files = fs.readdirSync(albumDir)
-    .filter((f) => f.toLowerCase().endsWith('.jpg'))
-    .slice(0, count)
-    .map((f) => path.join(albumDir, f))
+  // E-20 freshness guard + format-agnostic album listing (the mixed-format
+  // album from generate-dataset --formats benches through the same path).
+  assertDistElectronFresh(['dist-electron/thumbnail-cache.js'], app)
+  const files = listAlbumFiles(albumDir).slice(0, count)
 
   console.log('=== Baseline: thumbnails ===')
   console.log(`Album: ${albumDir}, benchmarking ${files.length} files`)
@@ -62,6 +69,10 @@ async function main() {
   }
   const warmMs = performance.now() - warmStart
   console.log(`Warm cache per-file: ${(warmMs / 20).toFixed(1)}ms`)
+
+  recordResult('thumbs.cold-single-ms', Number(singleMs.toFixed(1)), 'ms', { album: albumDir })
+  recordResult('thumbs.cold-pipeline-ms-per-file', Number((coldMs / coldFiles).toFixed(1)), 'ms', { album: albumDir, files: coldFiles })
+  recordResult('thumbs.warm-ms-per-file', Number((warmMs / 20).toFixed(1)), 'ms', { album: albumDir })
 
   app.exit(0)
 }

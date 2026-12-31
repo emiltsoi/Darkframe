@@ -7,6 +7,7 @@ import sharp from 'sharp'
 import {
   getThumbnailCacheDir,
   getThumbnailCacheKey,
+  getSharp,
   readCachedThumbnail,
   writeCachedThumbnail,
   cleanupThumbnailCache,
@@ -53,6 +54,25 @@ describe('Thumbnail Cache', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockGetPath.mockReturnValue('/mock/userdata')
+  })
+
+  // Ordered first on purpose: the getSharp-level tests below must run before
+  // any real sharp load populates the module-level cache.
+  describe('lazy sharp loading', () => {
+    it('rejects cleanly when the dynamic import fails and does not cache the failure', async () => {
+      const error = new Error('libvips DLL missing')
+      await expect(getSharp(() => Promise.reject(error))).rejects.toBe(error)
+
+      // The failure was not memoised — the next call loads for real.
+      const sharpFactory = await getSharp()
+      expect(typeof sharpFactory).toBe('function')
+    })
+
+    it('caches the loaded module and shares one instance between callers', async () => {
+      const first = await getSharp()
+      const second = await getSharp()
+      expect(first).toBe(second)
+    })
   })
 
   describe('getThumbnailCacheDir', () => {
@@ -304,6 +324,32 @@ describe('Thumbnail Cache', () => {
 
       await expect(cleanupThumbnailCache()).resolves.toBeUndefined()
       expect(mockFs.unlink).not.toHaveBeenCalled()
+    })
+  })
+
+  // Runs last on purpose: the fallback path fire-and-forgets a cache write,
+  // and disk-cache memoises the first successful mkdir per directory — any
+  // earlier write would hide the mkdir call the atomic-write test asserts.
+  describe('lazy sharp fallback', () => {
+    it('falls back to nativeImage when the lazy sharp load rejects', async () => {
+      const jpeg = Buffer.from('fallback-jpeg')
+      const toJPEG = vi.fn(() => jpeg)
+      mockFs.stat.mockResolvedValue({ mtimeMs: 1234567890, size: 1024 } as never)
+      mockFs.readFile.mockRejectedValue(new Error('ENOENT'))
+      mockCreateThumbnailFromPath.mockResolvedValue({ toJPEG, isEmpty: () => false } as never)
+      mockFs.mkdir.mockResolvedValue(undefined)
+      mockFs.writeFile.mockResolvedValue(undefined)
+      mockFs.rename.mockResolvedValue(undefined)
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+      const result = await getThumbnailJpeg('/img/photo.jpg', () => Promise.reject(new Error('load exploded')))
+
+      expect(result).toBe(jpeg)
+      expect(mockCreateThumbnailFromPath).toHaveBeenCalledWith('/img/photo.jpg', {
+        width: THUMBNAIL_CANONICAL_WIDTH,
+        height: THUMBNAIL_CANONICAL_HEIGHT,
+      })
+      warnSpy.mockRestore()
     })
   })
 })

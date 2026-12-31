@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { Info, X } from 'lucide-react'
 import type { ExifMetadata, ImageItem } from '../types'
 import {
@@ -28,7 +29,7 @@ function formatDateTaken(value: string): string {
   return parsed.toLocaleString()
 }
 
-export default function ExifPanel({
+function ExifPanel({
   image,
   exif,
   isLoading = false,
@@ -159,3 +160,8 @@ export default function ExifPanel({
     </aside>
   )
 }
+
+// Memoized: the Viewer re-renders for its own state (stage size, checkerboard)
+// far more often than the EXIF inputs change, and its props are stable across
+// those renders.
+export default memo(ExifPanel)

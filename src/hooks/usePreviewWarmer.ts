@@ -10,6 +10,13 @@ import { previewWarmOrder } from '../utils/warm-order'
  * electron/warming.ts for why. Each position change sends a fresh list, which
  * atomically supersedes the previous walk there, so warming always follows
  * the user and no cancellation bookkeeping is needed here.
+ *
+ * The effect keys on a cheap content signature — position, list length, the
+ * pending-metadata count, and the size/modifiedTime sums — instead of the
+ * `images` array identity: a metadata batch replaces every item object, and
+ * re-running the full candidate walk plus signature join per batch was the
+ * churn. While the metadata stream is in flight the warmer skips entirely;
+ * the settled state re-triggers it.
  */
 export function usePreviewWarmer(images: ImageItem[], selectedIndex: number | null): void {
   const lastSignatureRef = useRef('')
@@ -35,6 +42,32 @@ export function usePreviewWarmer(images: ImageItem[], selectedIndex: number | nu
       return
     }
 
+    // Cheap signature: O(N) simple arithmetic, no sorting and no per-item
+    // string join. Rebuilt per effect run, but the gate below makes the heavy
+    // candidate work run only when the signature actually changed.
+    let pending = 0
+    let sizeSum = 0
+    let modifiedSum = 0
+    for (const image of images) {
+      if (image.metadataPending === true) {
+        pending += 1
+      }
+      sizeSum += image.size
+      modifiedSum += image.modifiedTime
+    }
+    const signature = `${selectedIndex}|${images.length}|${pending}|${sizeSum}|${modifiedSum}`
+
+    // The metadata stream is in flight: warming now would ship placeholder
+    // URLs and re-walk on every batch. Skip; the settled state re-triggers.
+    if (pending > 0) {
+      return
+    }
+
+    if (signature === lastSignatureRef.current) {
+      return
+    }
+    lastSignatureRef.current = signature
+
     const candidates = previewWarmOrder(images, selectedIndex).filter(
       (image) => !(image.modifiedTime === 0 && image.size === 0),
     )
@@ -46,14 +79,6 @@ export function usePreviewWarmer(images: ImageItem[], selectedIndex: number | nu
       }
       return
     }
-
-    const signature = candidates
-      .map((image) => `${image.path}\0${image.modifiedTime}\0${image.size}`)
-      .join('\n')
-    if (signature === lastSignatureRef.current) {
-      return
-    }
-    lastSignatureRef.current = signature
 
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current)

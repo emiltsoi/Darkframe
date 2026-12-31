@@ -126,28 +126,55 @@
   --color-overlay-backdrop: rgba(14, 16, 19, 0.65);
 }
 
-/* Custom thin scrollbars */
 * {
   box-sizing: border-box;
+}
+
+/* Custom thin scrollbars, scoped to the real scroll containers (R3-12d).
+   A universal `*` selector made every element a scrollbar-style candidate;
+   scoping keeps style recalc and scrollbar paint off the ~10k non-scrolling
+   nodes of a large album. The picture-mode stage and .viewer-tags keep their
+   own scrollbar-hiding rules further down. */
+.thumbnail-list,
+.viewer-stage,
+.exif-panel-body,
+.help-dialog,
+.tag-filter-list {
   scrollbar-width: thin;
   scrollbar-color: var(--color-scrollbar-thumb) transparent;
 }
 
-*::-webkit-scrollbar {
+.thumbnail-list::-webkit-scrollbar,
+.viewer-stage::-webkit-scrollbar,
+.exif-panel-body::-webkit-scrollbar,
+.help-dialog::-webkit-scrollbar,
+.tag-filter-list::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
-*::-webkit-scrollbar-track {
+.thumbnail-list::-webkit-scrollbar-track,
+.viewer-stage::-webkit-scrollbar-track,
+.exif-panel-body::-webkit-scrollbar-track,
+.help-dialog::-webkit-scrollbar-track,
+.tag-filter-list::-webkit-scrollbar-track {
   background: transparent;
 }
 
-*::-webkit-scrollbar-thumb {
+.thumbnail-list::-webkit-scrollbar-thumb,
+.viewer-stage::-webkit-scrollbar-thumb,
+.exif-panel-body::-webkit-scrollbar-thumb,
+.help-dialog::-webkit-scrollbar-thumb,
+.tag-filter-list::-webkit-scrollbar-thumb {
   background: var(--color-scrollbar-thumb);
   border-radius: var(--radius-pill);
 }
 
-*::-webkit-scrollbar-thumb:hover {
+.thumbnail-list::-webkit-scrollbar-thumb:hover,
+.viewer-stage::-webkit-scrollbar-thumb:hover,
+.exif-panel-body::-webkit-scrollbar-thumb:hover,
+.help-dialog::-webkit-scrollbar-thumb:hover,
+.tag-filter-list::-webkit-scrollbar-thumb:hover {
   background: var(--color-scrollbar-thumb-hover);
 }
 
@@ -1041,6 +1068,30 @@ html[data-platform="windows"] .titlebar {
   height: fit-content;
   flex: 0 0 auto;
   position: relative;
+  /* Stacking context so the shadow underlay's z-index:-1 stays inside the
+     canvas instead of escaping behind the panel background. */
+  isolation: isolate;
+}
+
+/* Image shadow underlay (R3-9): the 48px-blur shadow used to hang off
+   .viewer-image itself, so every image swap and decode repaint re-rasterised
+   it together with the photo. A pseudo-element on the canvas paints the same
+   shadow once per canvas box — the canvas hugs the image in every fit mode,
+   and in fit-screen both boxes are the stage rectangle, so the visual result
+   is identical while navigation no longer repaints the shadow. */
+.viewer-canvas:has(.viewer-image)::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-md);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+  z-index: -1;
+}
+
+/* Picture mode is edge-to-edge on black: no shadow, underlay included. */
+.viewer-canvas-picture-mode::before {
+  box-shadow: none;
 }
 
 .viewer-canvas-fit-screen {
@@ -1087,7 +1138,6 @@ html[data-platform="windows"] .titlebar {
   display: block;
   flex: 0 0 auto;
   border-radius: var(--radius-md);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35);
   background: transparent;
   -webkit-user-drag: none;
   user-select: none;
@@ -1136,7 +1186,6 @@ html[data-platform="windows"] .titlebar {
 
 .viewer-image-picture-mode {
   border-radius: 0;
-  box-shadow: none;
   background: #000000;
 }
 
@@ -1193,8 +1242,6 @@ html[data-platform="windows"] .titlebar {
   border-radius: var(--radius-lg);
   border: 1px solid var(--color-border-default);
   background: var(--color-hud-bg);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   color: var(--color-text-primary);
   opacity: 0;
   transition: opacity var(--transition-fast), background-color var(--transition-fast), border-color var(--transition-fast);
@@ -1212,10 +1259,17 @@ html[data-platform="windows"] .titlebar {
 .viewer-stage:hover .viewer-nav-chevron:not(:disabled),
 .viewer-nav-chevron:focus-visible {
   opacity: 0.85;
+  /* Blur only while the chevron is visible (R3-8): at rest the element sits
+     at opacity 0 over the image stage, but Chromium still composites the
+     backdrop blur for an invisible element on every image transform. */
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
 .viewer-stage:hover .viewer-nav-chevron:disabled {
   opacity: 0.25;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
 .viewer-nav-chevron:hover:not(:disabled) {
@@ -1237,10 +1291,14 @@ html[data-platform="windows"] .titlebar {
 @media (pointer: coarse) {
   .viewer-nav-chevron {
     opacity: 0.85;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
   }
 }
 
-/* Floating Frosted-Glass Zoom HUD Pill */
+/* Floating Zoom HUD Pill — solid --color-hud-bg (78-82% opaque) instead of
+   backdrop-filter (R3-8): the HUD is always mounted over the image stage, and
+   the blur forced a backdrop composite on every image transform. */
 .viewer-zoom-hud {
   position: absolute;
   right: 16px;
@@ -1252,8 +1310,6 @@ html[data-platform="windows"] .titlebar {
   border-radius: var(--radius-pill);
   border: 1px solid var(--color-border-default);
   background: var(--color-hud-bg);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
   opacity: 0.72;
   transition: opacity var(--transition-fast), border-color var(--transition-fast);

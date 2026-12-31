@@ -63,7 +63,6 @@ interface ThumbnailItemProps {
   index: number
   isSelected: boolean
   isMultiSelected: boolean
-  thumbnailUrl: string
   onSelect: (index: number, event: ReactMouseEvent<HTMLButtonElement>) => void
   tagIndex?: TagIndex | null
   onContextMenu?: (image: ImageItem, event: ReactMouseEvent<HTMLButtonElement>) => void
@@ -75,7 +74,6 @@ const ThumbnailItem = memo(function ThumbnailItem({
   index,
   isSelected,
   isMultiSelected,
-  thumbnailUrl,
   onSelect,
   tagIndex,
   onContextMenu,
@@ -83,6 +81,10 @@ const ThumbnailItem = memo(function ThumbnailItem({
 }: ThumbnailItemProps) {
   const tagEntry = getTagEntry(tagIndex?.images, image.name)
   const tags = tagEntry?.tags ?? []
+  // Computed inside the memoized item from its `image` prop: the URL used to
+  // be rebuilt per visible item per Sidebar render, even when nothing about
+  // the item changed.
+  const thumbnailUrl = getThumbnailUrl(image)
 
   return (
     <button
@@ -136,7 +138,7 @@ const ThumbnailItem = memo(function ThumbnailItem({
   )
 })
 
-export default function Sidebar({
+function Sidebar({
   images,
   selectedIndex,
   onImageSelect,
@@ -159,6 +161,12 @@ export default function Sidebar({
   const sidebarRef = useRef<HTMLElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
   const resizeDragRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null)
+  // Resize-drag width lives locally: the root re-renders once on release, not
+  // once per pointer move. rAF-batched so pointer moves faster than frames
+  // coalesce into one width commit per frame.
+  const [dragWidth, setDragWidth] = useState<number | null>(null)
+  const dragWidthRafRef = useRef<number | null>(null)
+  const pendingDragWidthRef = useRef<number | null>(null)
   const typeaheadRef = useRef('')
   const typeaheadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [typeaheadText, setTypeaheadText] = useState('')
@@ -170,14 +178,15 @@ export default function Sidebar({
   }, [selectedIndex])
   const rowHeight = thumbnailSize.height + CARD_VERTICAL_EXTRA
   const rowStep = rowHeight + ROW_GAP
+  const effectiveWidth = dragWidth ?? width
   // The metadata column needs room to stay readable. When the sidebar is too
   // narrow for the chosen thumbnail plus that column, shrink the thumbnail
   // and eventually drop the metadata entirely instead of clipping it to zero.
   const metaColumn = 132
-  const effectiveThumbWidth = width
-    ? Math.min(thumbnailSize.width, Math.max(64, width - metaColumn))
+  const effectiveThumbWidth = effectiveWidth
+    ? Math.min(thumbnailSize.width, Math.max(64, effectiveWidth - metaColumn))
     : thumbnailSize.width
-  const showMeta = !width || width - effectiveThumbWidth >= metaColumn
+  const showMeta = !effectiveWidth || effectiveWidth - effectiveThumbWidth >= metaColumn
   // Skeletons, content hiding, and centering invalidation only apply when
   // the content is actually displaced — a different folder loading. A
   // same-folder reload leaves everything on screen truthful and untouched.
@@ -267,16 +276,17 @@ export default function Sidebar({
     (event: React.PointerEvent<HTMLDivElement>) => {
       if (!onResizeWidth || event.button !== 0) return
       event.preventDefault()
-      const measuredWidth = width ?? sidebarRef.current?.getBoundingClientRect().width ?? DEFAULT_SIDEBAR_WIDTH
+      const measuredWidth = effectiveWidth ?? sidebarRef.current?.getBoundingClientRect().width ?? DEFAULT_SIDEBAR_WIDTH
       const startWidth = measuredWidth > 0 ? measuredWidth : DEFAULT_SIDEBAR_WIDTH
       resizeDragRef.current = {
         pointerId: event.pointerId,
         startX: event.clientX,
         startWidth,
       }
+      pendingDragWidthRef.current = null
       event.currentTarget.setPointerCapture?.(event.pointerId)
     },
-    [onResizeWidth, width],
+    [onResizeWidth, effectiveWidth],
   )
 
   const handleResizePointerMove = useCallback(
@@ -284,7 +294,16 @@ export default function Sidebar({
       const drag = resizeDragRef.current
       if (!drag || drag.pointerId !== event.pointerId || !onResizeWidth) return
       const nextWidth = clampSidebarWidth(drag.startWidth + (event.clientX - drag.startX))
-      onResizeWidth(nextWidth)
+      pendingDragWidthRef.current = nextWidth
+      if (dragWidthRafRef.current === null) {
+        dragWidthRafRef.current = requestAnimationFrame(() => {
+          dragWidthRafRef.current = null
+          const pending = pendingDragWidthRef.current
+          if (pending !== null) {
+            setDragWidth(pending)
+          }
+        })
+      }
     },
     [onResizeWidth],
   )
@@ -298,10 +317,25 @@ export default function Sidebar({
       // Ignore if pointer capture was already released.
     }
     resizeDragRef.current = null
-  }, [])
+    if (dragWidthRafRef.current !== null) {
+      cancelAnimationFrame(dragWidthRafRef.current)
+      dragWidthRafRef.current = null
+    }
+    const finalWidth = pendingDragWidthRef.current
+    pendingDragWidthRef.current = null
+    setDragWidth(null)
+    // The root learns the final width once, on release — the drag itself
+    // stays local to the Sidebar.
+    if (finalWidth !== null && finalWidth !== width) {
+      onResizeWidth?.(finalWidth)
+    }
+  }, [onResizeWidth, width])
 
   useEffect(() => {
     return () => {
+      if (dragWidthRafRef.current !== null) {
+        cancelAnimationFrame(dragWidthRafRef.current)
+      }
       if (typeaheadTimerRef.current !== null) {
         clearTimeout(typeaheadTimerRef.current)
       }
@@ -391,7 +425,7 @@ export default function Sidebar({
     <aside
       ref={sidebarRef}
       className="sidebar"
-      style={width ? { width: `${width}px` } : undefined}
+      style={effectiveWidth ? { width: `${effectiveWidth}px` } : undefined}
       role="complementary"
       aria-label="Image thumbnail list"
     >
@@ -491,7 +525,6 @@ export default function Sidebar({
               index={startIndex + index}
               isSelected={startIndex + index === selectedIndex}
               isMultiSelected={Boolean(selectedPaths && selectedPaths.size > 1 && selectedPaths.has(image.path))}
-              thumbnailUrl={getThumbnailUrl(image)}
               onSelect={onImageSelect}
               tagIndex={tagIndex}
               onContextMenu={onItemContextMenu}
@@ -509,7 +542,7 @@ export default function Sidebar({
           aria-label="Resize sidebar"
           aria-valuemin={MIN_SIDEBAR_WIDTH}
           aria-valuemax={MAX_SIDEBAR_WIDTH}
-          aria-valuenow={width}
+          aria-valuenow={effectiveWidth}
           onPointerDown={handleResizePointerDown}
           onPointerMove={handleResizePointerMove}
           onPointerUp={handleResizePointerEnd}
@@ -519,3 +552,8 @@ export default function Sidebar({
     </aside>
   )
 }
+
+// Memoized: the root re-renders for unrelated state (toasts, dialogs, drag
+// flags); the list props are stable across those renders, so the filmstrip
+// only re-renders when its real inputs change.
+export default memo(Sidebar)

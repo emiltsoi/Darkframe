@@ -1,7 +1,45 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
+import { memo, type ComponentProps } from 'react'
 import App from '../../src/App'
 import type { DirectoryLoadResult, ImageItem } from '../../src/types'
+
+// Render counters for the memoized components: the acceptance criteria are
+// that filter keystrokes and unrelated root state do not re-render them.
+const viewerRenders = vi.hoisted(() => ({ count: 0 }))
+const toolbarRenders = vi.hoisted(() => ({ count: 0 }))
+const sortCalls = vi.hoisted(() => ({ count: 0 }))
+
+vi.mock('../../src/components/Viewer', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/components/Viewer')>()
+  const Original = actual.default
+  function CountingViewer(props: ComponentProps<typeof Original>) {
+    viewerRenders.count += 1
+    return <Original {...props} />
+  }
+  return { default: memo(CountingViewer) }
+})
+
+vi.mock('../../src/components/Toolbar', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/components/Toolbar')>()
+  const Original = actual.default
+  function CountingToolbar(props: ComponentProps<typeof Original>) {
+    toolbarRenders.count += 1
+    return <Original {...props} />
+  }
+  return { default: memo(CountingToolbar) }
+})
+
+vi.mock('../../src/utils/sort', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/utils/sort')>()
+  return {
+    ...actual,
+    sortImages: vi.fn((...args: Parameters<typeof actual.sortImages>) => {
+      sortCalls.count += 1
+      return actual.sortImages(...args)
+    }),
+  }
+})
 
 function makeImage(path: string): ImageItem {
   return {
@@ -290,7 +328,8 @@ describe('App composition', () => {
     await waitFor(() => {
       expect(document.documentElement.dataset.theme).toBe('darkroom')
     })
-    expect(localStorage.getItem('pictureBrowser.theme')).toBe('"darkroom"')
+    // The persisted write is debounced ~300 ms trailing.
+    await waitFor(() => expect(localStorage.getItem('pictureBrowser.theme')).toBe('"darkroom"'))
     expect(setTitleBarTheme).toHaveBeenCalledWith('#141416', '#d4d4d8')
   })
 
@@ -320,13 +359,14 @@ describe('App composition', () => {
       expect(screen.queryByRole('complementary', { name: 'Image thumbnail list' })).toBeNull()
     })
     expect(main.classList.contains('content-grid-sidebar-collapsed')).toBe(true)
-    expect(localStorage.getItem('pictureBrowser.sidebarCollapsed')).toBe('true')
+    // The persisted write is debounced ~300 ms trailing.
+    await waitFor(() => expect(localStorage.getItem('pictureBrowser.sidebarCollapsed')).toBe('true'))
 
     fireEvent.click(toggle)
     await waitFor(() => {
       expect(screen.getByRole('complementary', { name: 'Image thumbnail list' })).toBeTruthy()
     })
-    expect(localStorage.getItem('pictureBrowser.sidebarCollapsed')).toBe('false')
+    await waitFor(() => expect(localStorage.getItem('pictureBrowser.sidebarCollapsed')).toBe('false'))
   })
 
   it('shows the drop overlay while dragging files and hides it on leave or drop', async () => {
@@ -342,22 +382,26 @@ describe('App composition', () => {
       return event
     }
 
+    // The overlay is always mounted; visibility is a direct DOM write.
+    const overlay = document.querySelector('.drop-overlay') as HTMLElement
+    expect(overlay.style.display).toBe('none')
+
     fireEvent(shell, makeDragEvent('dragenter'))
-    await waitFor(() => expect(document.querySelector('.drop-overlay')).toBeTruthy())
+    expect(overlay.style.display).not.toBe('none')
 
     // Nested dragenter/dragleave keeps overlay visible until count returns to 0
     fireEvent(shell, makeDragEvent('dragenter'))
     fireEvent(shell, makeDragEvent('dragleave'))
-    expect(document.querySelector('.drop-overlay')).toBeTruthy()
+    expect(overlay.style.display).not.toBe('none')
 
     fireEvent(shell, makeDragEvent('dragleave'))
-    await waitFor(() => expect(document.querySelector('.drop-overlay')).toBeNull())
+    expect(overlay.style.display).toBe('none')
 
     // Drop also dismisses the overlay
     fireEvent(shell, makeDragEvent('dragenter'))
-    await waitFor(() => expect(document.querySelector('.drop-overlay')).toBeTruthy())
+    expect(overlay.style.display).not.toBe('none')
     fireEvent(shell, makeDragEvent('drop'))
-    await waitFor(() => expect(document.querySelector('.drop-overlay')).toBeNull())
+    expect(overlay.style.display).toBe('none')
   })
 
   it('toggles the active tag filter when clicking a tag chip in the viewer info bar', async () => {
@@ -576,5 +620,238 @@ describe('App composition', () => {
     pathInput.focus()
     fireEvent.keyDown(pathInput, { key: 'c', ctrlKey: true })
     expect(copyMock).not.toHaveBeenCalled()
+  })
+
+  it('deferred filename search keeps the input synchronous, converges the list, and spares Viewer/Toolbar', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    const viewerBefore = viewerRenders.count
+    const toolbarBefore = toolbarRenders.count
+    const input = screen.getByRole('textbox', { name: 'Filter by filename' })
+
+    // The input is controlled and synchronous: it shows the keystroke at once.
+    fireEvent.change(input, { target: { value: '1.jpg' } })
+    expect(input).toHaveValue('1.jpg')
+
+    // The deferred filter chain converges to the filtered list.
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 1'))
+
+    // Toolbar consumes nothing the filter chain touches: it never re-rendered.
+    expect(toolbarRenders.count).toBe(toolbarBefore)
+    // Viewer re-rendered exactly once — for the deferred list itself, not for
+    // the keystroke's high-priority pass.
+    expect(viewerRenders.count).toBe(viewerBefore + 1)
+  })
+
+  it('unrelated root state does not re-render the memoized Viewer', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    const viewerBefore = viewerRenders.count
+    // Opening the context menu is root state the Viewer does not consume.
+    const stage = document.querySelector('.viewer-stage') as HTMLElement
+    fireEvent.contextMenu(stage, { clientX: 120, clientY: 160 })
+    await waitFor(() => expect(screen.getByRole('menu')).toBeTruthy())
+    expect(viewerRenders.count).toBe(viewerBefore)
+  })
+
+  it('does not re-sort on a metadata batch when the sort field keys are unchanged', async () => {
+    localStorage.setItem('pictureBrowser.sortField', '"size"')
+    const sizes: Record<string, number> = { '/a/big.jpg': 3000, '/a/mid.jpg': 2000, '/a/small.jpg': 1000 }
+    const skeleton = (path: string): ImageItem => ({
+      path,
+      name: path.split('/').pop() ?? path,
+      size: sizes[path],
+      modifiedTime: 0,
+      width: null,
+      height: null,
+      resolution: null,
+      mimeType: 'image/jpeg',
+      isAnimated: false,
+      metadataPending: true,
+    })
+    let releaseMetadata: (value: Array<{ path: string; size: number; modifiedTime: number; width: number | null; height: number | null; mimeType: string; isAnimated: boolean }>) => void = () => {}
+    api = makeApi({
+      loadDirectory: vi.fn(async () => ({
+        ok: true as const,
+        images: [skeleton('/a/big.jpg'), skeleton('/a/mid.jpg'), skeleton('/a/small.jpg')],
+      })),
+      // Gated so the batches land exactly when the test says they do.
+      loadMetadata: vi.fn(
+        () =>
+          new Promise<Array<{ path: string; size: number; modifiedTime: number; width: number | null; height: number | null; mimeType: string; isAnimated: boolean }>>((resolve) => {
+            releaseMetadata = resolve
+          }),
+      ),
+      loadDimensions: vi.fn(async (paths: string[]) =>
+        paths.map((path) => ({ path, width: 1920, height: 1080 }))
+      ),
+    })
+    window.pictureBrowserAPI = api
+    render(<App />)
+    // The selection is path-based: the first scanned image (big.jpg) sits at
+    // the END of the size-ascending list, so the viewer reads 3 / 3.
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('3 / 3'))
+
+    // The skeleton list is sorted once (plus the empty initial array). From
+    // here, no batch may re-sort while the size keys stand still.
+    const sortsAfterLoad = sortCalls.count
+
+    // Metadata batch: sizes unchanged, modifiedTime/dims move.
+    await act(async () => {
+      releaseMetadata(
+        ['/a/big.jpg', '/a/mid.jpg', '/a/small.jpg'].map((path) => ({
+          path,
+          size: sizes[path],
+          modifiedTime: 1000,
+          width: null,
+          height: null,
+          mimeType: 'image/jpeg',
+          isAnimated: false,
+        })),
+      )
+    })
+    // The dimension fill lands next (widths were null): also key-neutral.
+    await waitFor(() => expect(screen.getAllByText('1920 × 1080').length).toBeGreaterThan(0))
+
+    expect(sortCalls.count).toBe(sortsAfterLoad)
+    // And the order is the size-ascending one.
+    expect(document.getElementById('thumbnail-option-0')).toHaveAttribute('title', 'small.jpg')
+  })
+
+  it('caches readExif results per path and answers re-opens from the cache', async () => {
+    const readExif = vi.fn(async () => ({
+      make: 'SONY',
+      model: 'ILCE-7M4',
+      lens: 'FE 35mm F1.4 GM',
+      focalLength: 35,
+      focalLength35mm: null,
+      aperture: 2.8,
+      shutterSpeed: 0.002,
+      iso: 400,
+      exposureBias: 0,
+      dateTaken: '2024-05-10T14:30:00Z',
+      colorSpace: 'sP3C',
+      orientation: 1,
+    }))
+    api = makeApi({ readExif })
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    // Open EXIF for image 1: one IPC read.
+    fireEvent.keyDown(window, { key: 'i' })
+    await waitFor(() => expect(readExif).toHaveBeenCalledWith('/a/1.jpg'))
+    await waitFor(() => expect(screen.getByText('SONY ILCE-7M4')).toBeTruthy())
+
+    // Navigate away and back with the panel open: image 2 reads once, and the
+    // return to image 1 is answered from the LRU cache.
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('2 / 2'))
+    fireEvent.keyDown(window, { key: 'ArrowLeft' })
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    await waitFor(() => expect(readExif).toHaveBeenCalledTimes(2))
+    expect(screen.getByText('SONY ILCE-7M4')).toBeTruthy()
+  })
+
+  it('hides the cursor and shows the exit pill via direct DOM writes in picture mode', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    vi.useFakeTimers()
+    try {
+      // Enter picture mode.
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'p' })
+      })
+      // No waitFor past this point: its polling timers are faked now, and the
+      // picture-mode render already flushed inside the act above.
+      expect(document.querySelector('.app-shell-picture-mode')).toBeTruthy()
+
+      const shell = document.querySelector('.app-shell') as HTMLElement
+      const pill = document.querySelector('.mode-exit-pill') as HTMLElement
+      expect(pill).toBeTruthy()
+      expect(pill.style.display).toBe('none')
+
+      // Pointer movement arms the pill; the cursor is still visible.
+      act(() => {
+        vi.advanceTimersByTime(300)
+        window.dispatchEvent(new Event('mousemove'))
+      })
+      expect(pill.style.display).toBe('')
+      expect(shell.classList.contains('app-shell-cursor-hidden')).toBe(false)
+
+      // After 2.5s of stillness the cursor hides and the pill hides with it.
+      act(() => {
+        vi.advanceTimersByTime(2500)
+      })
+      expect(shell.classList.contains('app-shell-cursor-hidden')).toBe(true)
+      expect(pill.style.display).toBe('none')
+
+      // Movement restores the cursor and re-arms the pill.
+      act(() => {
+        vi.advanceTimersByTime(300)
+        window.dispatchEvent(new Event('mousemove'))
+      })
+      expect(shell.classList.contains('app-shell-cursor-hidden')).toBe(false)
+      expect(pill.style.display).toBe('')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('skips preview warming while metadata streams and warms once it settles', async () => {
+    const warmPreviews = vi.fn(async (_items: Array<{ path: string; mtime: number; size: number }>) => {})
+    let releaseMetadata: (value: Array<{ path: string; size: number; modifiedTime: number; width: number | null; height: number | null; mimeType: string; isAnimated: boolean }>) => void = () => {}
+    api = makeApi({
+      warmPreviews,
+      loadDirectory: vi.fn(async () => ({
+        ok: true as const,
+        images: ['/a/1.jpg', '/a/2.jpg', '/a/3.jpg'].map((path) => ({
+          path,
+          name: path.split('/').pop() ?? path,
+          size: 0,
+          modifiedTime: 0,
+          width: null,
+          height: null,
+          resolution: null,
+          mimeType: 'image/jpeg',
+          isAnimated: false,
+          metadataPending: true,
+        })),
+      })),
+      loadMetadata: vi.fn(
+        () =>
+          new Promise<Array<{ path: string; size: number; modifiedTime: number; width: number | null; height: number | null; mimeType: string; isAnimated: boolean }>>((resolve) => {
+            releaseMetadata = resolve
+          }),
+      ),
+    })
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 3'))
+
+    // Metadata in flight: the warmer skips entirely.
+    expect(warmPreviews).not.toHaveBeenCalled()
+
+    await act(async () => {
+      releaseMetadata(
+        ['/a/1.jpg', '/a/2.jpg', '/a/3.jpg'].map((path) => ({
+          path,
+          size: 2048,
+          modifiedTime: 1000,
+          width: 4000,
+          height: 3000,
+          mimeType: 'image/jpeg',
+          isAnimated: false,
+        })),
+      )
+    })
+
+    // Settled: one debounced warm walk over the real candidates.
+    await waitFor(() => expect(warmPreviews).toHaveBeenCalledTimes(1), { timeout: 2000 })
+    const warmed = warmPreviews.mock.calls[0][0] as Array<{ path: string }>
+    expect(warmed.length).toBe(2)
   })
 })

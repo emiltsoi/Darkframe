@@ -6,10 +6,17 @@
 // populated on first use within a process, so a "cold" run inside the same
 // process that already ran warm would read memory, not disk, and report a
 // warm number under a cold label.
-const { app } = require('electron')
+const electronApi = require('electron')
+if (!electronApi.app) {
+  console.error('ELECTRON_RUN_AS_NODE is set in the environment — electron ran as plain node.')
+  console.error('Unset ELECTRON_RUN_AS_NODE and re-run (the bench must run as the Electron main process).')
+  process.exit(1)
+}
+const { app } = electronApi
 const fs = require('node:fs')
 const { spawnSync } = require('node:child_process')
 const path = require('node:path')
+const { assertDistElectronFresh, recordResult } = require('./bench-common.cjs')
 
 function fmt(ms) {
   return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${ms.toFixed(1)}ms`
@@ -26,6 +33,10 @@ async function main() {
 
   const { scanDirectory, loadMetadata, loadImageDimensions } = await import('../../dist-electron/scan.js')
   const { getMetadataCachePath } = await import('../../dist-electron/metadata-cache.js')
+
+  // E-20 freshness guard: these imports are the compiled electron/ sources —
+  // if electron/ is newer, the bench would silently measure stale code.
+  assertDistElectronFresh(['dist-electron/scan.js', 'dist-electron/metadata-cache.js'], app)
 
   const METADATA_BATCH = 500
   const DIMENSIONS_BATCH = 200
@@ -61,7 +72,7 @@ async function main() {
     console.log(`Phase C dimension backfill (${missing.length} cache misses): ${fmt(dimMs)}`)
     console.log(`Total to complete metadata: ${fmt(scanMs + metaMs + dimMs)}`)
     console.log('')
-    return { scanMs, metaMs, dimMs, misses: missing.length }
+    return { scanMs, metaMs, dimMs, misses: missing.length, count: items.length }
   }
 
   console.log('=== Phased pipeline benchmark ===')
@@ -92,10 +103,15 @@ async function main() {
   // Warm: same process — the cold run populated both memory and disk cache.
   const warm = await runPipeline('WARM (metadata cache populated)')
 
-  console.log('=== Summary vs baseline ===')
-  console.log(`First paint possible: ${fmt(warm.scanMs)} (baseline: scan-blocked, 13ms local / seconds on network)`)
-  console.log(`Resolution sort fully correct after: ${fmt(warm.scanMs + warm.metaMs + warm.dimMs)} warm vs ${fmt(coldTotalMs)} cold (baseline: 508ms local / worse on network)`)
+  console.log('=== Summary (results-file comparison, E-20) ===')
+  console.log(`First paint possible: ${fmt(warm.scanMs)}`)
+  console.log(`Resolution sort fully correct after: ${fmt(warm.scanMs + warm.metaMs + warm.dimMs)} warm vs ${fmt(coldTotalMs)} cold`)
   console.log(`Cache misses on warm run: ${warm.misses} (0 = zero header reads)`)
+  recordResult('scan.first-paint-ms', Number(warm.scanMs.toFixed(1)), 'ms', { album: albumDir, files: warm.count })
+  recordResult('scan.total-warm-ms', Number((warm.scanMs + warm.metaMs + warm.dimMs).toFixed(1)), 'ms', { album: albumDir })
+  if (!Number.isNaN(coldTotalMs)) {
+    recordResult('scan.total-cold-ms', Number(coldTotalMs.toFixed(1)), 'ms', { album: albumDir })
+  }
 
   app.exit(0)
 }

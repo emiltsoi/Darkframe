@@ -14,7 +14,6 @@ export default tseslint.config(
       'coverage/**',
       'bench-data/**',
       '.agents/**',
-      '*.config.js',
     ],
   },
   js.configs.recommended,
@@ -67,6 +66,15 @@ export default tseslint.config(
           caughtErrorsIgnorePattern: '^_',
         },
       ],
+    },
+  },
+  {
+    // Prod code (renderer + main process) must not console.log/info/debug;
+    // error/warn are the intentional diagnostic channels and stay allowed.
+    // Bench/tooling scripts under scripts/ and tests keep full console access.
+    files: ['src/**/*.{ts,tsx}', 'electron/**/*.{ts,cts}'],
+    rules: {
+      'no-console': ['error', { allow: ['error', 'warn'] }],
     },
   },
 )
