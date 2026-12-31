@@ -214,6 +214,14 @@ function Toolbar({
   const [isSharpenOpen, setIsSharpenOpen] = useState(false)
   const sharpenWrapRef = useRef<HTMLDivElement>(null)
   const [draftStrength, setDraftStrength] = useState<number | null>(null)
+  // Mirror of draftStrength for the document-level close handlers, which are
+  // re-created only when the popover opens and would otherwise read a stale
+  // draft. Lets a close revert the imperative kernel preview to the committed
+  // strength instead of leaving the DOM attribute at the draft value.
+  const draftStrengthRef = useRef<number | null>(null)
+  useEffect(() => {
+    draftStrengthRef.current = draftStrength
+  }, [draftStrength])
   const displayStrength = draftStrength ?? (isSharpened ? sharpenStrength : 0)
 
   useEffect(() => {
@@ -222,6 +230,7 @@ function Toolbar({
     const handlePointerOutside = (event: MouseEvent | PointerEvent) => {
       if (sharpenWrapRef.current && !sharpenWrapRef.current.contains(event.target as Node)) {
         setIsSharpenOpen(false)
+        if (draftStrengthRef.current !== null) onPreviewSharpenStrength(sharpenStrength)
         setDraftStrength(null)
       }
     }
@@ -231,6 +240,7 @@ function Toolbar({
         event.preventDefault()
         event.stopPropagation()
         setIsSharpenOpen(false)
+        if (draftStrengthRef.current !== null) onPreviewSharpenStrength(sharpenStrength)
         setDraftStrength(null)
       }
     }
@@ -244,16 +254,17 @@ function Toolbar({
       document.removeEventListener('pointerdown', handlePointerOutside)
       document.removeEventListener('keydown', handleKeyDown)
     }
-  }, [isSharpenOpen])
+  }, [isSharpenOpen, sharpenStrength, onPreviewSharpenStrength])
 
   // The trigger is disabled without a selection, so an open popover must not
   // survive the selection going away.
   useEffect(() => {
     if (!hasSelectedImage) {
       setIsSharpenOpen(false)
+      if (draftStrengthRef.current !== null) onPreviewSharpenStrength(sharpenStrength)
       setDraftStrength(null)
     }
-  }, [hasSelectedImage])
+  }, [hasSelectedImage, sharpenStrength, onPreviewSharpenStrength])
 
   // Deduplicated commit: only fires when a real draft exists that differs from
   // the committed strength, so pointerup/keyup/blur can all call it safely.

@@ -28,7 +28,6 @@ import { buildSortedOrderCache, reuseCachedSortOrder, sortImages, type SortedOrd
 import {
   DEFAULT_SHARPEN_STRENGTH,
   buildSharpenKernelMatrix,
-  clampSharpenStrength,
   normalizePersistedSharpenStrength,
 } from './utils/sharpen'
 import {
@@ -801,7 +800,9 @@ export default function App() {
   }, [setIsSharpened])
 
   const handleCommitSharpenStrength = useCallback((strength: number) => {
-    setSharpenStrength(clampSharpenStrength(strength))
+    // Enforce the persisted [1,200] domain at the App boundary too (Toolbar
+    // already guards draft > 0); a sub-1 value falls back to the default.
+    setSharpenStrength(normalizePersistedSharpenStrength(strength))
   }, [setSharpenStrength])
 
   // At most one pending rAF per drag: every tick only refreshes the pending
