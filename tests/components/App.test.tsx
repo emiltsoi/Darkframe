@@ -968,9 +968,12 @@ describe('App composition', () => {
     // Sharpened at the default 50%: the mount kernel is the 50% one.
     expect(sharpenMatrix().getAttribute('kernelMatrix')).toBe(buildSharpenKernelMatrix(50))
 
-    const viewerBefore = viewerRenders.count
     openSharpenPopover()
     const slider = getSharpenSlider()
+    // Baseline AFTER the popover opens: that open-render is not part of the
+    // drag window, and on a slow runner it can otherwise land inside it and
+    // read as a spurious extra Viewer render.
+    const viewerBefore = viewerRenders.count
 
     // Drag through several values: each tick writes the kernel imperatively
     // through one coalesced rAF — no App state, no Viewer render.
