@@ -22,7 +22,7 @@ declare global {
       getPathForFile: (file: File) => string
       readTagIndex: (directoryPath: string) => Promise<TagIndex | null>
       addTags?: (directoryPath: string, names: string[], tags: string[]) => Promise<boolean>
-      updateTags?: (directoryPath: string, payload: { names: string[]; add?: string[]; remove?: string[] }) => Promise<{ ok: true; index: TagIndex } | { ok: false; message: string }>
+      updateTags?: (directoryPath: string, payload: { names: string[]; add?: string[]; remove?: string[]; favorite?: boolean }) => Promise<{ ok: true; index: TagIndex } | { ok: false; message: string }>
       readExif?: (filePath: string) => Promise<ExifMetadata | null>
       copyFilePath?: (filePath: string) => Promise<boolean>
       copyImageToClipboard?: (filePath: string) => Promise<boolean>

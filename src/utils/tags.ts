@@ -23,3 +23,12 @@ export function getTagEntry(
   }
   return undefined
 }
+
+// Favorite lookup: only a literal true counts. Old entries without the
+// property (and the never-written favorite: false) both report false.
+export function isImageFavorite(
+  images: Record<string, TagImageEntry> | undefined,
+  fileName: string,
+): boolean {
+  return getTagEntry(images, fileName)?.favorite === true
+}

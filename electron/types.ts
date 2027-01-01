@@ -36,6 +36,8 @@ export type TagImageEntry = {
   tags: string[]
   ext: string
   sizeKb: number
+  /** Optional favorite flag; omitted when false for clean backward compatibility. */
+  favorite?: boolean
 }
 
 export type ExifMetadata = {

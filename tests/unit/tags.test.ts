@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { getTagEntry } from '../../src/utils/tags'
+import { getTagEntry, isImageFavorite } from '../../src/utils/tags'
 
 const images = {
   // Legacy extensionless key — shared by variants of the same picture.
@@ -34,5 +34,28 @@ describe('getTagEntry', () => {
     const withEmpty = { '': { tags: ['wrong'], ext: '', sizeKb: 1 } }
     expect(getTagEntry(withEmpty, '.hidden')).toBeUndefined()
     expect(getTagEntry(images, 'photo')).toEqual(images.photo)
+  })
+})
+
+describe('isImageFavorite', () => {
+  it('reports false for old entries without a favorite property', () => {
+    expect(isImageFavorite(images, 'photo.jpg')).toBe(false)
+    expect(isImageFavorite(images, 'portrait.jpg')).toBe(false)
+  })
+
+  it('reports true only for a literal favorite: true', () => {
+    const starred = { ...images, photo: { tags: ['shared'], ext: '.jpg', sizeKb: 100, favorite: true } }
+    expect(isImageFavorite(starred, 'photo.jpg')).toBe(true)
+    expect(isImageFavorite(starred, 'photo.png')).toBe(true)
+  })
+
+  it('reports false for a tolerated favorite: false', () => {
+    const explicit = { photo: { tags: ['shared'], ext: '.jpg', sizeKb: 100, favorite: false } }
+    expect(isImageFavorite(explicit, 'photo.jpg')).toBe(false)
+  })
+
+  it('reports false for missing indexes and unknown files', () => {
+    expect(isImageFavorite(undefined, 'photo.jpg')).toBe(false)
+    expect(isImageFavorite(images, 'missing.jpg')).toBe(false)
   })
 })

@@ -206,3 +206,144 @@ describe('renameTagEntryInIndex', () => {
     expect(renameTagEntryInIndex({ images: 'nope' }, 'a.jpg', 'b.jpg')).toBeNull()
   })
 })
+
+describe('favorite toggles in updateTagsInIndex', () => {
+  it('parses old entries without favorite and leaves them unstarred', () => {
+    const existing = {
+      version: 1,
+      curatedTags: ['nature'],
+      totalImages: 1,
+      images: { photo: { tags: ['nature'], ext: '.jpg', sizeKb: 7 } },
+    }
+    const index = updateTagsInIndex(existing, { names: ['photo.jpg'] })
+    expect(index.images.photo).toEqual({ tags: ['nature'], ext: '.jpg', sizeKb: 7 })
+    expect('favorite' in index.images.photo).toBe(false)
+  })
+
+  it('sets favorite: true without touching tags or curatedTags', () => {
+    const existing = {
+      version: 1,
+      curatedTags: ['nature'],
+      totalImages: 1,
+      images: { photo: { tags: ['nature'], ext: '.jpg', sizeKb: 7 } },
+    }
+    const index = updateTagsInIndex(existing, { names: ['photo.jpg'], favorite: true })
+    expect(index.images.photo).toEqual({ tags: ['nature'], ext: '.jpg', sizeKb: 7, favorite: true })
+    expect(index.curatedTags).toEqual(['nature'])
+    expect(index.totalImages).toBe(1)
+  })
+
+  it('keeps a starred-but-untagged photo as { tags: [], favorite: true }', () => {
+    const index = updateTagsInIndex(null, { names: ['photo.jpg'], favorite: true })
+    expect(index.images.photo).toEqual({ tags: [], ext: '.jpg', sizeKb: 0, favorite: true })
+    expect(index.curatedTags).toEqual([])
+    expect(index.totalImages).toBe(1)
+  })
+
+  it('clears favorite by omitting the property and prunes only when tags are empty', () => {
+    const existing = {
+      version: 1,
+      curatedTags: ['nature'],
+      totalImages: 2,
+      images: {
+        starred: { tags: [], ext: '.jpg', sizeKb: 1, favorite: true },
+        tagged: { tags: ['nature'], ext: '.png', sizeKb: 2, favorite: true },
+      },
+    }
+    const index = updateTagsInIndex(existing, { names: ['starred.jpg', 'tagged.png'], favorite: false })
+    expect(index.images.starred).toBeUndefined()
+    expect(index.images.tagged).toEqual({ tags: ['nature'], ext: '.png', sizeKb: 2 })
+    expect('favorite' in index.images.tagged).toBe(false)
+    expect(index.totalImages).toBe(1)
+  })
+
+  it('never writes favorite: false', () => {
+    const existing = {
+      version: 1,
+      curatedTags: [],
+      totalImages: 1,
+      images: { photo: { tags: ['a'], ext: '.jpg', sizeKb: 1, favorite: true } },
+    }
+    const index = updateTagsInIndex(existing, { names: ['photo.jpg'], favorite: false })
+    expect(JSON.stringify(index.images)).not.toContain('"favorite": false')
+    expect(index.images.photo).toEqual({ tags: ['a'], ext: '.jpg', sizeKb: 1 })
+  })
+
+  it('tag-only updates preserve existing favorite: true', () => {
+    const existing = {
+      version: 1,
+      curatedTags: ['a'],
+      totalImages: 1,
+      images: { photo: { tags: ['a'], ext: '.jpg', sizeKb: 1, favorite: true } },
+    }
+    const index = updateTagsInIndex(existing, { names: ['photo.jpg'], add: ['b'] })
+    expect(index.images.photo).toEqual({ tags: ['a', 'b'], ext: '.jpg', sizeKb: 1, favorite: true })
+  })
+
+  it('leaves favorite untouched on entries outside the update', () => {
+    const existing = {
+      version: 1,
+      curatedTags: [],
+      totalImages: 2,
+      images: {
+        photo: { tags: ['a'], ext: '.jpg', sizeKb: 1, favorite: true },
+        other: { tags: ['b'], ext: '.png', sizeKb: 2 },
+      },
+    }
+    const index = updateTagsInIndex(existing, { names: ['other.png'], add: ['c'] })
+    expect(index.images.photo).toEqual({ tags: ['a'], ext: '.jpg', sizeKb: 1, favorite: true })
+    expect(index.images.other).toEqual({ tags: ['b', 'c'], ext: '.png', sizeKb: 2 })
+  })
+
+  it('treats a corrupt favorite value as a fresh index instead of throwing', () => {
+    const index = updateTagsInIndex(
+      { version: 1, curatedTags: [], totalImages: 1, images: { photo: { tags: ['a'], ext: '.jpg', sizeKb: 1, favorite: 'yes' } } },
+      { names: ['x.jpg'], add: ['t'] },
+    )
+    expect(index.images.x).toEqual({ tags: ['t'], ext: '.jpg', sizeKb: 0 })
+    expect(index.images.photo).toBeUndefined()
+  })
+})
+
+describe('favorite across renameTagEntryInIndex', () => {
+  it('preserves favorite: true across a rename', () => {
+    const existing = {
+      version: 1,
+      curatedTags: ['nature'],
+      totalImages: 1,
+      images: { photo: { tags: ['nature'], ext: '.jpg', sizeKb: 7, favorite: true } },
+    }
+    const index = renameTagEntryInIndex(existing, 'photo.jpg', 'photo.png')
+    expect(index?.images.photo).toEqual({ tags: ['nature'], ext: '.png', sizeKb: 7, favorite: true })
+  })
+
+  it('unions favorite when merging into an existing destination key', () => {
+    const existing = {
+      version: 1,
+      curatedTags: ['a', 'b'],
+      totalImages: 2,
+      images: {
+        'first.jpg': { tags: ['a'], ext: '.jpg', sizeKb: 1, favorite: true },
+        'second.jpg': { tags: ['b'], ext: '.jpg', sizeKb: 2 },
+      },
+    }
+    const index = renameTagEntryInIndex(existing, 'first.jpg', 'second.jpg')
+    expect(index?.images['second.jpg']).toEqual({ tags: ['b', 'a'], ext: '.jpg', sizeKb: 2, favorite: true })
+    expect(index?.images['first.jpg']).toBeUndefined()
+  })
+
+  it('omits favorite when neither side of a merge was favorited', () => {
+    const existing = {
+      version: 1,
+      curatedTags: ['a', 'b'],
+      totalImages: 2,
+      images: {
+        'first.jpg': { tags: ['a'], ext: '.jpg', sizeKb: 1 },
+        'second.jpg': { tags: ['b'], ext: '.jpg', sizeKb: 2 },
+      },
+    }
+    const index = renameTagEntryInIndex(existing, 'first.jpg', 'second.jpg')
+    expect(index?.images['second.jpg']).toEqual({ tags: ['b', 'a'], ext: '.jpg', sizeKb: 2 })
+    expect('favorite' in (index?.images['second.jpg'] ?? {})).toBe(false)
+  })
+})

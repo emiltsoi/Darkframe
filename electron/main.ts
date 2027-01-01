@@ -694,7 +694,7 @@ if (!gotTheLock) {
       if (typeof payload !== 'object' || payload === null || !Array.isArray((payload as { names?: unknown }).names)) {
         return { ok: false as const, message: 'Invalid tag update payload.' }
       }
-      const { names, add, remove } = payload as { names: unknown[]; add?: unknown[]; remove?: unknown[] }
+      const { names, add, remove, favorite } = payload as { names: unknown[]; add?: unknown[]; remove?: unknown[]; favorite?: unknown }
       const validNames = names.filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
       if (validNames.length === 0) {
         return { ok: false as const, message: 'No images to update.' }
@@ -703,6 +703,7 @@ if (!gotTheLock) {
         names: validNames,
         add: normalizeTagList(add),
         remove: normalizeTagList(remove),
+        favorite: typeof favorite === 'boolean' ? favorite : undefined,
       })
     })
 
@@ -756,6 +757,11 @@ function isTagIndex(value: unknown): value is TagIndex {
   }
   for (const entry of Object.values(candidate.images as Record<string, unknown>)) {
     if (typeof entry !== 'object' || entry === null || !Array.isArray((entry as { tags?: unknown }).tags)) {
+      return false
+    }
+    // Old files simply lack favorite; corrupt non-boolean values are rejected.
+    const favorite = (entry as { favorite?: unknown }).favorite
+    if (favorite !== undefined && typeof favorite !== 'boolean') {
       return false
     }
   }

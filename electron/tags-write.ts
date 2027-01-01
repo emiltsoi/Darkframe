@@ -4,6 +4,9 @@ export interface TagUpdateOptions {
   names: string[]
   add?: string[]
   remove?: string[]
+  /** When set, marks (true) or clears (false) favorite on all target names.
+   *  When undefined, preserves each entry's existing favorite state. */
+  favorite?: boolean
 }
 
 // Pure, filesystem-free tag index operations. Key resolution follows the
@@ -31,12 +34,22 @@ export function updateTagsInIndex(existing: unknown, options: TagUpdateOptions):
         tags.push(tag)
       }
     }
-    if (tags.length === 0) {
-      // An entry that lost every tag is deleted, not kept empty: totalImages
-      // and the renderer's untagged counts stay truthful.
+    // favorite: undefined preserves the entry's existing state; true sets it;
+    // false clears it by omitting the property (never favorite: false on disk).
+    const favorite = options.favorite === undefined ? entry.favorite : options.favorite
+    const next: TagImageEntry = { ...entry, tags }
+    if (favorite === true) {
+      next.favorite = true
+    } else {
+      delete next.favorite
+    }
+    if (tags.length === 0 && favorite !== true) {
+      // An entry that lost every tag and is not favorited is deleted, not kept
+      // empty: totalImages and the renderer's untagged counts stay truthful.
+      // A starred-but-untagged photo survives as { tags: [], favorite: true }.
       delete images[key]
     } else {
-      images[key] = { ...entry, tags }
+      images[key] = next
     }
   }
 
@@ -94,6 +107,13 @@ export function renameTagEntryInIndex(existing: unknown, oldName: string, newNam
       }
       moved.tags = tags
       moved.sizeKb = destination.sizeKb
+      // Favorite unions across the merge: true when either side was
+      // favorited, omitted otherwise (never favorite: false).
+      if (destination.favorite === true || moved.favorite === true) {
+        moved.favorite = true
+      } else {
+        delete moved.favorite
+      }
     }
     delete images[sourceKey]
   }
@@ -185,6 +205,11 @@ function isTagIndexShape(value: unknown): value is TagIndex {
   }
   for (const entry of Object.values(candidate.images as Record<string, unknown>)) {
     if (typeof entry !== 'object' || entry === null || !Array.isArray((entry as { tags?: unknown }).tags)) {
+      return false
+    }
+    // Old files simply lack favorite; corrupt non-boolean values are rejected.
+    const favorite = (entry as { favorite?: unknown }).favorite
+    if (favorite !== undefined && typeof favorite !== 'boolean') {
       return false
     }
   }
