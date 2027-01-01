@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createPbimgHandler, createPbthumbHandler, createPbprevHandler, type ProtocolDeps } from '../../electron/protocols.js'
 import { TIER_INTERACTIVE, TIER_VISIBLE } from '../../electron/scheduler.js'
 
@@ -76,6 +78,11 @@ describe('protocol handlers', () => {
       expect(deps.scheduleDecode).toHaveBeenCalledWith(TIER_VISIBLE, expect.any(Function))
     })
 
+    it('carries a wildcard CORS header so the renderer can fetch thumbnails', async () => {
+      const response = await createPbthumbHandler(deps)(request(THUMB_URL))
+      expect(response.headers.get('access-control-allow-origin')).toBe('*')
+    })
+
     it('uses no-store and skips identity lookup for sentinel URLs', async () => {
       const response = await createPbthumbHandler(deps)(request(THUMB_SENTINEL_URL))
 
@@ -106,6 +113,7 @@ describe('protocol handlers', () => {
       expect(await response.text()).toBe('identity-thumb')
       expect(response.headers.get('cache-control')).toContain('immutable')
       expect(deps.readThumbnailByIdentity).toHaveBeenCalledWith('/img/a.jpg', 123, 456)
+      expect(response.headers.get('access-control-allow-origin')).toBe('*')
       expect(deps.scheduleDecode).not.toHaveBeenCalled()
       expect(deps.getThumbnailJpeg).not.toHaveBeenCalled()
     })
@@ -131,6 +139,11 @@ describe('protocol handlers', () => {
       expect(response.headers.get('cache-control')).toContain('immutable')
       expect(deps.scheduleDecode).toHaveBeenCalledWith(TIER_INTERACTIVE, expect.any(Function))
       expect(deps.fetchOriginalFile).not.toHaveBeenCalled()
+    })
+
+    it('carries a wildcard CORS header on preview jpeg responses', async () => {
+      const response = await createPbprevHandler(deps)(request(PREV_URL))
+      expect(response.headers.get('access-control-allow-origin')).toBe('*')
     })
 
     it('uses no-store and skips identity lookup for sentinel or unversioned URLs', async () => {
@@ -192,5 +205,23 @@ describe('protocol handlers', () => {
       expect(deps.getPreviewJpeg).toHaveBeenCalledWith('/img/a.jpg')
       expect(deps.scheduleDecode).toHaveBeenCalledWith(TIER_INTERACTIVE, expect.any(Function))
     })
+  })
+})
+
+describe('index.html content security policy', () => {
+  // Vitest serves modules over http, so import.meta.url is not a file:// URL;
+  // the suite always runs from the repo root.
+  const html = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8')
+  const connectSrc = html.match(/connect-src\s+([^;"]+)/)
+
+  it('allows pbthumb: in connect-src for the client-side histogram fetch', () => {
+    expect(connectSrc).not.toBeNull()
+    const sources = connectSrc![1].trim().split(/\s+/)
+    expect(sources).toContain('pbthumb:')
+  })
+
+  it('does not open pbprev: for fetches (images only)', () => {
+    const sources = connectSrc![1].trim().split(/\s+/)
+    expect(sources).not.toContain('pbprev:')
   })
 })

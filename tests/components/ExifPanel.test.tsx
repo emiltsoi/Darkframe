@@ -10,6 +10,41 @@ import {
   formatShutterSpeed,
 } from '../../src/utils/exif'
 import type { ImageItem } from '../../src/types'
+import { computeHistogramFromRgba, type HistogramData } from '../../src/utils/histogram'
+
+function histogramFrom(pixels: Array<[number, number, number]>): HistogramData {
+  const rgba = new Uint8ClampedArray(pixels.length * 4)
+  pixels.forEach(([r, g, b], i) => {
+    rgba[i * 4] = r
+    rgba[i * 4 + 1] = g
+    rgba[i * 4 + 2] = b
+    rgba[i * 4 + 3] = 255
+  })
+  return computeHistogramFromRgba(rgba)
+}
+
+const normalHistogram = (): HistogramData =>
+  histogramFrom([
+    [255, 0, 0],
+    [0, 255, 0],
+    [0, 0, 255],
+    [128, 128, 128],
+    [200, 190, 180],
+  ])
+
+const clippedHistogram = (): HistogramData =>
+  histogramFrom([
+    [0, 0, 0],
+    [0, 0, 0],
+    [255, 255, 255],
+    [255, 255, 255],
+    [128, 128, 128],
+    [128, 128, 128],
+    [128, 128, 128],
+    [128, 128, 128],
+    [128, 128, 128],
+    [128, 128, 128],
+  ])
 
 const sampleImage: ImageItem = {
   path: '/photos/DSC01234.JPG',
@@ -176,5 +211,57 @@ describe('ExifPanel component', () => {
     fireEvent.doubleClick(panel)
     expect(onPointerDown).not.toHaveBeenCalled()
     expect(onDoubleClick).not.toHaveBeenCalled()
+  })
+})
+
+describe('ExifPanel histogram', () => {
+  it('renders the histogram card at the top of the body, above the exposure pills', () => {
+    const { container } = render(
+      <ExifPanel image={sampleImage} exif={fullExif} isOpen={true} onClose={vi.fn()} histogram={normalHistogram()} />,
+    )
+    const body = container.querySelector('.exif-panel-body')!
+    expect(body.firstElementChild).toHaveClass('histogram-card')
+    expect(container.querySelector('.histogram-svg')).toBeInTheDocument()
+    expect(container.querySelectorAll('.histogram-guide')).toHaveLength(3)
+    expect(container.querySelector('.exif-exposure-grid')).toBeInTheDocument()
+  })
+
+  it('toggles between RGB and Luma modes on click', () => {
+    render(
+      <ExifPanel image={sampleImage} exif={fullExif} isOpen={true} onClose={vi.fn()} histogram={normalHistogram()} />,
+    )
+    const toggle = screen.getByRole('button', { name: 'Toggle histogram mode' })
+    expect(screen.getByText('RGB')).toBeInTheDocument()
+    fireEvent.click(toggle)
+    expect(screen.getByText('Luma')).toBeInTheDocument()
+    fireEvent.click(toggle)
+    expect(screen.getByText('RGB')).toBeInTheDocument()
+  })
+
+  it('shows clipping indicator dots with explanatory tooltips when clipped', () => {
+    const { container } = render(
+      <ExifPanel image={sampleImage} exif={fullExif} isOpen={true} onClose={vi.fn()} histogram={clippedHistogram()} />,
+    )
+    const shadows = container.querySelector('.histogram-clip-shadows')
+    const highlights = container.querySelector('.histogram-clip-highlights')
+    expect(shadows).toBeInTheDocument()
+    expect(shadows).toHaveAttribute('title', 'Shadow clipping (>1% pure black)')
+    expect(highlights).toBeInTheDocument()
+    expect(highlights).toHaveAttribute('title', 'Highlight clipping (>1% pure white)')
+  })
+
+  it('shows no clipping dots on a well-exposed histogram', () => {
+    const { container } = render(
+      <ExifPanel image={sampleImage} exif={fullExif} isOpen={true} onClose={vi.fn()} histogram={normalHistogram()} />,
+    )
+    expect(container.querySelector('.histogram-clip')).not.toBeInTheDocument()
+  })
+
+  it('omits the histogram section when no histogram data is available', () => {
+    const { container } = render(
+      <ExifPanel image={sampleImage} exif={fullExif} isOpen={true} onClose={vi.fn()} histogram={null} />,
+    )
+    expect(container.querySelector('.histogram-card')).not.toBeInTheDocument()
+    expect(container.querySelector('.exif-exposure-grid')).toBeInTheDocument()
   })
 })

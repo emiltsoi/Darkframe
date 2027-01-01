@@ -1,6 +1,9 @@
 import { memo } from 'react'
 import { Info, X } from 'lucide-react'
+import Histogram from './Histogram'
+import { useHistogram } from '../hooks/useHistogram'
 import type { ExifMetadata, ImageItem } from '../types'
+import type { HistogramData } from '../utils/histogram'
 import {
   formatAperture,
   formatCameraName,
@@ -19,6 +22,10 @@ interface ExifPanelProps {
   isLoading?: boolean
   isOpen: boolean
   onClose: () => void
+  // Optional override: when provided the panel renders this histogram instead
+  // of the live one from useHistogram (unit tests supply data directly, since
+  // happy-dom has no createImageBitmap to decode thumbnails with).
+  histogram?: HistogramData | null
 }
 
 function formatDateTaken(value: string): string {
@@ -35,7 +42,11 @@ function ExifPanel({
   isLoading = false,
   isOpen,
   onClose,
+  histogram: histogramOverride,
 }: ExifPanelProps) {
+  const liveHistogram = useHistogram(isOpen, image)
+  const histogram = histogramOverride !== undefined ? histogramOverride : liveHistogram
+
   if (!isOpen || !image) {
     return null
   }
@@ -99,6 +110,7 @@ function ExifPanel({
       </div>
 
       <div className="exif-panel-body">
+        {histogram ? <Histogram data={histogram} /> : null}
         {isLoading ? (
           <div className="exif-loading" role="status">Reading EXIF…</div>
         ) : !hasExifContent ? (

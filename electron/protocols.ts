@@ -27,7 +27,14 @@ const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable'
 function jpegResponse(buf: Buffer, cacheControl: string): Response {
   const view = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
   return new Response(view, {
-    headers: { 'content-type': 'image/jpeg', 'cache-control': cacheControl },
+    // CORS open to any origin: the renderer fetches pbthumb:// JPEGs from both
+    // http://127.0.0.1:5173 (dev) and file:// (prod) to build the histogram;
+    // without this header Chromium blocks the fetch as a cross-origin read.
+    headers: {
+      'content-type': 'image/jpeg',
+      'cache-control': cacheControl,
+      'access-control-allow-origin': '*',
+    },
   })
 }
 
