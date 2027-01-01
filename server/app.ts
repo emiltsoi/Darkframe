@@ -341,7 +341,9 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
       const realChild = path.join(realDir, name)
       let resolvedChild: string
       try {
-        resolvedChild = await fsp.realpath(realChild)
+        // Sync realpath: the async form expands Windows 8.3 temp names to the
+        // long spelling, which sandbox.contains would then reject.
+        resolvedChild = fs.realpathSync(realChild)
       } catch {
         continue
       }
