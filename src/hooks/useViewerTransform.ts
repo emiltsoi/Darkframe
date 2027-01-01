@@ -17,6 +17,21 @@ import { usePersistedState } from './usePersistedState'
 // wheel event within this window extends the gesture instead of committing.
 const WHEEL_PAN_QUIET_MS = 150
 
+// Touch tap geometry (docs/MOBILE-SAFARI-DESIGN.md §4.1). iOS Safari suppresses
+// the synthetic dblclick when `touch-action: none` is set, so taps are driven
+// from pointer events instead.
+const TOUCH_TAP_MOVE_THRESHOLD_PX = 10
+const TOUCH_TAP_MAX_DURATION_MS = 350
+const TOUCH_DOUBLE_TAP_WINDOW_MS = 300
+const TOUCH_DOUBLE_TAP_DISTANCE_PX = 36
+const TOUCH_SINGLE_TAP_DELAY_MS = 260
+// A browser that emits BOTH the pointer double-tap and a synthetic dblclick for
+// one gesture must not toggle the zoom twice.
+const TOUCH_SYNTHETIC_DBCLICK_SUPPRESS_MS = 400
+// Taps starting inside any of these never zoom or toggle the chrome.
+const INTERACTIVE_TAP_SELECTOR =
+  'button, a, input, select, .viewer-info-bar, .viewer-zoom-hud, .viewer-nav-chevron, .exif-panel'
+
 interface UseViewerTransformOptions {
   isPictureMode: boolean
   naturalImageSize: { width: number; height: number }
@@ -32,6 +47,10 @@ interface UseViewerTransformOptions {
   renderedWidthRef: React.MutableRefObject<number>
   onNavigateNext: () => void
   onNavigatePrev: () => void
+  /** Touch single-tap on the photo stage: fires 260ms after a clean tap that is
+   *  not a double-tap, a pinch, a drag, or a tap inside interactive chrome.
+   *  Omitted on desktop compositions, which never see a touch pointer. */
+  onStageTap?: () => void
 }
 
 export function useViewerTransform({
@@ -45,6 +64,7 @@ export function useViewerTransform({
   renderedWidthRef,
   onNavigateNext,
   onNavigatePrev,
+  onStageTap,
 }: UseViewerTransformOptions) {
   const [fitMode, setFitMode] = usePersistedState<FitMode>('pictureBrowser.fitMode', 'fit-screen')
   const [customZoomPercent, setCustomZoomPercent] = useState(100)
@@ -99,6 +119,20 @@ export function useViewerTransform({
   const pendingZoomRef = useRef<number | null>(null)
   const zoomRafRef = useRef<number | null>(null)
   const swipeRef = useRef<{ pointerId: number; startX: number; startY: number } | null>(null)
+  // Touch tap tracking. Only `pointerType === 'touch'` ever writes these, so
+  // mouse and pen behavior is untouched.
+  const touchTapRef = useRef<{
+    pointerId: number
+    startX: number
+    startY: number
+    startTime: number
+    moved: boolean
+    multiTouch: boolean
+    interactiveTarget: boolean
+  } | null>(null)
+  const lastTapRef = useRef<{ x: number; y: number; time: number } | null>(null)
+  const lastTouchDoubleTapAtRef = useRef(0)
+  const stageTapTimerRef = useRef<number | null>(null)
   // Ctrl+wheel zoom accumulates deltas per event and commits once per rAF —
   // the same coalescing contract the pinch path uses. The anchor rects are
   // read at commit time, BEFORE the zoom state change, so the reads never
@@ -168,6 +202,13 @@ export function useViewerTransform({
     if (wheelPanRafRef.current !== null) {
       cancelAnimationFrame(wheelPanRafRef.current)
       wheelPanRafRef.current = null
+    }
+  }, [])
+
+  const cancelPendingStageTap = useCallback(() => {
+    if (stageTapTimerRef.current !== null) {
+      window.clearTimeout(stageTapTimerRef.current)
+      stageTapTimerRef.current = null
     }
   }, [])
 
@@ -468,6 +509,21 @@ export function useViewerTransform({
     // events mid-pinch or mid-drag breaks gesture tracking.
     stage.setPointerCapture?.(event.pointerId)
 
+    if (event.pointerType === 'touch') {
+      const interactive = (event.target as Element | null)?.closest(INTERACTIVE_TAP_SELECTOR)
+      touchTapRef.current = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        startTime: performance.now(),
+        moved: false,
+        // A second finger down turns the gesture into a pinch: it can never
+        // resolve into a tap or a double-tap.
+        multiTouch: pointerState.activePointers.size >= 2,
+        interactiveTarget: Boolean(interactive),
+      }
+    }
+
       if (pointerState.activePointers.size === 1) {
         const canPanHorizontally = isPictureMode ? true : stage.scrollWidth > stage.clientWidth
         const canPanVertically = isPictureMode ? true : stage.scrollHeight > stage.clientHeight
@@ -522,6 +578,15 @@ export function useViewerTransform({
 
   function handleViewerPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
     const pointers = pointerStateRef.current.activePointers
+
+    const tap = touchTapRef.current
+    if (tap && tap.pointerId === event.pointerId && !tap.moved) {
+      const dx = event.clientX - tap.startX
+      const dy = event.clientY - tap.startY
+      if (Math.hypot(dx, dy) > TOUCH_TAP_MOVE_THRESHOLD_PX) {
+        tap.moved = true
+      }
+    }
 
     if (
       pointers.size === 1 &&
@@ -609,6 +674,7 @@ export function useViewerTransform({
       zoomRafRef.current = null
     }
     commitPendingZoom()
+    evaluateTouchTap(event)
     const swipe = swipeRef.current
     if (swipe && swipe.pointerId === event.pointerId) {
       swipeRef.current = null
@@ -624,9 +690,59 @@ export function useViewerTransform({
     }
   }
 
+  // A cancelled pointer (iOS home-indicator swipe, system gesture) is never a
+  // tap: drop the tap state and the armed single-tap timer, then run the same
+  // release bookkeeping a pointerup would.
+  function handleViewerPointerCancel(event: ReactPointerEvent<HTMLDivElement>) {
+    cancelPendingStageTap()
+    touchTapRef.current = null
+    handleViewerPointerUp(event)
+  }
+
+  // Pointer-driven tap resolution (docs §4.1): a clean touch tap inside the
+  // double-tap window and radius is a double-tap zoom; anything else is a
+  // single tap that fires `onStageTap` after the 260ms debounce.
+  function evaluateTouchTap(event: ReactPointerEvent<HTMLDivElement>) {
+    const tap = touchTapRef.current
+    if (!tap || tap.pointerId !== event.pointerId) {
+      return
+    }
+    touchTapRef.current = null
+    const elapsed = performance.now() - tap.startTime
+    if (tap.moved || tap.multiTouch || tap.interactiveTarget || elapsed >= TOUCH_TAP_MAX_DURATION_MS) {
+      return
+    }
+
+    const last = lastTapRef.current
+    const now = performance.now()
+    if (
+      last &&
+      now - last.time < TOUCH_DOUBLE_TAP_WINDOW_MS &&
+      Math.hypot(event.clientX - last.x, event.clientY - last.y) < TOUCH_DOUBLE_TAP_DISTANCE_PX
+    ) {
+      cancelPendingStageTap()
+      lastTapRef.current = null
+      lastTouchDoubleTapAtRef.current = now
+      toggleZoomAtPoint(event.clientX, event.clientY)
+      return
+    }
+
+    lastTapRef.current = { x: event.clientX, y: event.clientY, time: now }
+    if (!onStageTap) {
+      return
+    }
+    cancelPendingStageTap()
+    stageTapTimerRef.current = window.setTimeout(() => {
+      stageTapTimerRef.current = null
+      // The single tap has been consumed: the next tap starts a fresh pair.
+      lastTapRef.current = null
+      onStageTap()
+    }, TOUCH_SINGLE_TAP_DELAY_MS)
+  }
+
   // Universal image-viewer affordance: double-click toggles fit ↔ 100%,
   // anchoring the clicked image point under the cursor when zooming in.
-  function handleViewerDoubleClick(event?: ReactMouseEvent<HTMLDivElement>) {
+  function toggleZoomAtPoint(clientX?: number, clientY?: number) {
     if (fitMode === 'actual' || fitMode === 'custom') {
       changeFitMode('fit-screen')
       return
@@ -637,25 +753,24 @@ export function useViewerTransform({
     const imgRect = img?.getBoundingClientRect()
     const stageRect = stage?.getBoundingClientRect()
 
-    const hasAnchor = Boolean(
-      event &&
-      stage &&
-      img &&
-      imgRect &&
-      stageRect &&
-      imgRect.width > 0 &&
-      imgRect.height > 0,
-    )
-
-    if (!hasAnchor || !event || !stage || !imgRect || !stageRect) {
+    if (
+      clientX === undefined ||
+      clientY === undefined ||
+      !stage ||
+      !img ||
+      !imgRect ||
+      !stageRect ||
+      imgRect.width <= 0 ||
+      imgRect.height <= 0
+    ) {
       changeFitMode('actual')
       return
     }
 
-    const fracX = Math.max(0, Math.min(1, (event.clientX - imgRect.left) / imgRect.width))
-    const fracY = Math.max(0, Math.min(1, (event.clientY - imgRect.top) / imgRect.height))
-    const cursorX = event.clientX - stageRect.left
-    const cursorY = event.clientY - stageRect.top
+    const fracX = Math.max(0, Math.min(1, (clientX - imgRect.left) / imgRect.width))
+    const fracY = Math.max(0, Math.min(1, (clientY - imgRect.top) / imgRect.height))
+    const cursorX = clientX - stageRect.left
+    const cursorY = clientY - stageRect.top
 
     if (isPictureMode) {
       const viewport = {
@@ -705,6 +820,18 @@ export function useViewerTransform({
     })
   }
 
+  function handleViewerDoubleClick(event?: ReactMouseEvent<HTMLDivElement>) {
+    // Swallow the synthetic dblclick a browser may still emit for a touch
+    // double-tap it already resolved through pointer events.
+    if (
+      lastTouchDoubleTapAtRef.current > 0 &&
+      performance.now() - lastTouchDoubleTapAtRef.current < TOUCH_SYNTHETIC_DBCLICK_SUPPRESS_MS
+    ) {
+      return
+    }
+    toggleZoomAtPoint(event?.clientX, event?.clientY)
+  }
+
   const wheelHandlerRef = useRef<(event: WheelEvent) => void>(() => {})
   useEffect(() => {
     wheelHandlerRef.current = handleViewerWheel
@@ -729,6 +856,17 @@ export function useViewerTransform({
     stage.addEventListener('wheel', listener, { passive: false })
     return () => stage.removeEventListener('wheel', listener)
   }, [viewerStageRef, selectedPath])
+
+  // iOS Safari hijacks a 2-finger pinch on the photo into a PAGE zoom unless
+  // the gesture is cancelled. React's synthetic listeners are passive, so bind
+  // a native non-passive one for the stage's lifetime.
+  useEffect(() => {
+    const stage = viewerStageRef.current
+    if (!stage) return
+    const listener = (event: Event) => event.preventDefault()
+    stage.addEventListener('gesturestart', listener, { passive: false })
+    return () => stage.removeEventListener('gesturestart', listener)
+  }, [viewerStageRef])
 
   // The grab cursor is an affordance: it must only show while the image can
   // actually be panned, not on every stage.
@@ -786,6 +924,7 @@ export function useViewerTransform({
   useEffect(() => cancelPendingPanRaf, [cancelPendingPanRaf])
   useEffect(() => cancelPendingDoubleClickScrollRaf, [cancelPendingDoubleClickScrollRaf])
   useEffect(() => cancelPendingWheelPanQuiet, [cancelPendingWheelPanQuiet])
+  useEffect(() => cancelPendingStageTap, [cancelPendingStageTap])
   useEffect(
     () => () => {
       if (zoomAnchorRafRef.current !== null) cancelAnimationFrame(zoomAnchorRafRef.current)
@@ -838,6 +977,7 @@ export function useViewerTransform({
     onPointerDown: handleViewerPointerDown,
     onPointerMove: handleViewerPointerMove,
     onPointerUp: handleViewerPointerUp,
+    onPointerCancel: handleViewerPointerCancel,
   })
   useEffect(() => {
     gestureHandlersRef.current = {
@@ -845,6 +985,7 @@ export function useViewerTransform({
       onPointerDown: handleViewerPointerDown,
       onPointerMove: handleViewerPointerMove,
       onPointerUp: handleViewerPointerUp,
+      onPointerCancel: handleViewerPointerCancel,
     }
   })
 
@@ -858,6 +999,8 @@ export function useViewerTransform({
         gestureHandlersRef.current.onPointerMove(event),
       onPointerUp: (event: ReactPointerEvent<HTMLDivElement>) =>
         gestureHandlersRef.current.onPointerUp(event),
+      onPointerCancel: (event: ReactPointerEvent<HTMLDivElement>) =>
+        gestureHandlersRef.current.onPointerCancel(event),
     }),
     [],
   )
@@ -874,6 +1017,6 @@ export function useViewerTransform({
     onPointerDown: stableGestureHandlers.onPointerDown,
     onPointerMove: stableGestureHandlers.onPointerMove,
     onPointerUp: stableGestureHandlers.onPointerUp,
-    onPointerCancel: stableGestureHandlers.onPointerUp,
+    onPointerCancel: stableGestureHandlers.onPointerCancel,
   }
 }

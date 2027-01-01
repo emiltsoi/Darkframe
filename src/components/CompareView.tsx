@@ -9,10 +9,11 @@ import {
   useRef,
   useState,
 } from 'react'
-import { ArrowLeftRight, Link2, Maximize, Minus, Plus, Star, Unlink2 } from 'lucide-react'
+import { ArrowLeftRight, ChevronLeft, ChevronRight, Link2, Maximize, Minus, Plus, Star, Unlink2 } from 'lucide-react'
 import { formatFileSize, formatResolution } from '../utils/format'
 import { getDisplayUrl, isPreviewToOriginalUpgrade, isSamePreviewMetadataHydration } from '../utils/display'
 import { getTagEntry } from '../utils/tags'
+import { useViewport } from '../hooks/useViewport'
 import {
   ZOOM_STEP,
   clampZoomPercent,
@@ -58,6 +59,12 @@ interface CompareViewProps {
   leftIsFavorite?: boolean
   rightIsFavorite?: boolean
   onToggleFavorite?: (side: 'left' | 'right') => void
+  /** Touch Compare bar (docs §5.4): Prev/Next step buttons for the ACTIVE pane,
+   *  rendered only when provided AND the viewport is coarse-pointer. Phones
+   *  have no hardware ←/→ keys, so this is the only way to cycle candidates. */
+  onStepActivePane?: (delta: -1 | 1) => void
+  /** Read-only server (§6): hides the per-pane Star buttons. */
+  readOnly?: boolean
 }
 
 const INITIAL_TRANSFORM: ComparePaneTransform = {
@@ -69,6 +76,23 @@ const INITIAL_TRANSFORM: ComparePaneTransform = {
 // Quiet period after which a wheel-pan gesture commits its live pan into React
 // state — the same 150ms window useViewerTransform uses.
 const WHEEL_PAN_QUIET_MS = 150
+
+// Touch tap geometry — identical thresholds to the Loupe (docs §4.2).
+const TOUCH_TAP_MOVE_THRESHOLD_PX = 10
+const TOUCH_TAP_MAX_DURATION_MS = 350
+const TOUCH_DOUBLE_TAP_WINDOW_MS = 300
+const TOUCH_DOUBLE_TAP_DISTANCE_PX = 36
+const TOUCH_SYNTHETIC_DBCLICK_SUPPRESS_MS = 400
+const INTERACTIVE_TAP_SELECTOR =
+  'button, a, input, select, .viewer-info-bar, .viewer-zoom-hud, .viewer-nav-chevron, .exif-panel'
+
+// Safari traps on the pane stage: no page zoom on pinch, no long-press callout,
+// no text selection while dragging a photo.
+const PANE_STAGE_TOUCH_STYLE: CSSProperties = {
+  touchAction: 'none',
+  WebkitTouchCallout: 'none',
+  userSelect: 'none',
+}
 
 type Transforms = { left: ComparePaneTransform; right: ComparePaneTransform }
 
@@ -177,7 +201,10 @@ function CompareView({
   leftIsFavorite = false,
   rightIsFavorite = false,
   onToggleFavorite,
+  onStepActivePane,
+  readOnly = false,
 }: CompareViewProps, ref: React.Ref<CompareViewHandle>) {
+  const { isTouch } = useViewport()
   const [transforms, setTransforms] = useState<Transforms>({
     left: INITIAL_TRANSFORM,
     right: INITIAL_TRANSFORM,
@@ -222,6 +249,25 @@ function CompareView({
   const wheelZoomRef = useRef<{ delta: number; clientX: number; clientY: number; side: CompareSide } | null>(null)
   const wheelZoomRafRef = useRef<number | null>(null)
   const wheelPanQuietTimerRef = useRef<number | null>(null)
+  // Per-pane live pointer set: a pinch is only recognised when BOTH fingers
+  // landed on the same stage, and each pane tracks its own fingers.
+  const panePointersRef = useRef<{ left: Map<number, { x: number; y: number }>; right: Map<number, { x: number; y: number }> }>({
+    left: new Map(),
+    right: new Map(),
+  })
+  const pinchRef = useRef<{ side: CompareSide; initialDistance: number; initialScale: number } | null>(null)
+  const touchTapRef = useRef<{
+    side: CompareSide
+    pointerId: number
+    startX: number
+    startY: number
+    startTime: number
+    moved: boolean
+    multiTouch: boolean
+    interactiveTarget: boolean
+  } | null>(null)
+  const lastTapRef = useRef<{ x: number; y: number; time: number } | null>(null)
+  const lastTouchDoubleTapAtRef = useRef(0)
 
   // Latest-value refs for the gesture handlers and the imperative handle.
   // The image refs are assigned during render (the standard latest-ref
@@ -286,6 +332,24 @@ function CompareView({
       return { width: naturalWidth, height: naturalHeight }
     }
     return { width: 0, height: 0 }
+  }
+
+  // The pane's CURRENT display zoom percent — the pinch baseline. Mirrors the
+  // wheel-zoom base computation so a pinch started at fit-screen scales from
+  // what is actually on screen, not from a stale 100%.
+  const getPaneZoomPercent = (side: CompareSide): number => {
+    const transform = transformsRef.current[side]
+    const natural = getNaturalSize(side)
+    const img = getImg(side)
+    const baseWidth = img && img.naturalWidth > 0 ? img.naturalWidth : natural.width
+    const imgRect = img ? img.getBoundingClientRect() : null
+    if (transform.fitMode === 'custom') {
+      return transform.zoomPercent
+    }
+    if (imgRect && imgRect.width > 0 && natural.width > 0) {
+      return getDisplayZoomPercent(natural, transform.fitMode, transform.zoomPercent, false, baseWidth, imgRect.width)
+    }
+    return transform.zoomPercent
   }
 
   const clampPanePan = (
@@ -365,13 +429,52 @@ function CompareView({
     if (event.pointerType === 'mouse' && event.button !== 0) {
       return
     }
+    const pointers = panePointersRef.current[side]
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
+
+    if (event.pointerType === 'touch') {
+      const interactive = (event.target as Element | null)?.closest(INTERACTIVE_TAP_SELECTOR)
+      touchTapRef.current = {
+        side,
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        startTime: performance.now(),
+        moved: false,
+        multiTouch: pointers.size >= 2,
+        interactiveTarget: Boolean(interactive),
+      }
+      if (pointers.size >= 2) {
+        // A second finger cancels the pan drag and starts a pinch.
+        if (dragStateRef.current.isDragging) {
+          dragStateRef.current.isDragging = false
+          dragStateRef.current.pointerId = null
+          cancelPendingPanRaf()
+        }
+        const otherId = Array.from(pointers.keys()).find((id) => id !== event.pointerId)
+        const other = otherId === undefined ? undefined : pointers.get(otherId)
+        if (other) {
+          pinchRef.current = {
+            side,
+            initialDistance: Math.hypot(other.x - event.clientX, other.y - event.clientY),
+            initialScale: getPaneZoomPercent(side),
+          }
+        }
+      }
+    }
+
     const transform = transformsRef.current[side]
-    if (transform.fitMode === 'fit-screen') {
+    const stage = event.currentTarget
+    const canPan = transform.fitMode !== 'fit-screen'
+    // Touch always captures: a pinch or a tap can drift off the stage, and the
+    // remaining finger must keep reporting to it.
+    if (canPan || event.pointerType === 'touch') {
+      stage.setPointerCapture?.(event.pointerId)
+    }
+    if (!canPan) {
       // Nothing overflows at fit: the click belongs to focus, not to a pan.
       return
     }
-    const stage = event.currentTarget
-    stage.setPointerCapture?.(event.pointerId)
     // The drag owns the pan from here: a pending wheel-pan quiet commit must
     // not land mid-drag.
     cancelPendingWheelPanQuiet()
@@ -392,6 +495,34 @@ function CompareView({
   }
 
   const handlePanePointerMove = (side: CompareSide, event: ReactPointerEvent<HTMLDivElement>) => {
+    const pointers = panePointersRef.current[side]
+    if (pointers.has(event.pointerId)) {
+      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
+    }
+
+    const tap = touchTapRef.current
+    if (tap && tap.side === side && tap.pointerId === event.pointerId && !tap.moved) {
+      const dx = event.clientX - tap.startX
+      const dy = event.clientY - tap.startY
+      if (Math.hypot(dx, dy) > TOUCH_TAP_MOVE_THRESHOLD_PX) {
+        tap.moved = true
+      }
+    }
+
+    const pinch = pinchRef.current
+    if (pinch && pinch.side === side && pointers.size >= 2) {
+      const otherId = Array.from(pointers.keys()).find((id) => id !== event.pointerId)
+      const other = otherId === undefined ? undefined : pointers.get(otherId)
+      if (other && pinch.initialDistance > 0) {
+        const distance = Math.hypot(other.x - event.clientX, other.y - event.clientY)
+        const midX = (other.x + event.clientX) / 2
+        const midY = (other.y + event.clientY) / 2
+        const nextScale = clampZoomPercent(pinch.initialScale * (distance / pinch.initialDistance))
+        applyZoomAtScale(side, nextScale, midX, midY)
+      }
+      return
+    }
+
     const drag = dragStateRef.current
     if (!drag.isDragging || drag.pointerId !== event.pointerId) {
       return
@@ -420,18 +551,67 @@ function CompareView({
     if (stage.hasPointerCapture?.(event.pointerId)) {
       stage.releasePointerCapture(event.pointerId)
     }
+    const pointers = panePointersRef.current[side]
+    pointers.delete(event.pointerId)
+    if (pointers.size < 2) {
+      pinchRef.current = null
+    }
     const drag = dragStateRef.current
-    if (!drag.isDragging || drag.pointerId !== event.pointerId) {
+    if (drag.isDragging && drag.pointerId === event.pointerId) {
+      drag.isDragging = false
+      drag.pointerId = null
+      cancelPendingPanRaf()
+      commitLivePans()
+    }
+    // Runs even when no pan drag was armed: a tap at fit-screen never starts a
+    // drag, and it still has to resolve into a focus or a zoom toggle.
+    evaluatePaneTap(side, event)
+  }
+
+  // A cancelled pointer is never a tap: drop the tap and pinch state, then run
+  // the same release bookkeeping a pointerup would.
+  const handlePanePointerCancel = (side: CompareSide, event: ReactPointerEvent<HTMLDivElement>) => {
+    touchTapRef.current = null
+    const pointers = panePointersRef.current[side]
+    pointers.delete(event.pointerId)
+    if (pointers.size < 2) {
+      pinchRef.current = null
+    }
+    handlePanePointerUp(side, event)
+  }
+
+  // Pointer-driven tap resolution: a clean double-tap toggles Fit ↔ 100% on
+  // that pane; a single tap on an inactive pane focuses it.
+  const evaluatePaneTap = (side: CompareSide, event: ReactPointerEvent<HTMLDivElement>) => {
+    const tap = touchTapRef.current
+    if (!tap || tap.side !== side || tap.pointerId !== event.pointerId) {
       return
     }
-    drag.isDragging = false
-    drag.pointerId = null
-    cancelPendingPanRaf()
-    commitLivePans()
+    touchTapRef.current = null
+    const elapsed = performance.now() - tap.startTime
+    if (tap.moved || tap.multiTouch || tap.interactiveTarget || elapsed >= TOUCH_TAP_MAX_DURATION_MS) {
+      return
+    }
+    const last = lastTapRef.current
+    const now = performance.now()
+    if (
+      last &&
+      now - last.time < TOUCH_DOUBLE_TAP_WINDOW_MS &&
+      Math.hypot(event.clientX - last.x, event.clientY - last.y) < TOUCH_DOUBLE_TAP_DISTANCE_PX
+    ) {
+      lastTapRef.current = null
+      lastTouchDoubleTapAtRef.current = now
+      togglePaneZoomAtPoint(side, event.clientX, event.clientY)
+      return
+    }
+    lastTapRef.current = { x: event.clientX, y: event.clientY, time: now }
+    if (side !== activeSideRef.current) {
+      onFocusSide(side)
+    }
   }
 
   // ---- Double-click: fit ↔ 100% anchored at the clicked point --------------
-  const handlePaneDoubleClick = (side: CompareSide, event: ReactMouseEvent<HTMLDivElement>) => {
+  const applyPaneZoomToggle = (side: CompareSide, clientX: number, clientY: number) => {
     const transform = transformsRef.current[side]
     const targets: CompareSide[] = isSyncedRef.current ? ['left', 'right'] : [side]
 
@@ -457,10 +637,10 @@ function CompareView({
     if (imgRect.width <= 0 || imgRect.height <= 0) {
       return
     }
-    const fracX = clamp01((event.clientX - imgRect.left) / imgRect.width)
-    const fracY = clamp01((event.clientY - imgRect.top) / imgRect.height)
-    const cursorX = event.clientX - stageRect.left
-    const cursorY = event.clientY - stageRect.top
+    const fracX = clamp01((clientX - imgRect.left) / imgRect.width)
+    const fracY = clamp01((clientY - imgRect.top) / imgRect.height)
+    const cursorX = clientX - stageRect.left
+    const cursorY = clientY - stageRect.top
 
     applyTransforms((current) => {
       const next = { ...current }
@@ -474,6 +654,62 @@ function CompareView({
         // viewport, so both panes show the detail at the same place.
         const pan = computeAnchoredComparePan(fracX, fracY, cursorX, cursorY, natural, getViewport(target))
         next[target] = { fitMode: 'actual', zoomPercent: 100, pan }
+      }
+      return next
+    })
+  }
+
+  const handlePaneDoubleClick = (side: CompareSide, event: ReactMouseEvent<HTMLDivElement>) => {
+    // Swallow the synthetic dblclick a browser may still emit for a touch
+    // double-tap it already resolved through pointer events. The pointer-driven
+    // path calls applyPaneZoomToggle directly, so it is never self-suppressed.
+    if (
+      lastTouchDoubleTapAtRef.current > 0 &&
+      performance.now() - lastTouchDoubleTapAtRef.current < TOUCH_SYNTHETIC_DBCLICK_SUPPRESS_MS
+    ) {
+      return
+    }
+    applyPaneZoomToggle(side, event.clientX, event.clientY)
+  }
+
+  // Touch double-tap reuses the exact fit ↔ 100% toggle the double-click runs,
+  // anchored at the tap point.
+  const togglePaneZoomAtPoint = (side: CompareSide, clientX: number, clientY: number) => {
+    applyPaneZoomToggle(side, clientX, clientY)
+  }
+
+  // Pinch zoom: an explicit target scale anchored at the finger midpoint. Both
+  // panes move in lockstep while Sync Lock is on, only the pinched pane when
+  // it is unlocked.
+  const applyZoomAtScale = (side: CompareSide, nextScale: number, midX: number, midY: number) => {
+    const targets: CompareSide[] = isSyncedRef.current ? ['left', 'right'] : [side]
+    // The anchor point is read ONCE from the pinched pane, mirroring the
+    // wheel-zoom contract: per-pane rects would slam the opposite pane to its
+    // pan boundary.
+    const anchorImg = getImg(side)
+    const anchorStage = getStage(side)
+    const anchorImgRect = anchorImg ? anchorImg.getBoundingClientRect() : null
+    const anchorStageRect = anchorStage ? anchorStage.getBoundingClientRect() : null
+    const anchorFracX =
+      anchorImgRect && anchorImgRect.width > 0 ? clamp01((midX - anchorImgRect.left) / anchorImgRect.width) : 0.5
+    const anchorFracY =
+      anchorImgRect && anchorImgRect.height > 0 ? clamp01((midY - anchorImgRect.top) / anchorImgRect.height) : 0.5
+    const anchorCursorX = anchorStageRect ? midX - anchorStageRect.left : midX
+    const anchorCursorY = anchorStageRect ? midY - anchorStageRect.top : midY
+    applyTransforms((current) => {
+      const next = { ...current }
+      for (const target of targets) {
+        const natural = getNaturalSize(target)
+        const stage = getStage(target)
+        if (!stage || natural.width <= 0 || natural.height <= 0) {
+          continue
+        }
+        const targetSize = {
+          width: (natural.width * nextScale) / 100,
+          height: (natural.height * nextScale) / 100,
+        }
+        const pan = computeAnchoredComparePan(anchorFracX, anchorFracY, anchorCursorX, anchorCursorY, targetSize, getViewport(target))
+        next[target] = { fitMode: 'custom', zoomPercent: nextScale, pan }
       }
       return next
     })
@@ -617,11 +853,18 @@ function CompareView({
     }
     const leftListener = (event: WheelEvent) => wheelHandlerRef.current('left', event)
     const rightListener = (event: WheelEvent) => wheelHandlerRef.current('right', event)
+    // Safari turns a 2-finger pinch on a pane into a PAGE zoom unless the
+    // gesture is cancelled; React's synthetic listeners are passive.
+    const gestureListener = (event: Event) => event.preventDefault()
     leftStage.addEventListener('wheel', leftListener, { passive: false })
     rightStage.addEventListener('wheel', rightListener, { passive: false })
+    leftStage.addEventListener('gesturestart', gestureListener, { passive: false })
+    rightStage.addEventListener('gesturestart', gestureListener, { passive: false })
     return () => {
       leftStage.removeEventListener('wheel', leftListener)
       rightStage.removeEventListener('wheel', rightListener)
+      leftStage.removeEventListener('gesturestart', gestureListener)
+      rightStage.removeEventListener('gesturestart', gestureListener)
     }
   }, [])
 
@@ -786,10 +1029,11 @@ function CompareView({
         <div
           className="compare-pane-stage"
           ref={side === 'left' ? leftStageRef : rightStageRef}
+          style={PANE_STAGE_TOUCH_STYLE}
           onPointerDown={(event) => handlePanePointerDown(side, event)}
           onPointerMove={(event) => handlePanePointerMove(side, event)}
           onPointerUp={(event) => handlePanePointerUp(side, event)}
-          onPointerCancel={(event) => handlePanePointerUp(side, event)}
+          onPointerCancel={(event) => handlePanePointerCancel(side, event)}
           onDoubleClick={(event) => handlePaneDoubleClick(side, event)}
         >
           {image ? (
@@ -808,7 +1052,7 @@ function CompareView({
           {side === 'left' ? 'A' : 'B'}
         </span>
         <div className="compare-pane-bar">
-          {onToggleFavorite ? (
+          {onToggleFavorite && !readOnly ? (
             <button
               type="button"
               className={`compare-pane-favorite${isFavorite ? ' compare-pane-favorite-active' : ''}`}
@@ -889,6 +1133,28 @@ function CompareView({
             <span>Swap</span>
           </button>
         </div>
+        {onStepActivePane && isTouch ? (
+          <div className="compare-bar">
+            <button
+              type="button"
+              className="compare-step-btn"
+              aria-label="Previous photo"
+              title="Previous photo"
+              onClick={() => onStepActivePane(-1)}
+            >
+              <ChevronLeft size={13} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="compare-step-btn"
+              aria-label="Next photo"
+              title="Next photo"
+              onClick={() => onStepActivePane(1)}
+            >
+              <ChevronRight size={13} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
         <div className="compare-header-right">
           <button
             type="button"

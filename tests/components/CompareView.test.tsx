@@ -452,3 +452,182 @@ describe('CompareView favorite buttons', () => {
     expect((panes[1] as HTMLElement).querySelector('.compare-pane-favorite')).toBeNull()
   })
 })
+
+describe('CompareView touch gestures', () => {
+  // happy-dom answers every media query with matches:false, so the touch-only
+  // chrome has to be simulated by replacing matchMedia for the duration.
+  function stubMatchMedia(responses: Record<string, boolean>) {
+    const original = window.matchMedia
+    Object.defineProperty(window, 'matchMedia', {
+      value: (query: string) => ({
+        media: query,
+        matches: responses[query] ?? false,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        onchange: null,
+        dispatchEvent: () => true,
+      }),
+      configurable: true,
+      writable: true,
+    })
+    return () => {
+      Object.defineProperty(window, 'matchMedia', {
+        value: original,
+        configurable: true,
+        writable: true,
+      })
+    }
+  }
+
+  function touchPointer(event: Record<string, unknown>) {
+    return pointer({ pointerType: 'touch', ...event })
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('2-finger pinch scales both panes in lockstep while synced', () => {
+    const { container } = render(<CompareView {...defaultProps({ isSynced: true })} />)
+    const { stages } = stubPaneGeometry(container)
+    const imgs = container.querySelectorAll<HTMLImageElement>('.compare-pane-image')
+
+    fireEvent.pointerDown(stages[0] as HTMLElement, touchPointer({ pointerId: 1, clientX: 100, clientY: 150 }))
+    fireEvent.pointerDown(stages[0] as HTMLElement, touchPointer({ pointerId: 2, clientX: 200, clientY: 150 }))
+    // Distance doubles. The 400px fit-screen render of a 6000px photo reads
+    // 6.67%, which the zoom clamp floors at the 10% minimum, so the pinch lands
+    // on 20% → 1200px wide in BOTH panes.
+    fireEvent.pointerMove(stages[0] as HTMLElement, touchPointer({ pointerId: 2, clientX: 300, clientY: 150 }))
+
+    expect(imgs[0].style.width).toBe('1200px')
+    expect(imgs[1].style.width).toBe('1200px')
+    expect(imgs[0]).toHaveClass('compare-pane-image-zoomed')
+    expect(imgs[1]).toHaveClass('compare-pane-image-zoomed')
+  })
+
+  it('2-finger pinch scales only the pinched pane while unlocked', () => {
+    const { container } = render(<CompareView {...defaultProps({ isSynced: false })} />)
+    const { stages } = stubPaneGeometry(container)
+    const imgs = container.querySelectorAll<HTMLImageElement>('.compare-pane-image')
+
+    fireEvent.pointerDown(stages[0] as HTMLElement, touchPointer({ pointerId: 1, clientX: 100, clientY: 150 }))
+    fireEvent.pointerDown(stages[0] as HTMLElement, touchPointer({ pointerId: 2, clientX: 200, clientY: 150 }))
+    fireEvent.pointerMove(stages[0] as HTMLElement, touchPointer({ pointerId: 2, clientX: 300, clientY: 150 }))
+
+    expect(imgs[0].style.width).toBe('1200px')
+    // The untouched pane keeps its fit-screen layout: no explicit pixel box.
+    expect(imgs[1].style.width).toBe('')
+    expect(imgs[1]).not.toHaveClass('compare-pane-image-zoomed')
+  })
+
+  it('touch double-tap toggles Fit ↔ 100% and swallows the synthetic dblclick', () => {
+    const { container } = render(<CompareView {...defaultProps({ isSynced: true })} />)
+    const { stages } = stubPaneGeometry(container)
+    const imgs = container.querySelectorAll('.compare-pane-image')
+
+    fireEvent.pointerDown(stages[0] as HTMLElement, touchPointer({ pointerId: 1, clientX: 200, clientY: 150 }))
+    fireEvent.pointerUp(stages[0] as HTMLElement, touchPointer({ pointerId: 1, clientX: 200, clientY: 150 }))
+    fireEvent.pointerDown(stages[0] as HTMLElement, touchPointer({ pointerId: 1, clientX: 206, clientY: 152 }))
+    fireEvent.pointerUp(stages[0] as HTMLElement, touchPointer({ pointerId: 1, clientX: 206, clientY: 152 }))
+
+    expect(imgs[0]).toHaveClass('compare-pane-image-zoomed')
+    expect(imgs[1]).toHaveClass('compare-pane-image-zoomed')
+
+    // The synthetic dblclick a browser may still emit for the same gesture must
+    // not toggle the panes back to fit.
+    fireEvent.doubleClick(stages[0] as HTMLElement, { clientX: 200, clientY: 150 })
+    expect(imgs[0]).toHaveClass('compare-pane-image-zoomed')
+    expect(imgs[1]).toHaveClass('compare-pane-image-zoomed')
+  })
+
+  it('single tap on an inactive pane focuses that pane', () => {
+    const onFocusSide = vi.fn()
+    const { container } = render(<CompareView {...defaultProps({ activeSide: 'right', onFocusSide })} />)
+    const { stages } = stubPaneGeometry(container)
+
+    fireEvent.pointerDown(stages[0] as HTMLElement, touchPointer({ pointerId: 1, clientX: 200, clientY: 150 }))
+    fireEvent.pointerUp(stages[0] as HTMLElement, touchPointer({ pointerId: 1, clientX: 200, clientY: 150 }))
+    expect(onFocusSide).toHaveBeenCalledWith('left')
+  })
+
+  it('cancels a live pan drag when a second finger lands', () => {
+    const callbacks = stubRaf()
+    const { container } = render(<CompareView {...defaultProps({ isSynced: false })} />)
+    const { stages } = stubPaneGeometry(container)
+    const imgs = container.querySelectorAll<HTMLImageElement>('.compare-pane-image')
+
+    // Zoom the left pane so it is pannable.
+    fireEvent.doubleClick(stages[0] as HTMLElement, { clientX: 200, clientY: 150 })
+    act(() => {
+      for (const cb of callbacks.splice(0)) cb(16)
+    })
+
+    // One finger pans +60px.
+    fireEvent.pointerDown(stages[0] as HTMLElement, touchPointer({ pointerId: 1, clientX: 100, clientY: 100 }))
+    fireEvent.pointerMove(stages[0] as HTMLElement, touchPointer({ pointerId: 1, clientX: 160, clientY: 100 }))
+    act(() => {
+      for (const cb of callbacks.splice(0)) cb(16)
+    })
+    expect(imgs[0].style.transform).toBe('translate(60px, 0px)')
+
+    // Second finger: the pan drag is cancelled and the pinch takes over, so the
+    // +60px pan never commits and the zoom is rewritten at the midpoint. Finger 1
+    // already sits at x=160, so the initial gap is 40px and the final gap 100px:
+    // 10% (the clamped fit baseline) × 2.5 = 25% → 1500px.
+    fireEvent.pointerDown(stages[0] as HTMLElement, touchPointer({ pointerId: 2, clientX: 200, clientY: 100 }))
+    fireEvent.pointerMove(stages[0] as HTMLElement, touchPointer({ pointerId: 1, clientX: 300, clientY: 100 }))
+    act(() => {
+      for (const cb of callbacks.splice(0)) cb(16)
+    })
+    expect(imgs[0].style.width).toBe('1500px')
+    expect(imgs[0].style.transform).not.toBe('translate(60px, 0px)')
+  })
+
+  it('binds a non-passive gesturestart guard on both pane stages', () => {
+    const { container } = render(<CompareView {...defaultProps()} />)
+    const { stages } = stubPaneGeometry(container)
+    for (const stage of stages) {
+      const event = new Event('gesturestart', { bubbles: true, cancelable: true })
+      ;(stage as HTMLElement).dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+    }
+  })
+
+  it('renders Prev/Next step buttons for the active pane on a coarse pointer', () => {
+    const restore = stubMatchMedia({ '(pointer: coarse)': true })
+    const onStepActivePane = vi.fn()
+    const { container } = render(<CompareView {...defaultProps({ onStepActivePane })} />)
+    const bar = container.querySelector('.compare-bar') as HTMLElement
+    expect(bar).not.toBeNull()
+
+    fireEvent.click(within(bar).getByRole('button', { name: 'Previous photo' }))
+    expect(onStepActivePane).toHaveBeenLastCalledWith(-1)
+    fireEvent.click(within(bar).getByRole('button', { name: 'Next photo' }))
+    expect(onStepActivePane).toHaveBeenLastCalledWith(1)
+    restore()
+  })
+
+  it('omits the step buttons on a fine pointer and when the callback is absent', () => {
+    const restore = stubMatchMedia({})
+    const { container } = render(<CompareView {...defaultProps({ onStepActivePane: vi.fn() })} />)
+    expect(container.querySelector('.compare-bar')).toBeNull()
+    restore()
+
+    const touch = stubMatchMedia({ '(pointer: coarse)': true })
+    const { container: noCallback } = render(<CompareView {...defaultProps()} />)
+    expect(noCallback.querySelector('.compare-bar')).toBeNull()
+    touch()
+  })
+
+  it('hides the pane Star buttons under readOnly and keeps them otherwise', () => {
+    const { container: readOnly } = render(
+      <CompareView {...defaultProps({ onToggleFavorite: vi.fn(), readOnly: true })} />,
+    )
+    expect(readOnly.querySelector('.compare-pane-favorite')).toBeNull()
+
+    const { container: writable } = render(<CompareView {...defaultProps({ onToggleFavorite: vi.fn() })} />)
+    expect(writable.querySelectorAll('.compare-pane-favorite')).toHaveLength(2)
+  })
+})

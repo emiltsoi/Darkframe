@@ -1,4 +1,4 @@
-import { beforeAll, afterAll, beforeEach, describe, it, expect, vi } from 'vitest'
+import { beforeAll, afterAll, afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { act, fireEvent, render, renderHook } from '@testing-library/react'
 import { useViewerTransform } from '../../src/hooks/useViewerTransform'
 import Viewer from '../../src/components/Viewer'
@@ -1100,5 +1100,199 @@ describe('Viewer rotated geometry (Part 2.2)', () => {
     expect(button?.classList.contains('viewer-info-btn-active')).toBe(false)
     fireEvent.click(button as Element)
     expect(onRotate).toHaveBeenCalledWith('cw')
+  })
+})
+
+describe('useViewerTransform touch tap layer', () => {
+  // A controllable clock: the tap windows (350ms tap, 300ms double-tap, 260ms
+  // single-tap debounce, 400ms synthetic-dblclick suppression) are all
+  // performance.now() deltas, so the test drives time explicitly instead of
+  // sleeping.
+  function installClock() {
+    let now = 1_000
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    return {
+      advance(ms: number) {
+        now += ms
+        vi.advanceTimersByTime(ms)
+      },
+    }
+  }
+
+  function tap(
+    result: ReturnType<typeof setup>['result'],
+    stage: HTMLDivElement,
+    options: { x?: number; y?: number; pointerId?: number; pointerType?: string; target?: Element } = {},
+  ) {
+    const { x = 400, y = 300, pointerId = 1, pointerType = 'touch', target } = options
+    result.current.onPointerDown(
+      pointer({ currentTarget: stage, clientX: x, clientY: y, pointerId, pointerType, target }),
+    )
+    result.current.onPointerUp(
+      pointer({ currentTarget: stage, clientX: x, clientY: y, pointerId, pointerType, target }),
+    )
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('fires onStageTap exactly once, 260ms after a clean single tap', () => {
+    vi.useFakeTimers()
+    const clock = installClock()
+    const onStageTap = vi.fn()
+    const { result, stage } = setup({}, { onStageTap })
+
+    act(() => {
+      tap(result, stage)
+    })
+    expect(onStageTap).not.toHaveBeenCalled()
+
+    act(() => {
+      clock.advance(259)
+    })
+    expect(onStageTap).not.toHaveBeenCalled()
+
+    act(() => {
+      clock.advance(1)
+    })
+    expect(onStageTap).toHaveBeenCalledTimes(1)
+  })
+
+  it('double-tap within 300ms toggles Fit ↔ 100%, skips onStageTap and swallows the synthetic dblclick', () => {
+    vi.useFakeTimers()
+    const clock = installClock()
+    const onStageTap = vi.fn()
+    const { result, stage } = setup({}, { onStageTap })
+
+    act(() => {
+      tap(result, stage, { x: 400, y: 300 })
+      clock.advance(120)
+      tap(result, stage, { x: 410, y: 305 })
+    })
+    // The second tap consumed the pair: zoom toggled, no single-tap fired.
+    expect(result.current.fitMode).toBe('actual')
+    expect(onStageTap).not.toHaveBeenCalled()
+
+    // A browser that still emits a synthetic dblclick for the same gesture must
+    // not toggle the zoom a second time.
+    act(() => {
+      result.current.onDoubleClick({ clientX: 400, clientY: 300 } as React.MouseEvent<HTMLDivElement>)
+    })
+    expect(result.current.fitMode).toBe('actual')
+
+    // Past the 400ms suppression window the synthetic dblclick works again.
+    act(() => {
+      clock.advance(400)
+      result.current.onDoubleClick({ clientX: 400, clientY: 300 } as React.MouseEvent<HTMLDivElement>)
+    })
+    expect(result.current.fitMode).toBe('fit-screen')
+  })
+
+  it('a second tap outside the 36px radius is a new single tap, not a double-tap', () => {
+    vi.useFakeTimers()
+    const clock = installClock()
+    const onStageTap = vi.fn()
+    const { result, stage } = setup({}, { onStageTap })
+
+    act(() => {
+      tap(result, stage, { x: 100, y: 100 })
+      clock.advance(120)
+      tap(result, stage, { x: 200, y: 100 })
+    })
+    expect(result.current.fitMode).toBe('fit-screen')
+    act(() => {
+      clock.advance(260)
+    })
+    expect(onStageTap).toHaveBeenCalledTimes(1)
+  })
+
+  it('a two-finger pinch never fires onStageTap', () => {
+    vi.useFakeTimers()
+    const clock = installClock()
+    const onStageTap = vi.fn()
+    const { result, stage } = setup({}, { onStageTap })
+
+    act(() => {
+      result.current.onPointerDown(pointer({ currentTarget: stage, pointerId: 1, clientX: 300, clientY: 300 }))
+      result.current.onPointerDown(pointer({ currentTarget: stage, pointerId: 2, clientX: 400, clientY: 300 }))
+      result.current.onPointerMove(pointer({ currentTarget: stage, pointerId: 2, clientX: 460, clientY: 300 }))
+      result.current.onPointerUp(pointer({ currentTarget: stage, pointerId: 2, clientX: 460, clientY: 300 }))
+      result.current.onPointerUp(pointer({ currentTarget: stage, pointerId: 1, clientX: 300, clientY: 300 }))
+      clock.advance(400)
+    })
+    expect(onStageTap).not.toHaveBeenCalled()
+  })
+
+  it('a drag beyond 10px never fires onStageTap', () => {
+    vi.useFakeTimers()
+    const clock = installClock()
+    const onStageTap = vi.fn()
+    const { result, stage } = setup({}, { onStageTap })
+
+    act(() => {
+      result.current.onPointerDown(pointer({ currentTarget: stage, clientX: 400, clientY: 300 }))
+      result.current.onPointerMove(pointer({ currentTarget: stage, clientX: 430, clientY: 300 }))
+      result.current.onPointerUp(pointer({ currentTarget: stage, clientX: 430, clientY: 300 }))
+      clock.advance(400)
+    })
+    expect(onStageTap).not.toHaveBeenCalled()
+  })
+
+  it('taps inside .viewer-info-bar controls never fire onStageTap', () => {
+    vi.useFakeTimers()
+    const clock = installClock()
+    const onStageTap = vi.fn()
+    const { result, stage } = setup({}, { onStageTap })
+    const bar = document.createElement('div')
+    bar.className = 'viewer-info-bar'
+    const button = document.createElement('button')
+    bar.appendChild(button)
+
+    act(() => {
+      tap(result, stage, { target: button })
+      clock.advance(400)
+    })
+    expect(onStageTap).not.toHaveBeenCalled()
+  })
+
+  it('pointercancel drops the armed single-tap timer', () => {
+    vi.useFakeTimers()
+    const clock = installClock()
+    const onStageTap = vi.fn()
+    const { result, stage } = setup({}, { onStageTap })
+
+    act(() => {
+      result.current.onPointerDown(pointer({ currentTarget: stage, clientX: 400, clientY: 300 }))
+      result.current.onPointerCancel(pointer({ currentTarget: stage, clientX: 400, clientY: 300 }))
+      clock.advance(400)
+    })
+    expect(onStageTap).not.toHaveBeenCalled()
+  })
+
+  it('mouse pointers never arm the tap timer (desktop behavior unchanged)', () => {
+    vi.useFakeTimers()
+    const clock = installClock()
+    const onStageTap = vi.fn()
+    const { result, stage } = setup({}, { onStageTap })
+
+    act(() => {
+      tap(result, stage, { pointerType: 'mouse' })
+      clock.advance(400)
+    })
+    expect(onStageTap).not.toHaveBeenCalled()
+  })
+
+  it('binds a non-passive gesturestart guard on the stage for its lifetime', () => {
+    const { stage } = setup()
+    const calls = (stage.addEventListener as unknown as ReturnType<typeof vi.fn>).mock.calls
+    const gesture = calls.find((entry) => entry[0] === 'gesturestart')
+    expect(gesture).toBeDefined()
+    expect(gesture?.[2]).toEqual({ passive: false })
+    const event = { preventDefault: vi.fn() }
+    ;(gesture?.[1] as (event: unknown) => void)(event)
+    expect(event.preventDefault).toHaveBeenCalledTimes(1)
   })
 })
