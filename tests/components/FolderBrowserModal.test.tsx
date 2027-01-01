@@ -116,4 +116,29 @@ describe('FolderBrowserModal', () => {
     renderModal({ listSubdirectories: vi.fn(async () => { throw new Error('Denied') }) })
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Denied'))
   })
+
+  // --- Touch single-tap drill-in (docs/IPHONE-DUO §4.3) ----------------------
+
+  it('drills in on a single tap when isTouch', async () => {
+    const { listSubdirectories } = renderModal({ isTouch: true })
+    await waitFor(() => expect(screen.getByRole('option', { name: /photos/i })).toBeInTheDocument())
+    // One tap — no double-click, no Enter — lands inside /photos.
+    fireEvent.click(screen.getByRole('option', { name: /photos/i }))
+    await waitFor(() => expect(screen.getByRole('option', { name: /2026/i })).toBeInTheDocument())
+    expect(listSubdirectories).toHaveBeenLastCalledWith('/photos')
+  })
+
+  it('keeps single-click highlight and double-click drill-in when isTouch is false', async () => {
+    const { listSubdirectories } = renderModal({ isTouch: false })
+    await waitFor(() => expect(screen.getByRole('option', { name: /photos/i })).toBeInTheDocument())
+    const item = screen.getByRole('option', { name: /photos/i })
+    // Single click highlights only: the listing never changes.
+    fireEvent.click(item)
+    expect(item).toHaveAttribute('aria-selected', 'true')
+    expect(listSubdirectories).toHaveBeenCalledTimes(1)
+    // Double-click drills in.
+    fireEvent.doubleClick(item)
+    await waitFor(() => expect(screen.getByRole('option', { name: /2026/i })).toBeInTheDocument())
+    expect(listSubdirectories).toHaveBeenLastCalledWith('/photos')
+  })
 })

@@ -16,6 +16,11 @@ interface FolderBrowserModalProps {
   onClose: () => void
   onOpen: (path: string) => void
   listSubdirectories: (path: string) => Promise<DirectoryListing>
+  /** Coarse primary pointer (docs/IPHONE-DUO-POLISH-AND-SUBFOLDERS-DESIGN.md
+   *  §4.3): a single tap on a folder item drills straight in instead of
+   *  requiring the desktop double-click. Desktop keeps single-click highlight
+   *  + double-click / Enter drill-in. */
+  isTouch?: boolean
 }
 
 // Clickable breadcrumb segments for a virtual POSIX path, rooted at rootLabel.
@@ -48,6 +53,7 @@ export default function FolderBrowserModal({
   onClose,
   onOpen,
   listSubdirectories,
+  isTouch = false,
 }: FolderBrowserModalProps) {
   const dialogRef = useFocusTrap(isOpen, onClose)
   const [currentPath, setCurrentPath] = useState('/')
@@ -234,7 +240,15 @@ export default function FolderBrowserModal({
                 className={`folder-browser-item${index === highlightedIndex ? ' folder-browser-item-active' : ''}`}
                 onMouseEnter={() => setHighlightedIndex(index)}
                 onDoubleClick={() => drillIn(entry)}
-                onClick={() => setHighlightedIndex(index)}
+                onClick={() => {
+                  // Touch (§4.3): one tap drills in — double-tapping a folder
+                  // on a phone is awkward. Desktop keeps highlight-only.
+                  if (isTouch) {
+                    drillIn(entry)
+                    return
+                  }
+                  setHighlightedIndex(index)
+                }}
               >
                 <Folder size={15} strokeWidth={1.75} aria-hidden="true" />
                 <span className="folder-browser-item-name">{entry.name}</span>

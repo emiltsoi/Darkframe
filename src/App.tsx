@@ -42,6 +42,7 @@ import {
   DEFAULT_SHARPEN_STRENGTH,
   buildSharpenKernelMatrix,
   normalizePersistedSharpenStrength,
+  supportsSvgSharpen,
 } from './utils/sharpen'
 import {
   DEFAULT_THEME,
@@ -50,7 +51,7 @@ import {
   normalizeThemeId,
   type ThemeId,
 } from './utils/theme'
-import { fetchAuthStatus, type ServerConfig, type WebBridgeApi } from './api/web-bridge'
+import { fetchAuthStatus, type ServerConfig, type SubdirectoryEntry, type WebBridgeApi } from './api/web-bridge'
 import type { UpdateStatus } from '../electron/updater'
 
 const DEFAULT_SLIDESHOW_CONFIG: SlideshowConfig = {
@@ -223,6 +224,13 @@ export default function App() {
   const [isHelpOpen, setIsHelpOpen] = useState(false)
   const [isExifOpen, setIsExifOpen] = usePersistedState<boolean>('pictureBrowser.exifOpen', false)
   const [isSharpened, setIsSharpened] = usePersistedState<boolean>('pictureBrowser.sharpen', false)
+  // WebKit sharpen gate (design doc §2.2): the dynamic feConvolveMatrix filter
+  // renders high-res photos solid black on Safari/iOS, so the whole sharpen
+  // surface hides there. Every consumer reads effectiveSharpened, never
+  // isSharpened, so a persisted pictureBrowser.sharpen=true can never apply
+  // .viewer-image-sharpened on WebKit.
+  const supportsSharpen = useMemo(() => supportsSvgSharpen(), [])
+  const effectiveSharpened = supportsSharpen && isSharpened
   const [sharpenStrength, setSharpenStrength] = usePersistedState<number>(
     'pictureBrowser.sharpenStrength',
     DEFAULT_SHARPEN_STRENGTH,
@@ -450,6 +458,44 @@ export default function App() {
   useEffect(() => api?.onOpenRecentFolder?.((folderPath) => {
     void loadDirectory(folderPath)
   }), [api, loadDirectory])
+
+  // --- Inline subfolder navigation (design doc §4.1) ------------------------
+  // subfolders and parentFolder live completely apart from images/filteredImages:
+  // the photo pipeline (selection, Loupe, Compare, Slideshow, filters, the
+  // "N images" count, GridView virtualization) never sees them. Every
+  // loadedDirectoryPath change refetches the children with stale-response
+  // cancellation; the folder switch clears the previous folder's entries
+  // immediately so stale children never flash inside the new folder. An
+  // unavailable or failing list resets to []/null.
+  const [subfolders, setSubfolders] = useState<SubdirectoryEntry[]>([])
+  const [parentFolder, setParentFolder] = useState<string | null>(null)
+
+  useEffect(() => {
+    setSubfolders([])
+    setParentFolder(null)
+    if (!isAuthReady || !loadedDirectoryPath) {
+      return
+    }
+    const listSubdirectories = api?.listSubdirectories
+    if (!listSubdirectories) {
+      return
+    }
+    let cancelled = false
+    void listSubdirectories(loadedDirectoryPath)
+      .then((result) => {
+        if (cancelled) return
+        setSubfolders(result.dirs)
+        setParentFolder(result.parent)
+      })
+      .catch(() => {
+        if (cancelled) return
+        setSubfolders([])
+        setParentFolder(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isAuthReady, loadedDirectoryPath, api])
 
   useEffect(() => {
     return () => window.clearTimeout(toastTimerRef.current)
@@ -965,6 +1011,12 @@ export default function App() {
 
   const handleOpenRecentFolder = useCallback((folderPath: string) => {
     void loadDirectory(folderPath)
+  }, [loadDirectory])
+
+  // Grid View subfolder drill-in (§4.2): a pill/card tap loads that folder
+  // through the same path as the breadcrumb and recent-folders navigation.
+  const handleNavigateToSubfolder = useCallback((path: string) => {
+    void loadDirectory(path)
   }, [loadDirectory])
 
   const handleCopyImage = useCallback(async (image: ImageItem) => {
@@ -2021,6 +2073,8 @@ export default function App() {
           return
         }
         if (key === 's') {
+          // WebKit (§2.2): sharpen is hidden there, so S is a no-op.
+          if (!supportsSharpen) return
           event.preventDefault()
           const next = !isSharpened
           setIsSharpened(next)
@@ -2399,6 +2453,8 @@ export default function App() {
         event.preventDefault()
         setIsExifOpen((current) => !current)
       } else if (key === 's') {
+        // WebKit (§2.2): sharpen is hidden there, so S is a no-op.
+        if (!supportsSharpen) return
         event.preventDefault()
         const next = !isSharpened
         setIsSharpened(next)
@@ -2774,7 +2830,7 @@ export default function App() {
         onToggleCompare={handleToggleCompare}
         isExifOpen={isExifOpen}
         onToggleExif={handleToggleExif}
-        isSharpened={isSharpened}
+        isSharpened={effectiveSharpened}
         sharpenStrength={sharpenStrength}
         onSetSharpened={handleSetSharpened}
         onCommitSharpenStrength={handleCommitSharpenStrength}
@@ -2782,6 +2838,7 @@ export default function App() {
         recentFolders={recentFolders}
         onOpenRecentFolder={handleOpenRecentFolder}
         supportsFullscreen={isWebMode ? supportsWebFullscreen : true}
+        supportsSharpen={supportsSharpen}
       />
 
       <main className={`content-grid${isPictureMode ? ' content-grid-picture-mode' : ''}${(isSidebarCollapsed || viewMode !== 'loupe') && !isPictureMode ? ' content-grid-sidebar-collapsed' : ''}`}>
@@ -2816,7 +2873,7 @@ export default function App() {
               rightPosition={compareRightIndex >= 0 ? `${compareRightIndex + 1} / ${filteredImages.length}` : ''}
               activeSide={compareActiveSide}
               isSynced={compareSynced}
-              isSharpened={isSharpened}
+              isSharpened={effectiveSharpened}
               tagIndex={tagIndex}
               selectedTags={selectedTags}
               leftIsFavorite={compareLeftImage ? favoriteNames.has(compareLeftImage.name) : false}
@@ -2859,6 +2916,9 @@ export default function App() {
               readOnly={readOnly}
               isTouchSelectMode={isTouchSelectMode}
               onToggleTouchSelectMode={handleToggleTouchSelectMode}
+              subfolders={subfolders}
+              parentFolder={parentFolder}
+              onNavigateToFolder={handleNavigateToSubfolder}
             />
           ) : (
           <Viewer
@@ -2907,7 +2967,7 @@ export default function App() {
             selectionCount={selectedPaths.size}
             isExifOpen={isExifOpen}
             onToggleExif={handleToggleExif}
-            isSharpened={isSharpened}
+            isSharpened={effectiveSharpened}
             exifData={exifData}
             isExifLoading={isExifLoading}
             recentFolders={recentFolders}
@@ -2971,17 +3031,21 @@ export default function App() {
           onClose={handleCloseTagEditor}
         />
       ) : null}
-      <svg aria-hidden="true" focusable="false" className="svg-filter-defs">
-        <filter id="pb-sharpen" colorInterpolationFilters="sRGB">
-          <feConvolveMatrix
-            ref={sharpenMatrixRef}
-            order="3"
-            kernelMatrix={buildSharpenKernelMatrix(sharpenStrength)}
-            edgeMode="duplicate"
-            preserveAlpha="true"
-          />
-        </filter>
-      </svg>
+      {/* WebKit (§2.2): the filter defs are never mounted where the kernel
+          would render solid black. */}
+      {supportsSharpen ? (
+        <svg aria-hidden="true" focusable="false" className="svg-filter-defs">
+          <filter id="pb-sharpen" colorInterpolationFilters="sRGB">
+            <feConvolveMatrix
+              ref={sharpenMatrixRef}
+              order="3"
+              kernelMatrix={buildSharpenKernelMatrix(sharpenStrength)}
+              edgeMode="duplicate"
+              preserveAlpha="true"
+            />
+          </filter>
+        </svg>
+      ) : null}
       <div ref={dropOverlayRef} className="drop-overlay" style={{ display: 'none' }} aria-hidden="true">
         <div className="drop-overlay-card">
           <FolderOpen size={36} strokeWidth={1.6} />
@@ -3145,6 +3209,7 @@ export default function App() {
           onClose={() => setIsFolderBrowserOpen(false)}
           onOpen={handleFolderBrowserOpen}
           listSubdirectories={api.listSubdirectories}
+          isTouch={isTouch}
         />
       ) : null}
       <HelpDialog
@@ -3152,6 +3217,7 @@ export default function App() {
         onClose={() => setIsHelpOpen(false)}
         isWebMode={isWebMode}
         readOnly={readOnly}
+        supportsSharpen={supportsSharpen}
       />
       {isTagFilterOpen && (
         <Modal title="Tag Filter" onClose={() => setIsTagFilterOpen(false)}>

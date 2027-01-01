@@ -903,6 +903,50 @@ describe('App composition', () => {
     await waitFor(() => expect(canvasImage().classList.contains('viewer-image-sharpened')).toBe(false))
   })
 
+  it('never applies the persisted sharpen on WebKit and keeps S a no-op there', async () => {
+    // WebKit UA stub (design doc §2.2): supportsSvgSharpen() reads navigator
+    // at mount, so the stub must land before the render.
+    const originalUA = window.navigator.userAgent
+    const originalTouchPoints = window.navigator.maxTouchPoints
+    Object.defineProperty(window.navigator, 'userAgent', {
+      value:
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+      configurable: true,
+      writable: true,
+    })
+    Object.defineProperty(window.navigator, 'maxTouchPoints', {
+      value: 5,
+      configurable: true,
+      writable: true,
+    })
+    try {
+      // The persisted preference must never leak onto the canvas.
+      localStorage.setItem('pictureBrowser.sharpen', 'true')
+      render(<App />)
+      await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+      const canvasImage = () => document.querySelector('.viewer-image') as HTMLElement
+      expect(canvasImage().classList.contains('viewer-image-sharpened')).toBe(false)
+      // The filter defs are not mounted on WebKit at all.
+      expect(document.querySelector('.svg-filter-defs')).toBeNull()
+      // S is a no-op: the class stays off and the persisted key is untouched.
+      fireEvent.keyDown(window, { key: 's' })
+      expect(canvasImage().classList.contains('viewer-image-sharpened')).toBe(false)
+      expect(localStorage.getItem('pictureBrowser.sharpen')).toBe('true')
+    } finally {
+      Object.defineProperty(window.navigator, 'userAgent', {
+        value: originalUA,
+        configurable: true,
+        writable: true,
+      })
+      Object.defineProperty(window.navigator, 'maxTouchPoints', {
+        value: originalTouchPoints,
+        configurable: true,
+        writable: true,
+      })
+    }
+  })
+
   it('previews the kernel through rAF while dragging the slider, without re-rendering the Viewer', async () => {
     pinDesktopToolbar()
     localStorage.setItem('pictureBrowser.sharpen', 'true')
@@ -2972,6 +3016,31 @@ describe('App web mode', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Browse folder' }))
     await waitFor(() => expect(screen.getByRole('dialog', { name: 'Open folder' })).toBeInTheDocument())
     expect(api.listSubdirectories).toHaveBeenCalled()
+  })
+
+  it('fetches the loaded folder subfolders and navigates into one from Grid View', async () => {
+    // No initial file → the folder launch lands in Grid View, where the
+    // subfolder strip renders for the loaded folder.
+    api = makeWebApi(null, {
+      listSubdirectories: vi.fn(async (path: string) =>
+        path === '/a'
+          ? { path: '/a', parent: null, dirs: [{ name: '2026', path: '/a/2026' }] }
+          : { path, parent: '/a', dirs: [] },
+      ),
+    })
+    enterWebMode(api)
+    render(<App />)
+    await waitFor(() => expect(isGridView()).toBe(true), { timeout: 15000 })
+    // The subfolder fetch ran for the loaded folder and the strip appeared.
+    await waitFor(() => expect(api.listSubdirectories).toHaveBeenCalledWith('/a'))
+    await waitFor(() => expect(document.querySelector('.grid-subfolder-strip')).not.toBeNull())
+    // Tapping the pill navigates into the subfolder through loadDirectory.
+    fireEvent.click(screen.getByRole('button', { name: '2026' }))
+    await waitFor(() => expect(api.loadDirectory).toHaveBeenCalledWith('/a/2026'))
+    // The new folder's children replace the old strip (stale children never
+    // flash inside the new folder).
+    await waitFor(() => expect(api.listSubdirectories).toHaveBeenCalledWith('/a/2026'))
+    await waitFor(() => expect(document.querySelector('.grid-subfolder-strip')).toBeNull())
   })
 
   it('omits Open Picture and the update pill in web mode', async () => {

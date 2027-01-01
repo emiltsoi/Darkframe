@@ -510,3 +510,126 @@ describe('GridView mobile density', () => {
     expect(readColumnCount(container)).toBe(7)
   })
 })
+
+// --- Inline subfolders (docs/IPHONE-DUO-POLISH-AND-SUBFOLDERS-DESIGN.md §4.2) --
+
+describe('GridView subfolders', () => {
+  const subfolders = [
+    { name: '2026', path: '/2026' },
+    { name: '2025', path: '/2025' },
+  ]
+
+  it('renders folder cards instead of the empty card when the folder has only subfolders', () => {
+    const onNavigateToFolder = vi.fn()
+    const { container } = render(
+      <GridView {...defaultProps({ images: [], subfolders, onNavigateToFolder })} />,
+    )
+    // The "No images in this folder" card is replaced by the tile grid.
+    expect(screen.queryByRole('heading', { name: 'No images' })).toBeNull()
+    const cards = container.querySelectorAll('.grid-subfolder-card')
+    expect(cards).toHaveLength(2)
+    fireEvent.click(cards[0])
+    expect(onNavigateToFolder).toHaveBeenCalledWith('/2026')
+    fireEvent.click(cards[1])
+    expect(onNavigateToFolder).toHaveBeenCalledWith('/2025')
+  })
+
+  it('shows the up-one-level pill and navigates to the parent when parentFolder is set', () => {
+    const onNavigateToFolder = vi.fn()
+    const { container } = render(
+      <GridView {...defaultProps({ images: [], subfolders, parentFolder: '/', onNavigateToFolder })} />,
+    )
+    const up = container.querySelector('.grid-subfolder-up') as HTMLElement
+    expect(up).not.toBeNull()
+    expect(up.textContent).toContain('Up one level')
+    fireEvent.click(up)
+    expect(onNavigateToFolder).toHaveBeenCalledWith('/')
+  })
+
+  it('omits the up-one-level pill when parentFolder is null', () => {
+    const { container } = render(
+      <GridView {...defaultProps({ images: [], subfolders, parentFolder: null })} />,
+    )
+    expect(container.querySelector('.grid-subfolder-up')).toBeNull()
+  })
+
+  it('keeps the existing empty-state card when plainEmpty and subfolders are absent', () => {
+    render(<GridView {...defaultProps({ images: [] })} />)
+    expect(screen.getByRole('heading', { name: 'No images' })).toBeInTheDocument()
+    expect(screen.getByText('This folder contains no supported images.')).toBeInTheDocument()
+  })
+
+  it('renders the strip above .grid-scroll with a purely photo-based count', () => {
+    const onNavigateToFolder = vi.fn()
+    const { container } = render(
+      <GridView {...defaultProps({ images: images.slice(0, 2), subfolders, onNavigateToFolder })} />,
+    )
+    const gridView = container.querySelector('.grid-view') as HTMLElement
+    const strip = container.querySelector('.grid-subfolder-strip') as HTMLElement
+    const scroll = container.querySelector('.grid-scroll') as HTMLElement
+    expect(strip).not.toBeNull()
+    expect(scroll).not.toBeNull()
+    // The strip is a direct child of .grid-view between the header and the
+    // scroll container — outside the scroll container, so the virtualization
+    // math never shifts.
+    expect(strip.parentElement).toBe(gridView)
+    expect(scroll.parentElement).toBe(gridView)
+    expect(strip.parentElement?.querySelector('.grid-header')).toBeTruthy()
+    expect(strip.compareDocumentPosition(scroll) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // The strip carries role=navigation and the Subfolders label.
+    expect(strip).toHaveAttribute('role', 'navigation')
+    expect(strip).toHaveAttribute('aria-label', 'Subfolders')
+    // The count stays purely photo-based: two photos, two pills, no mixing.
+    expect(screen.getByText('2 images')).toBeInTheDocument()
+    // Each pill is a compact Folder-icon button whose click navigates.
+    const pills = strip.querySelectorAll('.grid-subfolder-pill')
+    expect(pills).toHaveLength(2)
+    expect(pills[0].querySelector('svg')).not.toBeNull()
+    fireEvent.click(pills[1])
+    expect(onNavigateToFolder).toHaveBeenCalledWith('/2025')
+  })
+
+  it('hides the strip during active filters, search, and touch Select mode', () => {
+    const { rerender } = render(
+      <GridView {...defaultProps({ images: images.slice(0, 2), subfolders })} />,
+    )
+    expect(document.querySelector('.grid-subfolder-strip')).not.toBeNull()
+    rerender(
+      <GridView {...defaultProps({ images: images.slice(0, 2), subfolders, hasActiveFilters: true })} />,
+    )
+    expect(document.querySelector('.grid-subfolder-strip')).toBeNull()
+    rerender(
+      <GridView {...defaultProps({ images: images.slice(0, 2), subfolders, isTouchSelectMode: true })} />,
+    )
+    expect(document.querySelector('.grid-subfolder-strip')).toBeNull()
+    rerender(
+      <GridView {...defaultProps({ images: images.slice(0, 2), subfolders, searchQuery: 'zzz' })} />,
+    )
+    expect(document.querySelector('.grid-subfolder-strip')).toBeNull()
+  })
+
+  it('keeps the filtered-empty card and hides the strip while filters narrow the folder', () => {
+    const { container } = render(
+      <GridView {...defaultProps({ images: [], subfolders, hasActiveFilters: true, totalImageCount: 2 })} />,
+    )
+    expect(screen.getByRole('heading', { name: 'No matches' })).toBeInTheDocument()
+    expect(container.querySelector('.grid-subfolder-strip')).toBeNull()
+    expect(container.querySelector('.grid-subfolder-cards')).toBeNull()
+  })
+
+  it('hides the strip while a different folder loads (skeleton state)', () => {
+    const { container } = render(
+      <GridView {...defaultProps({ isLoading: true, contentStale: true, subfolders })} />,
+    )
+    expect(container.querySelector('.grid-subfolder-strip')).toBeNull()
+    expect(container.querySelector('.grid-subfolder-cards')).toBeNull()
+  })
+
+  it('renders nothing when subfolders are empty', () => {
+    const { container } = render(
+      <GridView {...defaultProps({ images: images.slice(0, 2), subfolders: [] })} />,
+    )
+    expect(container.querySelector('.grid-subfolder-strip')).toBeNull()
+    expect(container.querySelector('.grid-subfolder-cards')).toBeNull()
+  })
+})

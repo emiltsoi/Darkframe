@@ -1,4 +1,5 @@
 import type { ImageItem, TagIndex } from '../types'
+import type { SubdirectoryEntry } from '../api/web-bridge'
 import type { GridDensity } from '../utils/grid'
 import {
   memo,
@@ -10,7 +11,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type RefObject,
 } from 'react'
-import { Check, Search, Star, X } from 'lucide-react'
+import { Check, CornerUpLeft, Folder, Search, Star, X } from 'lucide-react'
 import { getTagEntry } from '../utils/tags'
 import { getThumbnailUrl } from '../utils/urls'
 import {
@@ -71,6 +72,16 @@ interface GridViewProps {
    *  opening the Loupe. */
   isTouchSelectMode?: boolean
   onToggleTouchSelectMode?: () => void
+  /** Inline subfolder navigation (docs/IPHONE-DUO-POLISH-AND-SUBFOLDERS-DESIGN.md
+   *  §4.2): the loaded folder's child directories. Rendered as a pill strip
+   *  between .grid-header and .grid-scroll when the folder also has photos, or
+   *  as folder cards when it has none. Never enters selectedPaths. */
+  subfolders?: SubdirectoryEntry[]
+  /** The loaded folder's parent path, or null at the root. Drives the quiet
+   *  "Up one level" pill on the photo-less folder-card layout. */
+  parentFolder?: string | null
+  /** Single click/tap on a subfolder pill or card navigates into that folder. */
+  onNavigateToFolder?: (path: string) => void
 }
 
 const DENSITY_LABELS: Record<GridDensity, string> = {
@@ -88,6 +99,10 @@ const DENSITY_SHORT: Record<GridDensity, string> = {
 // Stable empty default: a fresh Set per render would break memo(GridView) and
 // every memoized GridTile.
 const EMPTY_FAVORITE_NAMES: Set<string> = new Set()
+
+// Stable empty default for the subfolder list: a fresh array per render would
+// break memo(GridView) on every unrelated root re-render.
+const EMPTY_SUBFOLDERS: SubdirectoryEntry[] = []
 
 /**
  * Mobile density table (docs/MOBILE-SAFARI-DESIGN.md §5.6): the same three
@@ -236,6 +251,9 @@ function GridView({
   readOnly = false,
   isTouchSelectMode = false,
   onToggleTouchSelectMode,
+  subfolders = EMPTY_SUBFOLDERS,
+  parentFolder = null,
+  onNavigateToFolder,
 }: GridViewProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const [containerWidth, setContainerWidth] = useState(0)
@@ -389,6 +407,20 @@ function GridView({
   const filteredEmpty = !showSkeleton && images.length === 0 && (hasQuery || hasActiveFilters)
   const plainEmpty = !showSkeleton && images.length === 0 && !hasQuery && !hasActiveFilters
 
+  // Inline subfolders (§4.2). The strip lives OUTSIDE .grid-scroll, between the
+  // header and the scroll container, so the virtualization row math never
+  // shifts; it hides during active search/filters and touch Select mode so
+  // culling stays uncluttered. The card layout replaces the empty-state card
+  // when the folder holds only subfolders.
+  const showSubfolderStrip =
+    !showSkeleton &&
+    images.length > 0 &&
+    subfolders.length > 0 &&
+    !hasQuery &&
+    !hasActiveFilters &&
+    !isTouchSelectMode
+  const showSubfolderCards = plainEmpty && subfolders.length > 0 && Boolean(onNavigateToFolder)
+
   const totalCount = totalImageCount ?? images.length
   const statusText = hasQuery || hasActiveFilters
     ? `${images.length} of ${totalCount}`
@@ -467,6 +499,22 @@ function GridView({
           ) : null}
         </div>
       </div>
+      {showSubfolderStrip ? (
+        <nav className="grid-subfolder-strip" role="navigation" aria-label="Subfolders">
+          {subfolders.map((dir) => (
+            <button
+              key={dir.path}
+              type="button"
+              className="grid-subfolder-pill"
+              title={dir.path}
+              onClick={() => onNavigateToFolder?.(dir.path)}
+            >
+              <Folder size={13} strokeWidth={1.75} aria-hidden="true" />
+              <span>{dir.name}</span>
+            </button>
+          ))}
+        </nav>
+      ) : null}
       {showSkeleton ? (
         <div className="grid-scroll" aria-hidden="true">
           <div className="grid-spacer" style={{ height: spacerHeight }}>
@@ -485,7 +533,7 @@ function GridView({
             </div>
           </div>
         </div>
-      ) : filteredEmpty || plainEmpty ? (
+      ) : filteredEmpty || (plainEmpty && !showSubfolderCards) ? (
         <div className="grid-empty">
           <div className="grid-empty-card">
             <h1>{filteredEmpty ? 'No matches' : 'No images'}</h1>
@@ -502,6 +550,32 @@ function GridView({
               </button>
             ) : null}
           </div>
+        </div>
+      ) : showSubfolderCards ? (
+        <div className="grid-subfolder-cards">
+          {parentFolder !== null && onNavigateToFolder ? (
+            <button
+              type="button"
+              className="grid-subfolder-up"
+              title={parentFolder}
+              onClick={() => onNavigateToFolder(parentFolder)}
+            >
+              <CornerUpLeft size={13} strokeWidth={1.75} aria-hidden="true" />
+              <span>Up one level</span>
+            </button>
+          ) : null}
+          {subfolders.map((dir) => (
+            <button
+              key={dir.path}
+              type="button"
+              className="grid-subfolder-card"
+              title={dir.path}
+              onClick={() => onNavigateToFolder?.(dir.path)}
+            >
+              <Folder size={18} strokeWidth={1.75} aria-hidden="true" />
+              <span className="grid-subfolder-card-name">{dir.name}</span>
+            </button>
+          ))}
         </div>
       ) : (
         <div
