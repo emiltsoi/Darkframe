@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs'
+import { promises as fs, realpathSync } from 'node:fs'
 import path from 'node:path'
 
 // Virtual-path sandbox: the single gate between browser-supplied POSIX paths
@@ -112,7 +112,7 @@ export function createPathSandbox(realRoot: string): PathSandbox {
       // realpathSync, not the async realpath: Windows reports 8.3 short names
       // for temp dirs, and the async form expands them to the long spelling —
       // a mismatch would make every inside-root path look like an escape.
-      resolved = fs.realpathSync(candidate)
+      resolved = realpathSync(candidate)
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
       if (code !== 'ENOENT') {
@@ -124,7 +124,7 @@ export function createPathSandbox(realRoot: string): PathSandbox {
       // Creation target (_tags.json): validate the containing directory.
       let parent: string
       try {
-        parent = fs.realpathSync(path.dirname(candidate))
+        parent = realpathSync(path.dirname(candidate))
       } catch (parentError) {
         if ((parentError as NodeJS.ErrnoException).code === 'ENOENT') {
           throw new SandboxError(404, 'not-found', `No such file or directory: ${input}`)
