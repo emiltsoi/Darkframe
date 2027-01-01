@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2027-01-01
+
+Keyboard-first favorites across every view.
+
+### Added
+- **`Shift+F` favorite toggle** in Loupe, Grid (single and multi-selection), and
+  Compare (active pane), with `F` still toggling fullscreen and the filmstrip
+  typeahead bypassing `Shift+<letter>` so the shortcut never collides.
+- **Favorites filter** in the toolbar (and the compact More menu): a quiet star
+  button with a live count badge that appears once a folder has favorites,
+  composing orthogonally with the tag filter, Untagged mode, and filename
+  search.
+- **Warm-amber star badges** on favorited photos in the filmstrip, the contact
+  sheet, the viewer info bar, and each Compare pane, over a dark halo that
+  stays crisp on bright photos; per-theme `--color-favorite` tokens.
+- **Batch Bar and context-menu** Favorite / Unfavorite entries honoring the
+  whole multi-selection, and a `Shift + F` row in the Help dialog.
+- **Backward-compatible storage**: an optional `favorite` flag inside the
+  existing `_tags.json` — no second file, no schema bump, never written as
+  `false`, and migrated automatically on rename.
+
+### Fixed
+- Relaxing one filter now restores the first image under the remaining
+  filters instead of stranding the viewer on the empty card.
+- The context-menu favorite label always describes what the click will do to
+  the whole multi-selection.
+- The filtered-empty card reads "active filters" / "Clear filters" for tags,
+  filename search, and favorites alike.
+
 ## [2.2.0] - 2027-01-01
 
 Concept C logo, darkroom inspector, and silent auto-update.

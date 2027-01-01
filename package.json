@@ -1,6 +1,6 @@
 {
   "name": "picture-browser",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "A fast desktop image viewer built with Electron, React, and TypeScript",
   "author": "Emil Tsoi",
   "private": true,

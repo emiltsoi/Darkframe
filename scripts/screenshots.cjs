@@ -92,8 +92,10 @@ async function prepareAlbum() {
   }
   // Live counts for the Tag Filter: portrait x3, night x1, landscape x2, and
   // photo_006 deliberately untagged so the Untagged filter has one result.
+  // Rewritten every run (the album is scratch): a stale favorite flag from an
+  // earlier capture would otherwise skew the favorites shot's badge counts.
   const tagsPath = path.join(ALBUM, '_tags.json')
-  if (!fs.existsSync(tagsPath)) {
+  {
     fs.writeFileSync(tagsPath, JSON.stringify({
       version: 1,
       totalImages: 5,
@@ -240,6 +242,26 @@ async function main() {
     await waitFor(`!!document.querySelector('.sharpen-popover')`)
     await sleep(250)
     await capture('sharpen-popover.png')
+
+    // 5. Favorites: star the active photo, step right and star again, then
+    // turn the toolbar's star filter on — the list narrows to the stars, the
+    // button goes active with its count badge, and the starred filmstrip
+    // thumbnails wear the warm-amber badge.
+    await value(`document.querySelector('.toolbar-sharpen-wrap button').click()`)
+    await waitFor(`!document.querySelector('.sharpen-popover')`, 4000)
+    await value(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F', shiftKey: true, bubbles: true }))`)
+    await waitFor(`document.querySelectorAll('.thumbnail-favorite-badge').length >= 1`)
+    for (let i = 0; i < 3; i++) {
+      await value(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`)
+      await sleep(150)
+    }
+    await waitFor(`(() => { const p = document.querySelector('[aria-label="Image position"]'); return p && (p.textContent || '').includes('4 / 6') })()`)
+    await value(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F', shiftKey: true, bubbles: true }))`)
+    await waitFor(`document.querySelectorAll('.thumbnail-favorite-badge').length >= 2`)
+    await value(`document.querySelector('.toolbar-favorites-button').click()`)
+    await waitFor(`!!document.querySelector('.toolbar-favorites-button.toolbar-button-active')`)
+    await sleep(300)
+    await capture('favorites.png')
 
     ws.close()
   } finally {

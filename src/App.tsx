@@ -1451,7 +1451,7 @@ export default function App() {
         },
       },
     ]
-  }, [contextMenu, handleCopyImage, handleCopyPath, handleRevealInExplorer, handleRotate, handleTrashImage, handleTrashCompareImage, viewMode, setIsExifOpen, handleOpenTagEditor, selectedPaths, selectedImages, tagIndex, handleToggleFavorite])
+  }, [contextMenu, handleCopyImage, handleCopyPath, handleRevealInExplorer, handleRotate, handleTrashImage, handleTrashCompareImage, viewMode, setIsExifOpen, handleOpenTagEditor, selectedPaths, selectedImages, tagIndex, handleToggleFavorite, allSelectedFavorited])
 
   const handleShowHelp = useCallback(() => setIsHelpOpen(true), [])
   const handleShowSlideshowConfig = useCallback(() => setIsSlideshowConfigOpen(true), [])
