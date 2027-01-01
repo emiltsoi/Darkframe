@@ -263,6 +263,21 @@ async function main() {
     await sleep(300)
     await capture('favorites.png')
 
+    // 6. Mobile-sized page: emulate an iPhone viewport + coarse pointer on the
+    // same window and switch to Grid, so the slim toolbar tier and the mobile
+    // tile density show at phone width. (The Electron binary injects its
+    // preload even on http://, so the web-mode action bar cannot be captured
+    // from here; the responsive chrome can.)
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true })
+    await send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'pointer', value: 'coarse' }, { name: 'any-pointer', value: 'coarse' }],
+    })
+    await sleep(400)
+    await value(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true }))`)
+    await waitFor(`document.querySelectorAll('.grid-tile').length >= 6`, 8000)
+    await sleep(300)
+    await capture('mobile-grid.png')
+
     ws.close()
   } finally {
     child.kill()

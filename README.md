@@ -1,6 +1,6 @@
 # Darkframe
 
-![Version](https://img.shields.io/badge/version-3.0.0-blue)
+![Version](https://img.shields.io/badge/version-3.1.0-blue)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 Darkframe is a fast desktop image viewer built with Electron, React, TypeScript, and Vite. It is designed for quick browsing of large local folders and Windows network shares, with disk-cached previews, background warming, thumbnail navigation, fullscreen viewing, and precise zoom/pan control.
@@ -30,6 +30,10 @@ Darkframe is a fast desktop image viewer built with Electron, React, TypeScript,
 ### Favorites
 
 ![Darkframe — favorites filter with star badges](docs/screenshots/favorites.png)
+
+### Mobile
+
+![Darkframe — mobile-sized contact sheet at phone width](docs/screenshots/mobile-grid.png)
 
 Captured against the installed binary with `node scripts/screenshots.cjs`.
 

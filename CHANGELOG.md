@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2027-01-01
+
+Mobile, tablet, and iPhone Duo Safari optimization.
+
+### Added
+- **iOS Safari PWA fidelity**: `viewport-fit=cover`, safe-area insets, `100dvh`,
+  a Web App Manifest, and a 180×180 Apple touch icon so Add-to-Home-Screen gives
+  true edge-to-edge fullscreen.
+- **iPhone Duo posture-aware layout**: folded cover screen defaults to Grid with
+  a collapsed sidebar and a bottom culling bar; unfolded dual canvas reflows
+  live via `ResizeObserver` without losing selection, filters, or the Compare
+  pair, and Compare sits side-by-side across the fold with progressive
+  `horizontal-viewport-segments` crease alignment.
+- **Native-feeling touch gestures**: 1-finger swipe/pan, 2-finger pinch-zoom
+  (synchronized across both Duo halves when Sync Lock is on), pointer-driven
+  double-tap zoom, single-tap immersive chrome hide, and Compare pane stepping
+  buttons for keyboards-less phones.
+- **Touch multi-select** in Grid View via a Select/Done toggle, plus a slim
+  mobile toolbar tier, EXIF bottom sheet, slide-over sidebar, and coarse-pointer
+  16px inputs and 40–44px touch targets.
+
+### Fixed
+- CSS cascade order that hid the mobile sidebar backdrop and EXIF sheet
+  grabber/scrim; dead slim-toolbar conditional that dropped the Tag and
+  Favorites filters; gesturestart guard that never bound when booting in Mobile
+  Grid View; touch-select cleanup that wiped desktop multi-selections.
+
 ## [3.0.0] - 2027-01-01
 
 Headless web server: the same Darkframe UI in any desktop browser.
