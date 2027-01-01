@@ -1888,10 +1888,12 @@ describe('App composition', () => {
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
     await enterCompare()
     fireEvent.keyDown(window, { key: 'x' })
+    // The pane swap lands on a state cycle after the X keydown; a slow
+    // coverage-instrumented runner needs more than the 1 s default.
     await waitFor(() => {
       expect(paneBarText(0)).toContain('2.jpg')
       expect(paneBarText(1)).toContain('1.jpg')
-    })
+    }, { timeout: 3000 })
   })
 
   it('L toggles the Sync Lock and toasts the new state', async () => {
