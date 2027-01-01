@@ -61,6 +61,10 @@ const menuUpdateHooks = {
   onToggleAutoCheck: (enabled: boolean) => {
     autoCheckPref = enabled
     updater.setAutoCheckEnabled(enabled)
+    // Tell the renderer so its persisted preference follows the menu.
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update:auto-check-changed', enabled)
+    }
     installApplicationMenu(() => mainWindow, lastRecentFolders, menuUpdateHooks)
   },
 }
@@ -707,8 +711,23 @@ if (!gotTheLock) {
     ipcMain.handle('update:check', () => updater.checkForUpdates())
     ipcMain.handle('update:install', () => updater.installNow())
     ipcMain.handle('update:set-auto-check', (_event, enabled: unknown) => {
-      autoCheckPref = Boolean(enabled)
-      updater.setAutoCheckEnabled(autoCheckPref)
+      const next = Boolean(enabled)
+      if (next !== autoCheckPref) {
+        autoCheckPref = next
+        updater.setAutoCheckEnabled(next)
+        // Re-install the menu so the checkbox reflects the persisted value
+        // that arrived on startup.
+        installApplicationMenu(() => mainWindow, lastRecentFolders, menuUpdateHooks)
+      }
+    })
+    // Sandboxed preloads have no shell: the prefix guard and the open live
+    // here, and only Darkframe's own release pages may be opened.
+    ipcMain.handle('update:open-external', async (_event, url: unknown) => {
+      if (typeof url !== 'string' || !url.startsWith('https://github.com/emiltsoi/Darkframe/')) {
+        return false
+      }
+      await shell.openExternal(url)
+      return true
     })
 
     createWindow()

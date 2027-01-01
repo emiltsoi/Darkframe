@@ -2088,6 +2088,7 @@ describe('App composition', () => {
 // so pill actions are observable.
 function makeUpdateApi(overrides: Partial<ApiType> = {}) {
   let listener: ((status: UpdateStatus) => void) | null = null
+  let autoCheckListener: ((enabled: boolean) => void) | null = null
   const api = makeApi({
     checkForUpdates: vi.fn(async () => {}),
     installUpdateNow: vi.fn(async () => {}),
@@ -2099,6 +2100,12 @@ function makeUpdateApi(overrides: Partial<ApiType> = {}) {
         listener = null
       }
     }),
+    onAutoCheckChanged: vi.fn((callback: (enabled: boolean) => void) => {
+      autoCheckListener = callback
+      return () => {
+        autoCheckListener = null
+      }
+    }),
     ...overrides,
   })
   return {
@@ -2106,6 +2113,11 @@ function makeUpdateApi(overrides: Partial<ApiType> = {}) {
     emitStatus: (status: UpdateStatus) => {
       act(() => {
         listener?.(status)
+      })
+    },
+    emitAutoCheckChanged: (enabled: boolean) => {
+      act(() => {
+        autoCheckListener?.(enabled)
       })
     },
   }
@@ -2129,6 +2141,7 @@ function rotateInfoButton(): HTMLButtonElement | null {
 describe('App update pill, manual-check toasts, and rotation', () => {
   let api: ApiType
   let emitStatus: (status: UpdateStatus) => void
+  let emitAutoCheckChanged: (enabled: boolean) => void
 
   beforeEach(() => {
     localStorage.clear()
@@ -2136,6 +2149,7 @@ describe('App update pill, manual-check toasts, and rotation', () => {
     const made = makeUpdateApi()
     api = made.api
     emitStatus = made.emitStatus
+    emitAutoCheckChanged = made.emitAutoCheckChanged
     window.pictureBrowserAPI = api
     document.title = 'Darkframe'
   })
@@ -2152,6 +2166,14 @@ describe('App update pill, manual-check toasts, and rotation', () => {
   it('syncs the persisted auto-check preference to the main process on mount', async () => {
     await renderLoupe()
     expect(api.setAutoCheckUpdates).toHaveBeenCalledWith(true)
+  })
+
+  it('persists the auto-check preference when the Help menu toggles it', async () => {
+    await renderLoupe()
+    emitAutoCheckChanged(false)
+    await waitFor(() => expect(localStorage.getItem('pictureBrowser.autoCheckUpdates')).toBe('false'))
+    emitAutoCheckChanged(true)
+    await waitFor(() => expect(localStorage.getItem('pictureBrowser.autoCheckUpdates')).toBe('true'))
   })
 
   it('renders the update pill for a staged download; Restart calls installUpdateNow', async () => {

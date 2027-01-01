@@ -271,8 +271,14 @@ function Viewer({
     if (!rotated || renderedSize.width <= 0 || renderedSize.height <= 0) {
       return null
     }
-    return { width: renderedSize.height, height: renderedSize.width }
-  }, [rotated, renderedSize])
+    // Only quarter turns swap axes: at 180° the visual box keeps the effective
+    // (unswapped) orientation, so swapping here would stretch a landscape
+    // photo inside a portrait <img> element.
+    const isQuarterTurn = rotation === 90 || rotation === 270
+    return isQuarterTurn
+      ? { width: renderedSize.height, height: renderedSize.width }
+      : { width: renderedSize.width, height: renderedSize.height }
+  }, [rotated, rotation, renderedSize])
 
   const hasSelectedImage = selectedImage !== null
   useEffect(() => {

@@ -1052,6 +1052,18 @@ describe('Viewer rotated geometry (Part 2.2)', () => {
     expect(img.style.transform).toBe('rotate(270deg)')
   })
 
+  it('180° keeps the visual orientation: no axis swap on a non-square photo', () => {
+    const { container } = renderViewer({ rotation: 180 })
+    const { canvas, img } = geometry(container)
+    // fit-screen scale 0.256 -> visual 1024x768; at 180° the img box keeps
+    // that orientation instead of being swapped into a portrait 768x1024.
+    expect(canvas.style.width).toBe('1024px')
+    expect(canvas.style.height).toBe('768px')
+    expect(img.style.width).toBe('1024px')
+    expect(img.style.height).toBe('768px')
+    expect(img.style.transform).toContain('rotate(180deg)')
+  })
+
   it('picture mode at 90° keeps the full-stage canvas and appends rotate to the pan', () => {
     const { container } = renderViewer({ rotation: 90, isPictureMode: true, picturePan: { x: 12, y: -8 } })
     const { canvas, img } = geometry(container)

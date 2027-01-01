@@ -250,6 +250,22 @@ describe('createAppUpdater — auto mode', () => {
     expect(mock.quitAndInstall).toHaveBeenCalledWith(true, true)
   })
 
+  it('clears the load memo on rejection so a later check retries the import', async () => {
+    const injected = makeMockAutoUpdater()
+    const load = vi.fn()
+      .mockRejectedValueOnce(new Error('boom'))
+      .mockResolvedValue(injected.instance)
+    const { updater } = makeUpdater({ deps: { loadAutoUpdater: load } })
+    // The first check fails on the import and reports the error.
+    await updater.checkForUpdates()
+    expect(updater.getStatus()).toEqual({ state: 'error', message: 'boom', manual: true })
+    // The memo was cleared: the second check retries and succeeds.
+    await updater.checkForUpdates()
+    expect(load).toHaveBeenCalledTimes(2)
+    injected.emit('update-available', { version: '2.2.0' })
+    expect(updater.getStatus()).toEqual({ state: 'available', version: '2.2.0', mode: 'auto' })
+  })
+
   it('reports up-to-date on update-not-available for manual checks', async () => {
     const { updater, mock } = makeUpdater({})
     await updater.checkForUpdates()

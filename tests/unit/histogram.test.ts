@@ -134,29 +134,32 @@ describe('buildHistogramPath', () => {
     bins[0] = 10
     bins[255] = 5
     const path = buildHistogramPath(bins, 10, 256, 80)
-    // Baseline start, then one point per bin (bin 0 pinned at the peak), then
-    // the baseline closure: 258 coordinate pairs in total.
-    expect(path.startsWith('M 0 80 L 0 80 L 1 ')).toBe(true)
+    // Baseline start, then one point per bin: the peak bin (10/10) plots at
+    // y = 0 (top) and empty bins at y = 80 (baseline), then the closure.
+    expect(path.startsWith('M 0 80 L 0 0 L 1 80')).toBe(true)
     expect(path.endsWith(' L 256 80 Z')).toBe(true)
     expect(path.match(/(?:M|L) /g)).toHaveLength(258)
   })
 
-  it('clamps every plotted bin to the chart height', () => {
+  it('plots empty bins at the baseline and peaks at the top, clamped', () => {
     const bins = new Uint32Array(256)
     bins[100] = 1000 // 10x the peak
     bins[101] = 50 // half the peak
     const path = buildHistogramPath(bins, 100, 256, 80)
-    // x = bin index (256 bins over 256 width); y clamped to 80 for the spike.
-    expect(path).toContain('L 100 80')
+    // y measures from the TOP: the spike clamps to y = 0, half peak to y = 40,
+    // and every empty bin sits on the baseline at y = 80.
+    expect(path).toContain('L 100 0')
     expect(path).toContain('L 101 40')
+    expect(path).toContain('L 5 80')
   })
 
   it('emits an open polyline when closed is false', () => {
     const bins = new Uint32Array(256)
     bins[128] = 4
     const path = buildHistogramPath(bins, 4, 256, 80, false)
-    expect(path.startsWith('M 0 ')).toBe(true)
+    expect(path.startsWith('M 0 80')).toBe(true)
     expect(path).not.toContain('Z')
+    expect(path).toContain('L 128 0')
     expect(path.match(/(?:M|L) /g)).toHaveLength(256)
   })
 })

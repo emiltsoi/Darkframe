@@ -269,7 +269,7 @@ export default function App() {
   // The renderer only reads this preference and mirrors it to main; the
   // toggle itself lives in the Help menu (main process), so the setter is
   // intentionally unused here.
-  const [autoCheckUpdates, _setAutoCheckUpdates] = usePersistedState<boolean>('pictureBrowser.autoCheckUpdates', true)
+  const [autoCheckUpdates, setAutoCheckUpdates] = usePersistedState<boolean>('pictureBrowser.autoCheckUpdates', true)
 
   useEffect(() => {
     applyTheme(theme)
@@ -2087,6 +2087,15 @@ export default function App() {
     }
     return api.onUpdateStatus((status) => setUpdateStatus(status))
   }, [api])
+
+  // The Help menu's auto-check checkbox is the source of truth in main; the
+  // renderer mirrors it into the persisted preference so a restart keeps it.
+  useEffect(() => {
+    if (!api?.onAutoCheckChanged) {
+      return
+    }
+    return api.onAutoCheckChanged((enabled) => setAutoCheckUpdates(enabled))
+  }, [api, setAutoCheckUpdates])
 
   // Manual update checks narrate themselves through toasts (design doc 3.4);
   // background checks stay silent. The downloading toast fires once per

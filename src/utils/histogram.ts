@@ -104,7 +104,10 @@ export function buildHistogramPath(
   const segments: string[] = []
   for (let i = 0; i < BINS; i++) {
     const x = round2(i * step)
-    const y = round2(Math.min(height, bins[i] * scale))
+    // SVG y=0 is the TOP edge: empty bins sit on the baseline (y = height)
+    // and peak bins reach the top (y = 0). Measuring from the top instead
+    // would draw the whole chart upside down.
+    const y = round2(height - Math.min(height, bins[i] * scale))
     segments.push(`L ${x} ${y}`)
   }
   if (!closed) {

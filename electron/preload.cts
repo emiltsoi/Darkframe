@@ -1,10 +1,6 @@
-import { contextBridge, ipcRenderer, shell, webUtils } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { DirectoryLoadResult, ExifMetadata, TagIndex } from './types.js'
 import type { RenameResult, TrashResult } from './file-ops.js'
-
-// Only Darkframe's own GitHub release pages may be opened externally —
-// never arbitrary URLs the renderer might hand over.
-const UPDATE_URL_PREFIX = 'https://github.com/emiltsoi/Darkframe/'
 
 const api = {
   pickDirectory: (defaultPath?: string) => ipcRenderer.invoke('directory:pick', defaultPath) as Promise<string | null>,
@@ -63,11 +59,15 @@ const api = {
   },
   checkForUpdates: () => ipcRenderer.invoke('update:check') as Promise<void>,
   installUpdateNow: () => ipcRenderer.invoke('update:install') as Promise<void>,
-  openExternalUrl: async (url: string) => {
-    if (typeof url !== 'string' || !url.startsWith(UPDATE_URL_PREFIX)) {
-      return false
-    }
-    return shell.openExternal(url)
+  // Sandboxed preloads have no shell, so the prefix validation and the
+  // openExternal call live in the main process behind this channel.
+  openExternalUrl: (url: string) =>
+    ipcRenderer.invoke('update:open-external', url) as Promise<boolean>,
+  onAutoCheckChanged: (callback: (enabled: boolean) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, enabled: unknown) =>
+      callback(Boolean(enabled))
+    ipcRenderer.on('update:auto-check-changed', listener)
+    return () => ipcRenderer.removeListener('update:auto-check-changed', listener)
   },
   setAutoCheckUpdates: (enabled: boolean) =>
     ipcRenderer.invoke('update:set-auto-check', enabled) as Promise<void>,

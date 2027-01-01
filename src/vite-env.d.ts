@@ -42,6 +42,7 @@ declare global {
       openExternalUrl?: (url: string) => Promise<boolean>
       setAutoCheckUpdates?: (enabled: boolean) => Promise<void>
       onUpdateStatus?: (callback: (status: UpdateStatus) => void) => () => void
+      onAutoCheckChanged?: (callback: (enabled: boolean) => void) => () => void
     }
   }
 }

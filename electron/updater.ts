@@ -233,15 +233,22 @@ export function createAppUpdater(options: AppUpdaterOptions): AppUpdater {
     }
     if (autoUpdaterLoad === null) {
       const load = deps.loadAutoUpdater ?? (() => import('electron-updater').then((mod) => mod.autoUpdater as unknown as AutoUpdaterLike))
-      autoUpdaterLoad = load().then((instance) => {
-        // Silent auto-update contract: grab the delta in the background and
-        // stage it for the next quit.
-        instance.autoDownload = true
-        instance.autoInstallOnAppQuit = true
-        wireAutoUpdater(instance)
-        autoUpdater = instance
-        return instance
-      })
+      autoUpdaterLoad = load()
+        .then((instance) => {
+          // Silent auto-update contract: grab the delta in the background and
+          // stage it for the next quit.
+          instance.autoDownload = true
+          instance.autoInstallOnAppQuit = true
+          wireAutoUpdater(instance)
+          autoUpdater = instance
+          return instance
+        })
+        .catch((error: unknown) => {
+          // A transient load failure must not poison later checks: clear the
+          // memo so the next check retries the import.
+          autoUpdaterLoad = null
+          throw error
+        })
     }
     return autoUpdaterLoad
   }
