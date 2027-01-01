@@ -1,6 +1,6 @@
-import { app } from 'electron'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { getCacheRootDir } from './cache-runtime.js'
 import { writeFileAtomic } from './fs-utils.js'
 import { normaliseCachePath } from './utils.js'
 
@@ -29,7 +29,7 @@ let flushTimer: ReturnType<typeof setTimeout> | null = null
 let dirty = false
 
 export function getMetadataCachePath(): string {
-  return path.join(app.getPath('userData'), 'metadata-cache-v2.json')
+  return path.join(getCacheRootDir(), 'metadata-cache-v2.json')
 }
 
 async function loadFromDisk(): Promise<void> {

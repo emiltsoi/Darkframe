@@ -7,7 +7,8 @@ import { IMAGE_PICKER_EXTENSIONS, findImageFileInArgs, isImageFile } from './fil
 import { loadImageDimensions, loadMetadata, scanDirectory } from './scan.js'
 import { cleanupThumbnailCache, getSharp, getThumbnailJpeg, readThumbnailByIdentity } from './thumbnail-cache.js'
 import { flushMetadataCache, hasPendingMetadataFlush, initMetadataCache } from './metadata-cache.js'
-import { cleanupPreviewCache, getPreviewJpeg, hasPreviewByIdentity, readPreviewByIdentity } from './preview-cache.js'
+import { cleanupPreviewCache, getPreviewJpeg, hasPreviewByIdentity, readPreviewByIdentity, PREVIEW_JPEG_QUALITY } from './preview-cache.js'
+import { configureCacheRuntime } from './cache-runtime.js'
 import { createPreviewWarmer } from './warming.js'
 import { DEFAULT_WINDOW_STATE, sanitizeWindowState, type WindowState } from './window-state.js'
 import { installApplicationMenu } from './menu.js'
@@ -18,6 +19,30 @@ import { createPbimgHandler, createPbthumbHandler, createPbprevHandler } from '.
 import { renameTagEntryInIndex, updateTagsInIndex, type TagUpdateOptions } from './tags-write.js'
 import { writeFileAtomic } from './fs-utils.js'
 import { renameImageFile, trashImageFile } from './file-ops.js'
+
+// Shared cache runtime — configure BEFORE any cache or protocol call so the
+// pure-Node cache modules (shared with the headless web server) resolve their
+// root directory and native fallback decoders through this one injection
+// point. Desktop behavior is byte-for-byte unchanged: the fallbacks wrap the
+// same nativeImage.createThumbnailFromPath calls the cache modules used to
+// make directly, empty-image guards and JPEG qualities included.
+configureCacheRuntime({
+  getCacheRootDir: () => app.getPath('userData'),
+  fallbackThumbnail: async (filePath, width, height) => {
+    const thumbnail = await nativeImage.createThumbnailFromPath(filePath, { width, height })
+    if (thumbnail.isEmpty()) {
+      return null
+    }
+    return thumbnail.toJPEG(80)
+  },
+  fallbackPreview: async (filePath, maxEdge) => {
+    const preview = await nativeImage.createThumbnailFromPath(filePath, { width: maxEdge, height: maxEdge })
+    if (preview.isEmpty()) {
+      return null
+    }
+    return preview.toJPEG(PREVIEW_JPEG_QUALITY)
+  },
+})
 
 let mainWindow: BrowserWindow | null = null
 

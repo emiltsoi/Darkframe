@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { promises as fs } from 'node:fs'
-import { app } from 'electron'
 import path from 'node:path'
 import {
   getMetadataCachePath,
@@ -11,17 +10,11 @@ import {
   initMetadataCache,
   resetMetadataCacheForTests,
 } from '../../electron/metadata-cache.js'
+import { configureCacheRuntime, resetCacheRuntimeForTests } from '../../electron/cache-runtime.js'
 import { normaliseCachePath } from '../../electron/utils.js'
 
-vi.mock('electron', () => {
-  const electron = {
-    app: {
-      getPath: vi.fn(() => '/mock/userdata'),
-    },
-  }
-  return { ...electron, default: electron }
-})
-
+// The shared cache core has zero Electron runtime dependency: the cache root
+// is injected through configureCacheRuntime instead of mocking 'electron'.
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
   const promises = {
@@ -38,13 +31,15 @@ vi.mock('node:fs', async (importOriginal) => {
 })
 
 const mockFs = vi.mocked(fs)
-const mockGetPath = vi.mocked(app.getPath)
+const mockGetCacheRootDir = vi.fn(() => '/mock/userdata')
 
 describe('metadata cache', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     resetMetadataCacheForTests()
-    mockGetPath.mockReturnValue('/mock/userdata')
+    resetCacheRuntimeForTests()
+    configureCacheRuntime({ getCacheRootDir: mockGetCacheRootDir })
+    mockGetCacheRootDir.mockReturnValue('/mock/userdata')
     // No on-disk snapshot by default.
     mockFs.readFile.mockRejectedValue(new Error('ENOENT'))
     mockFs.mkdir.mockResolvedValue(undefined)

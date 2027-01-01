@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
-import { app, nativeImage } from 'electron'
 import path from 'node:path'
 import sharp from 'sharp'
 import {
@@ -14,19 +13,11 @@ import {
   writeCachedPreview,
 } from '../../electron/preview-cache.js'
 import { getThumbnailCacheKey } from '../../electron/thumbnail-cache.js'
+import { configureCacheRuntime, resetCacheRuntimeForTests } from '../../electron/cache-runtime.js'
 
-vi.mock('electron', () => {
-  const electron = {
-    app: {
-      getPath: vi.fn(() => '/mock/userdata'),
-    },
-    nativeImage: {
-      createThumbnailFromPath: vi.fn(),
-    },
-  }
-  return { ...electron, default: electron }
-})
-
+// The shared cache core has zero Electron runtime dependency: the cache root
+// and the nativeImage fallback decoder are injected through
+// configureCacheRuntime instead of mocking 'electron'.
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
   const promises = {
@@ -46,13 +37,19 @@ vi.mock('node:fs', async (importOriginal) => {
 })
 
 const mockFs = vi.mocked(fs)
-const mockGetPath = vi.mocked(app.getPath)
-const mockCreateThumbnailFromPath = vi.mocked(nativeImage.createThumbnailFromPath)
+const mockGetCacheRootDir = vi.fn(() => '/mock/userdata')
+const mockFallbackPreview = vi.fn(async (): Promise<Buffer | null> => null)
 
 describe('preview cache', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockGetPath.mockReturnValue('/mock/userdata')
+    resetCacheRuntimeForTests()
+    configureCacheRuntime({
+      getCacheRootDir: mockGetCacheRootDir,
+      fallbackPreview: mockFallbackPreview,
+    })
+    mockGetCacheRootDir.mockReturnValue('/mock/userdata')
+    mockFallbackPreview.mockResolvedValue(null)
   })
 
   describe('getPreviewCacheKey', () => {
@@ -121,32 +118,23 @@ describe('preview cache', () => {
       const result = await getPreviewJpeg('/img/a.jpg')
 
       expect(result).toBe(jpeg)
-      expect(mockCreateThumbnailFromPath).not.toHaveBeenCalled()
+      expect(mockFallbackPreview).not.toHaveBeenCalled()
     })
 
     it('generates a box-scaled preview and caches it on miss', async () => {
       const jpeg = Buffer.from('fresh')
-      const toJPEG = vi.fn(() => jpeg)
       mockFs.stat.mockResolvedValue({ mtimeMs: 1000, size: 2048 } as never)
       mockFs.readFile.mockRejectedValue(new Error('ENOENT'))
-      mockCreateThumbnailFromPath.mockResolvedValue({
-        toJPEG,
-        isEmpty: () => false,
-        getSize: () => ({ width: 2560, height: 1707 }),
-        resize: vi.fn(() => ({ toJPEG: vi.fn(() => Buffer.from('thumb')), isEmpty: () => false })),
-      } as never)
+      mockFallbackPreview.mockResolvedValue(jpeg)
       mockFs.mkdir.mockResolvedValue(undefined)
       mockFs.writeFile.mockResolvedValue(undefined)
 
       const result = await getPreviewJpeg('/img/a.jpg')
 
       expect(result).toBe(jpeg)
-      // Square box: aspect is preserved and the long edge lands on PREVIEW_LONG_EDGE.
-      expect(mockCreateThumbnailFromPath).toHaveBeenCalledWith('/img/a.jpg', {
-        width: PREVIEW_LONG_EDGE,
-        height: PREVIEW_LONG_EDGE,
-      })
-      expect(toJPEG).toHaveBeenCalledWith(85)
+      // The injected decoder receives the canonical long edge; box scaling
+      // and the JPEG encoding live in the shell's nativeImage wrapper.
+      expect(mockFallbackPreview).toHaveBeenCalledWith('/img/a.jpg', PREVIEW_LONG_EDGE)
     })
 
     it('returns null when the file cannot be stat-ed', async () => {
@@ -158,7 +146,7 @@ describe('preview cache', () => {
     it('returns null when the image cannot be decoded', async () => {
       mockFs.stat.mockResolvedValue({ mtimeMs: 1000, size: 2048 } as never)
       mockFs.readFile.mockRejectedValue(new Error('ENOENT'))
-      mockCreateThumbnailFromPath.mockRejectedValue(new Error('undecodable'))
+      mockFallbackPreview.mockRejectedValue(new Error('undecodable'))
 
       await expect(getPreviewJpeg('/img/broken.tif')).resolves.toBeNull()
     })
@@ -166,22 +154,16 @@ describe('preview cache', () => {
     it('returns null for an empty rasterization result', async () => {
       mockFs.stat.mockResolvedValue({ mtimeMs: 1000, size: 2048 } as never)
       mockFs.readFile.mockRejectedValue(new Error('ENOENT'))
-      mockCreateThumbnailFromPath.mockResolvedValue({ isEmpty: () => true, toJPEG: vi.fn() } as never)
+      mockFallbackPreview.mockResolvedValue(null)
 
       await expect(getPreviewJpeg('/img/empty.svg')).resolves.toBeNull()
     })
 
-    it('falls back to nativeImage when the lazy sharp load rejects', async () => {
+    it('falls back to the injected decoder when the lazy sharp load rejects', async () => {
       const jpeg = Buffer.from('fallback-preview')
-      const toJPEG = vi.fn(() => jpeg)
       mockFs.stat.mockResolvedValue({ mtimeMs: 1000, size: 2048 } as never)
       mockFs.readFile.mockRejectedValue(new Error('ENOENT'))
-      mockCreateThumbnailFromPath.mockResolvedValue({
-        toJPEG,
-        isEmpty: () => false,
-        getSize: () => ({ width: 2560, height: 1707 }),
-        resize: vi.fn(() => ({ toJPEG: vi.fn(() => Buffer.from('thumb')), isEmpty: () => false })),
-      } as never)
+      mockFallbackPreview.mockResolvedValue(jpeg)
       mockFs.mkdir.mockResolvedValue(undefined)
       mockFs.writeFile.mockResolvedValue(undefined)
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -189,94 +171,67 @@ describe('preview cache', () => {
       const result = await getPreviewJpeg('/img/a.jpg', () => Promise.reject(new Error('load exploded')))
 
       expect(result).toBe(jpeg)
-      expect(mockCreateThumbnailFromPath).toHaveBeenCalledWith('/img/a.jpg', {
-        width: PREVIEW_LONG_EDGE,
-        height: PREVIEW_LONG_EDGE,
-      })
+      expect(mockFallbackPreview).toHaveBeenCalledWith('/img/a.jpg', PREVIEW_LONG_EDGE)
       warnSpy.mockRestore()
     })
 
-    it('jointly derives the filmstrip thumbnail from the same decode', async () => {
-      const resize = vi.fn(() => ({
-        toJPEG: vi.fn(() => Buffer.from('thumb-bytes')),
-        isEmpty: () => false,
-      }))
+    it('writes the decoded fallback bytes through to the preview cache under its own namespaced key', async () => {
+      const jpeg = Buffer.from('preview-bytes')
       mockFs.stat.mockResolvedValue({ mtimeMs: 1000, size: 2048 } as never)
       mockFs.readFile.mockRejectedValue(new Error('ENOENT'))
-      mockCreateThumbnailFromPath.mockResolvedValue({
-        toJPEG: vi.fn(() => Buffer.from('preview-bytes')),
-        isEmpty: () => false,
-        getSize: () => ({ width: 2560, height: 1707 }),
-        resize,
-      } as never)
+      mockFallbackPreview.mockResolvedValue(jpeg)
       mockFs.mkdir.mockResolvedValue(undefined)
       mockFs.writeFile.mockResolvedValue(undefined)
 
       await getPreviewJpeg('/img/a.jpg')
 
-      // Aspect-preserving fit into the canonical 320x240 thumbnail box:
-      // 320/2560 is the tighter ratio, so height lands at 1707 * (320/2560) = 213.
-      expect(resize).toHaveBeenCalledWith({ width: 320, height: 213, quality: 'good' })
-      // Both cache entries written — one read of the original produced both,
-      // each under its OWN namespaced key (preview v2, thumbnail v3).
-      await vi.waitFor(() => expect(mockFs.writeFile).toHaveBeenCalledTimes(2))
+      // The fallback decode is written through under the preview key, never
+      // under the thumbnail key — that was the bug the v3 split fixes.
+      await vi.waitFor(() => expect(mockFs.writeFile).toHaveBeenCalledTimes(1))
       const previewKey = getPreviewCacheKey('/img/a.jpg', 1000, 2048)
-      const thumbnailKey = getThumbnailCacheKey('/img/a.jpg', 1000, 2048)
       const writtenPaths = mockFs.writeFile.mock.calls.map((call) => String(call[0]))
       expect(writtenPaths.some((p) => p.includes('previews') && p.includes(`${previewKey}.jpg.tmp-`))).toBe(true)
-      expect(writtenPaths.some((p) => p.includes('thumbs') && p.includes(`${thumbnailKey}.jpg.tmp-`))).toBe(true)
-      // The jointly-derived thumbnail must land under the thumbnail key, never
-      // the preview key — that was the bug the v3 split fixes.
       expect(writtenPaths.some((p) => p.includes('thumbs') && p.includes(`${previewKey}.jpg.tmp-`))).toBe(false)
     })
 
     it('deduplicates concurrent generations using normalised paths', async () => {
       const jpeg = Buffer.from('shared-preview')
-      let resolveDecode!: (value: unknown) => void
+      let resolveDecode!: (value: Buffer | null) => void
       mockFs.stat.mockResolvedValue({ mtimeMs: 1000, size: 2048 } as never)
       mockFs.readFile.mockRejectedValue(new Error('ENOENT'))
       mockFs.mkdir.mockResolvedValue(undefined)
       mockFs.writeFile.mockResolvedValue(undefined)
       mockFs.rename.mockResolvedValue(undefined)
-      mockCreateThumbnailFromPath.mockReturnValue(
-        new Promise((resolve) => {
+      mockFallbackPreview.mockReturnValue(
+        new Promise<Buffer | null>((resolve) => {
           resolveDecode = resolve
-        }) as never,
+        }),
       )
 
       const first = getPreviewJpeg('/img/Same.jpg')
       const second = getPreviewJpeg(process.platform === 'win32' ? '/img/same.jpg' : '/img/Same.jpg')
-      await vi.waitFor(() => expect(mockCreateThumbnailFromPath).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(mockFallbackPreview).toHaveBeenCalledTimes(1))
 
-      resolveDecode({
-        toJPEG: vi.fn(() => jpeg),
-        isEmpty: () => false,
-        getSize: () => ({ width: 2560, height: 1707 }),
-        resize: vi.fn(() => ({ toJPEG: vi.fn(() => Buffer.from('t')), isEmpty: () => false })),
-      })
+      resolveDecode(jpeg)
 
       const [r1, r2] = await Promise.all([first, second])
       expect(r1).toBe(jpeg)
       expect(r2).toBe(jpeg)
-      expect(mockCreateThumbnailFromPath).toHaveBeenCalledTimes(1)
+      expect(mockFallbackPreview).toHaveBeenCalledTimes(1)
     })
 
-    it('still returns the preview when thumbnail derivation fails', async () => {
+    it('still returns the preview when the cache write fails', async () => {
       const jpeg = Buffer.from('preview-bytes')
       mockFs.stat.mockResolvedValue({ mtimeMs: 1000, size: 2048 } as never)
       mockFs.readFile.mockRejectedValue(new Error('ENOENT'))
-      mockCreateThumbnailFromPath.mockResolvedValue({
-        toJPEG: vi.fn(() => jpeg),
-        isEmpty: () => false,
-        getSize: () => ({ width: 2560, height: 1707 }),
-        resize: vi.fn(() => {
-          throw new Error('resize exploded')
-        }),
-      } as never)
-      mockFs.mkdir.mockResolvedValue(undefined)
-      mockFs.writeFile.mockResolvedValue(undefined)
+      mockFallbackPreview.mockResolvedValue(jpeg)
+      mockFs.mkdir.mockRejectedValue(new Error('Permission denied'))
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
 
+      // A failed cache write must not sink the preview the user is waiting on.
       await expect(getPreviewJpeg('/img/a.jpg')).resolves.toBe(jpeg)
+
+      consoleSpy.mockRestore()
     })
 
     it('rotates EXIF orientation 6 via sharp without upscaling and preserves ICC profile', async () => {
@@ -301,7 +256,7 @@ describe('preview cache', () => {
         const result = await getPreviewJpeg(filePath)
 
         expect(result).not.toBeNull()
-        expect(mockCreateThumbnailFromPath).not.toHaveBeenCalled()
+        expect(mockFallbackPreview).not.toHaveBeenCalled()
         expect(result!.includes(Buffer.from('ICC_PROFILE'))).toBe(true)
 
         const meta = await sharp(result!).metadata()

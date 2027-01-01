@@ -1,6 +1,6 @@
-import { app, nativeImage } from 'electron'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { getCacheRuntime, getCacheRootDir } from './cache-runtime.js'
 import { getContentCacheKey, readCachedFile, writeCachedFile } from './disk-cache.js'
 import { mapWithConcurrency, normaliseCachePath } from './utils.js'
 import {
@@ -19,10 +19,12 @@ import {
 // Fit-mode browsing never needs more pixels than the viewport; the original is
 // only required for actual-size/custom-zoom inspection (see shouldUseOriginal).
 export const PREVIEW_LONG_EDGE = 2560
-const PREVIEW_JPEG_QUALITY = 85
+// Exported so the desktop shell's injected fallbackPreview encoder uses the
+// exact same quality as the sharp path.
+export const PREVIEW_JPEG_QUALITY = 85
 
 export function getPreviewCacheDir(): string {
-  return path.join(app.getPath('userData'), 'previews')
+  return path.join(getCacheRootDir(), 'previews')
 }
 
 // Keyed by identity of file content only — the output size is canonical,
@@ -192,7 +194,7 @@ async function generatePreviewJpeg(filePath: string, loadSharp: SharpLoader): Pr
       return jpeg
     }
   } catch (error) {
-    // Fall back to Chromium's nativeImage decoder for formats libvips cannot
+    // Fall back to the injected native decoder for formats libvips cannot
     // decode (e.g. BMP) or mocked paths in unit tests. Log unexpected fallbacks
     // so a broken sharp/asarUnpack load in a packaged build never degrades
     // orientation & ICC silently.
@@ -201,41 +203,22 @@ async function generatePreviewJpeg(filePath: string, loadSharp: SharpLoader): Pr
     }
   }
 
-  try {
-    const preview = await nativeImage.createThumbnailFromPath(filePath, {
-      width: PREVIEW_LONG_EDGE,
-      height: PREVIEW_LONG_EDGE,
-    })
-    if (preview.isEmpty()) {
-      return null
-    }
-    const jpeg = preview.toJPEG(PREVIEW_JPEG_QUALITY)
-    void writeCachedPreview(cacheKey, jpeg)
-
-    // Joint generation: the original was fully read and decoded for the
-    // preview anyway, so the filmstrip thumbnail is a nearly-free rescale.
-    // One read of the original produces both cache entries — on network
-    // drives this halves the bytes transferred per browsed file, since the
-    // filmstrip and the viewer would otherwise each read it once. Best-effort:
-    // a thumbnail failure must not sink the preview the user is waiting on.
+  // The desktop shell injects a nativeImage-backed decoder; headless Node
+  // leaves it unset. Null means "cannot preview" — createPbprevHandler
+  // already streams the original file in that case, so an undecodable format
+  // (e.g. a BMP in a browser) degrades to the original instead of a broken
+  // image icon.
+  const fallback = getCacheRuntime().fallbackPreview
+  if (fallback) {
     try {
-      const { width, height } = preview.getSize()
-      if (width > 0 && height > 0) {
-        const scale = Math.min(THUMBNAIL_CANONICAL_WIDTH / width, THUMBNAIL_CANONICAL_HEIGHT / height, 1)
-        const thumbnail = preview.resize({
-          width: Math.max(1, Math.round(width * scale)),
-          height: Math.max(1, Math.round(height * scale)),
-          quality: 'good',
-        })
-        if (!thumbnail.isEmpty()) {
-          void writeCachedThumbnail(getThumbnailCacheKey(filePath, stats.mtimeMs, stats.size), thumbnail.toJPEG(80))
-        }
+      const jpeg = await fallback(filePath, PREVIEW_LONG_EDGE)
+      if (jpeg && jpeg.length > 0) {
+        void writeCachedPreview(cacheKey, jpeg)
+        return jpeg
       }
     } catch {
-      // Thumbnail derivation is opportunistic — the preview is what matters.
+      // Decoder failed — treat the file as undecodable.
     }
-    return jpeg
-  } catch {
-    return null
   }
+  return null
 }

@@ -1,6 +1,6 @@
-import { app, nativeImage } from 'electron'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { getCacheRuntime, getCacheRootDir } from './cache-runtime.js'
 import { getContentCacheKey, readCachedFile, writeCachedFile } from './disk-cache.js'
 import { mapWithConcurrency, normaliseCachePath } from './utils.js'
 
@@ -17,6 +17,29 @@ export type SharpLoader = () => Promise<SharpFactory>
 
 let cachedSharp: SharpFactory | null = null
 let pendingSharp: Promise<SharpFactory> | null = null
+let sharpOptionsApplied = false
+
+// sharp's resource budget is process-global, so it is applied exactly once at
+// load time — and only when the shell configured one (the headless server
+// passes --concurrency / cache bounds; the desktop app leaves it unset and
+// keeps sharp's defaults). Applying after the first decode has begun would
+// miss the decodes that matter, hence the one-shot flag.
+function applySharpOptions(sharp: SharpFactory): void {
+  if (sharpOptionsApplied) {
+    return
+  }
+  const options = getCacheRuntime().sharpOptions
+  if (!options) {
+    return
+  }
+  if (typeof options.concurrency === 'number') {
+    sharp.concurrency(options.concurrency)
+  }
+  if (typeof options.cacheMemoryMb === 'number' || typeof options.cacheItems === 'number') {
+    sharp.cache({ memory: options.cacheMemoryMb, items: options.cacheItems })
+  }
+  sharpOptionsApplied = true
+}
 
 export function getSharp(loader: SharpLoader = async () => (await import('sharp')).default): Promise<SharpFactory> {
   if (cachedSharp) {
@@ -27,6 +50,7 @@ export function getSharp(loader: SharpLoader = async () => (await import('sharp'
       (sharp) => {
         cachedSharp = sharp
         pendingSharp = null
+        applySharpOptions(sharp)
         return sharp
       },
       (error: unknown) => {
@@ -91,7 +115,7 @@ async function generateThumbnailJpeg(filePath: string, loadSharp: SharpLoader): 
       return jpeg
     }
   } catch (error) {
-    // Fall back to Chromium's nativeImage decoder for formats libvips cannot
+    // Fall back to the injected native decoder for formats libvips cannot
     // decode (e.g. BMP) or mocked paths in unit tests. Log unexpected fallbacks
     // so a broken sharp/asarUnpack load in a packaged build never degrades
     // orientation & ICC silently.
@@ -100,18 +124,20 @@ async function generateThumbnailJpeg(filePath: string, loadSharp: SharpLoader): 
     }
   }
 
-  const thumbnail = await nativeImage.createThumbnailFromPath(filePath, {
-    width: THUMBNAIL_CANONICAL_WIDTH,
-    height: THUMBNAIL_CANONICAL_HEIGHT,
-  })
-  // Undecodable files produce an empty image whose JPEG encoding is junk —
-  // caching it would permanently poison the entry for this content identity.
-  if (thumbnail.isEmpty()) {
-    throw new Error(`Could not decode thumbnail for ${filePath}`)
+  // The desktop shell injects a nativeImage-backed decoder; headless Node
+  // leaves it unset. An undecodable file (null or empty buffer) must not be
+  // cached — that would permanently poison the entry for this content
+  // identity — so it throws cleanly and the HTTP layer decides whether to
+  // stream the original bytes or 404.
+  const fallback = getCacheRuntime().fallbackThumbnail
+  if (fallback) {
+    const jpeg = await fallback(filePath, THUMBNAIL_CANONICAL_WIDTH, THUMBNAIL_CANONICAL_HEIGHT)
+    if (jpeg && jpeg.length > 0) {
+      void writeCachedThumbnail(cacheKey, jpeg)
+      return jpeg
+    }
   }
-  const jpeg = thumbnail.toJPEG(80)
-  void writeCachedThumbnail(cacheKey, jpeg)
-  return jpeg
+  throw new Error(`Could not decode thumbnail for ${filePath}`)
 }
 
 // Cache read keyed by scan-observed content identity (mtime + size carried in
@@ -122,7 +148,7 @@ export function readThumbnailByIdentity(filePath: string, mtime: number, size: n
 }
 
 export function getThumbnailCacheDir() {
-  return path.join(app.getPath('userData'), 'thumbs')
+  return path.join(getCacheRootDir(), 'thumbs')
 }
 
 // Thumbnails are keyed under their own 'v3' namespace, separate from the
