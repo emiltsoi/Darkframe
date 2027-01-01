@@ -23,11 +23,15 @@ Darkframe is a fast desktop image viewer built with Electron, React, TypeScript,
 | --- | --- |
 | ![Darkframe — tag filter](docs/screenshots/tag-filter.png) | ![Darkframe — sharpen popover](docs/screenshots/sharpen-popover.png) |
 
+### Contact sheet
+
+![Darkframe — contact sheet grid view](docs/screenshots/grid-view.png)
+
 Captured against the installed binary with `node scripts/screenshots.cjs`.
 
 ## Download
 
-Grab the latest installer from [GitHub Releases](https://github.com/emiltsoi/Picture-browser/releases):
+Grab the latest installer from [GitHub Releases](https://github.com/emiltsoi/Darkframe/releases):
 
 - **Windows**: `Darkframe-Setup-{version}.exe` — NSIS installer for Windows x64. Registers image file associations so Darkframe appears in the "Open with" menu (it does not hijack your existing defaults).
 - **macOS / Linux**: buildable from source (see below); no prebuilt artifacts currently.

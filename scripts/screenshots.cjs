@@ -187,6 +187,14 @@ async function main() {
     await waitFor(`document.querySelectorAll('.thumbnail-card').length >= 6`, 12000)
     await sleep(600)
 
+    // 0. Contact sheet: G switches to the grid overview at full width.
+    await value(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true }))`)
+    await waitFor(`document.querySelectorAll('.grid-tile').length >= 6`)
+    await sleep(300)
+    await capture('grid-view.png')
+    await value(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true }))`)
+    await waitFor(`!!document.querySelector('.viewer-image')`, 8000)
+
     // 1. Quick Tag Editor on the active photo, autocomplete open on "la".
     await value(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true }))`)
     await waitFor(`!!document.querySelector('.tag-editor input')`)
