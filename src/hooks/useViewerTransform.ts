@@ -522,6 +522,12 @@ export function useViewerTransform({
         multiTouch: pointerState.activePointers.size >= 2,
         interactiveTarget: Boolean(interactive),
       }
+      if (pointerState.activePointers.size >= 2) {
+        // A tap followed quickly by a pinch must not hide the chrome: cancel
+        // the armed single-tap and forget the pending double-tap's first tap.
+        cancelPendingStageTap()
+        lastTapRef.current = null
+      }
     }
 
       if (pointerState.activePointers.size === 1) {
@@ -857,16 +863,9 @@ export function useViewerTransform({
     return () => stage.removeEventListener('wheel', listener)
   }, [viewerStageRef, selectedPath])
 
-  // iOS Safari hijacks a 2-finger pinch on the photo into a PAGE zoom unless
-  // the gesture is cancelled. React's synthetic listeners are passive, so bind
-  // a native non-passive one for the stage's lifetime.
-  useEffect(() => {
-    const stage = viewerStageRef.current
-    if (!stage) return
-    const listener = (event: Event) => event.preventDefault()
-    stage.addEventListener('gesturestart', listener, { passive: false })
-    return () => stage.removeEventListener('gesturestart', listener)
-  }, [viewerStageRef])
+  // The gesturestart guard lives in Viewer.tsx keyed on the stage mount: when
+  // the app boots in Mobile Grid View the Viewer is unmounted, so a ref-only
+  // dependency here would never bind and Safari would page-zoom the pinch.
 
   // The grab cursor is an affordance: it must only show while the image can
   // actually be panned, not on every stage.

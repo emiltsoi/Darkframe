@@ -1716,10 +1716,16 @@ export default function App() {
   }, [isMobile, viewMode, setIsSidebarCollapsed])
 
   // Touch Select mode (§5.6): leaving Grid or tapping Done exits the mode and
-  // collapses the multi-selection back to the viewed image.
+  // collapses the multi-selection back to the viewed image. wasTouchSelectRef
+  // gates the collapse so a plain Grid <-> Loupe switch on desktop (where the
+  // mode was never active) never wipes a desktop multi-selection.
+  const wasTouchSelectRef = useRef(false)
   useEffect(() => {
+    const wasSelecting = wasTouchSelectRef.current
+    wasTouchSelectRef.current = isTouchSelectMode
     if (isTouchSelectMode && viewMode === 'grid') return
     setIsTouchSelectMode(false)
+    if (!wasSelecting) return
     const activePath = selectedImagePathRef.current
     setSelectedPaths((prev) => {
       if (prev.size <= 1) return prev

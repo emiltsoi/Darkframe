@@ -77,6 +77,14 @@ describe('Viewer Component', () => {
     expect(container.querySelector('.zoom-readout')).not.toBeInTheDocument()
   })
 
+  it('binds a non-passive gesturestart guard on the stage for its lifetime', () => {
+    const { container } = render(<Viewer {...defaultProps} />)
+    const stage = container.querySelector('.viewer-stage')!
+    const event = new Event('gesturestart', { cancelable: true })
+    stage.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+  })
+
   it('forwards double-clicks on the stage to the zoom toggle handler', () => {
     const onDoubleClick = vi.fn()
     const { container } = render(<Viewer {...defaultProps} onDoubleClick={onDoubleClick} />)

@@ -244,6 +244,8 @@ button {
   flex-direction: column;
   width: 100%;
   height: 100%;
+  /* Safari's dynamic address bar otherwise covers the mobile action bar. */
+  height: 100dvh;
   background: var(--color-bg-canvas);
 }
 
@@ -264,6 +266,10 @@ button {
   transition: opacity var(--transition-normal), transform var(--transition-normal);
 }
 
+.app-shell-mobile-chrome-hidden {
+  background: #000000;
+}
+
 .app-shell-mobile-chrome-hidden .toolbar,
 .app-shell-mobile-chrome-hidden .viewer-info-bar,
 .app-shell-mobile-chrome-hidden .viewer-zoom-hud,
@@ -272,6 +278,13 @@ button {
   opacity: 0;
   pointer-events: none;
   transform: translateY(6px);
+}
+
+/* Collapse the two flex-flow bars entirely (matching isPictureMode) so the
+   photo fills the shell edge-to-edge instead of leaving dead margins. */
+.app-shell-mobile-chrome-hidden .toolbar,
+.app-shell-mobile-chrome-hidden .viewer-info-bar {
+  display: none;
 }
 
 /* Frameless Titlebar */
@@ -876,6 +889,13 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
    toggled sidebar becomes a fixed slide-over over a tap-outside backdrop
    instead of crushing the photo to 30% width. Desktop keeps the in-flow
    column exactly as before. */
+/* Base rule ABOVE the media block: identical specificity means the later
+   rule wins, so the display: none must come first or the mobile override
+   never shows the backdrop. */
+.sidebar-backdrop {
+  display: none;
+}
+
 @media (max-width: 768px) {
   .sidebar {
     position: fixed;
@@ -909,12 +929,6 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
   to {
     transform: translateX(0);
   }
-}
-
-/* The backdrop only exists on the mobile slide-over; App renders it solely
-   while the drawer is open in a mobile Loupe. */
-.sidebar-backdrop {
-  display: none;
 }
 
 .sidebar-header {
@@ -1962,6 +1976,15 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
    Bottom, and the unfolded dual canvas / landscape / tablet keeps it
    side-by-side — with a progressive fold-seam enhancement when the browser
    reports two horizontal viewport segments. */
+/* The touch Prev/Next step group (§5.4) docks inline into the compare bar at
+   every width — folded, unfolded Duo, and iPad alike — so the base rule lives
+   outside the portrait media query. */
+.compare-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
 @media (max-width: 768px) and (orientation: portrait) {
   .compare-split {
     grid-template-columns: 1fr;
@@ -1991,13 +2014,6 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
     min-width: 40px;
     min-height: 40px;
     height: 40px;
-  }
-
-  /* The touch Prev/Next step group (§5.4) docks into the compact bar. */
-  .compare-bar {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
   }
 
   .compare-zoom-btn {
@@ -2491,6 +2507,27 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
 /* Bottom sheet (docs/MOBILE-SAFARI-DESIGN.md §5.5): on a folded phone the EXIF
    + Histogram panel slides up from the bottom instead of crowding the Loupe as
    a 280px side drawer. Above 768px the drawer above is completely unchanged. */
+/* Grabber pill and click-outside scrim: both are sheet-only, so the side
+   drawer never shows them. Base rule ABOVE the media block so the mobile
+   override wins the cascade. */
+.exif-grabber {
+  display: none;
+  flex-shrink: 0;
+  width: 36px;
+  height: 4px;
+  margin: 6px auto 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-border-strong);
+}
+
+.exif-scrim {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: var(--color-overlay-backdrop);
+  z-index: calc(var(--z-modal) - 1);
+}
+
 @media (max-width: 768px) {
   .exif-panel {
     position: fixed;
@@ -2518,26 +2555,6 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
   .exif-scrim {
     display: block;
   }
-}
-
-/* Grabber pill and click-outside scrim: both are sheet-only, so the side
-   drawer never shows them. */
-.exif-grabber {
-  display: none;
-  flex-shrink: 0;
-  width: 36px;
-  height: 4px;
-  margin: 6px auto 0;
-  border-radius: var(--radius-pill);
-  background: var(--color-border-strong);
-}
-
-.exif-scrim {
-  display: none;
-  position: fixed;
-  inset: 0;
-  background: var(--color-overlay-backdrop);
-  z-index: calc(var(--z-modal) - 1);
 }
 
 @keyframes exif-sheet-in {

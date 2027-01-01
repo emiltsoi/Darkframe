@@ -1285,14 +1285,6 @@ describe('useViewerTransform touch tap layer', () => {
     expect(onStageTap).not.toHaveBeenCalled()
   })
 
-  it('binds a non-passive gesturestart guard on the stage for its lifetime', () => {
-    const { stage } = setup()
-    const calls = (stage.addEventListener as unknown as ReturnType<typeof vi.fn>).mock.calls
-    const gesture = calls.find((entry) => entry[0] === 'gesturestart')
-    expect(gesture).toBeDefined()
-    expect(gesture?.[2]).toEqual({ passive: false })
-    const event = { preventDefault: vi.fn() }
-    ;(gesture?.[1] as (event: unknown) => void)(event)
-    expect(event.preventDefault).toHaveBeenCalledTimes(1)
-  })
+  // The gesturestart guard lives in Viewer.tsx (keyed on the stage mount) and
+  // is asserted in Viewer.test.tsx; the hook harness below never mounts it.
 })

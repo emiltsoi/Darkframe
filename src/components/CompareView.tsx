@@ -266,7 +266,9 @@ function CompareView({
     multiTouch: boolean
     interactiveTarget: boolean
   } | null>(null)
-  const lastTapRef = useRef<{ x: number; y: number; time: number } | null>(null)
+  // The side is part of the tap record: tapping Pane A then Pane B near the
+  // center seam must never read as a double-tap zoom.
+  const lastTapRef = useRef<{ x: number; y: number; time: number; side: 'left' | 'right' } | null>(null)
   const lastTouchDoubleTapAtRef = useRef(0)
 
   // Latest-value refs for the gesture handlers and the imperative handle.
@@ -596,6 +598,7 @@ function CompareView({
     const now = performance.now()
     if (
       last &&
+      last.side === side &&
       now - last.time < TOUCH_DOUBLE_TAP_WINDOW_MS &&
       Math.hypot(event.clientX - last.x, event.clientY - last.y) < TOUCH_DOUBLE_TAP_DISTANCE_PX
     ) {
@@ -604,7 +607,7 @@ function CompareView({
       togglePaneZoomAtPoint(side, event.clientX, event.clientY)
       return
     }
-    lastTapRef.current = { x: event.clientX, y: event.clientY, time: now }
+    lastTapRef.current = { x: event.clientX, y: event.clientY, time: now, side }
     if (side !== activeSideRef.current) {
       onFocusSide(side)
     }

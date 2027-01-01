@@ -870,48 +870,6 @@ function Toolbar({
         >
           <Monitor size={16} strokeWidth={1.75} aria-hidden="true" />
         </button>
-        {hasTagIndex && (!isCompact || isSlim) ? (
-          <button
-            type="button"
-            className={`toolbar-button toolbar-button-secondary toolbar-icon-button toolbar-tags-button${activeTagCount > 0 || isUntaggedFilter ? ' toolbar-button-active' : ''}`}
-            onClick={onShowTagFilter}
-            aria-label={
-              activeTagCount > 0
-                ? `Filter by tags (${activeTagCount} active)`
-                : isUntaggedFilter
-                  ? 'Filter by tags (untagged active)'
-                  : 'Filter by tags'
-            }
-            title={
-              activeTagCount > 0
-                ? `Filtering by ${activeTagCount} tag${activeTagCount === 1 ? '' : 's'}`
-                : isUntaggedFilter
-                  ? 'Filtering: Untagged images'
-                  : 'Filter by tags'
-            }
-          >
-            <Tags size={16} strokeWidth={1.75} aria-hidden="true" />
-            {activeTagCount > 0 ? <span className="toolbar-badge">{activeTagCount}</span> : null}
-          </button>
-        ) : null}
-        {showFavoritesFilter && (!isCompact || isSlim) ? (
-          <button
-            type="button"
-            className={`toolbar-button toolbar-button-secondary toolbar-icon-button toolbar-favorites-button${favoritesOnly ? ' toolbar-button-active' : ''}`}
-            onClick={onToggleFavoritesOnly}
-            aria-label={favoritesTooltip}
-            aria-pressed={favoritesOnly}
-            title={favoritesTooltip}
-          >
-            <Star
-              size={16}
-              strokeWidth={1.75}
-              fill={favoritesOnly ? 'currentColor' : 'none'}
-              aria-hidden="true"
-            />
-            {favoriteCount > 0 ? <span className="toolbar-badge">{favoriteCount}</span> : null}
-          </button>
-        ) : null}
         {onToggleExif ? (
           <button
             type="button"
@@ -989,6 +947,52 @@ function Toolbar({
           <SlidersHorizontal size={16} strokeWidth={1.75} aria-hidden="true" />
         </button>
           </>
+        ) : null}
+        {/* Tag + Favorites filters live OUTSIDE the !isCompact wrapper so the
+            slim mobile tier (<= 768px) still shows them: isCompact is always
+            true whenever isSlim is, so an inner (!isCompact || isSlim) branch
+            would be dead code. */}
+        {hasTagIndex ? (
+          <button
+            type="button"
+            className={`toolbar-button toolbar-button-secondary toolbar-icon-button toolbar-tags-button${activeTagCount > 0 || isUntaggedFilter ? ' toolbar-button-active' : ''}`}
+            onClick={onShowTagFilter}
+            aria-label={
+              activeTagCount > 0
+                ? `Filter by tags (${activeTagCount} active)`
+                : isUntaggedFilter
+                  ? 'Filter by tags (untagged active)'
+                  : 'Filter by tags'
+            }
+            title={
+              activeTagCount > 0
+                ? `Filtering by ${activeTagCount} tag${activeTagCount === 1 ? '' : 's'}`
+                : isUntaggedFilter
+                  ? 'Filtering: Untagged images'
+                  : 'Filter by tags'
+            }
+          >
+            <Tags size={16} strokeWidth={1.75} aria-hidden="true" />
+            {activeTagCount > 0 ? <span className="toolbar-badge">{activeTagCount}</span> : null}
+          </button>
+        ) : null}
+        {showFavoritesFilter ? (
+          <button
+            type="button"
+            className={`toolbar-button toolbar-button-secondary toolbar-icon-button toolbar-favorites-button${favoritesOnly ? ' toolbar-button-active' : ''}`}
+            onClick={onToggleFavoritesOnly}
+            aria-label={favoritesTooltip}
+            aria-pressed={favoritesOnly}
+            title={favoritesTooltip}
+          >
+            <Star
+              size={16}
+              strokeWidth={1.75}
+              fill={favoritesOnly ? 'currentColor' : 'none'}
+              aria-hidden="true"
+            />
+            {favoriteCount > 0 ? <span className="toolbar-badge">{favoriteCount}</span> : null}
+          </button>
         ) : null}
         {isCompact ? (
           <div className="toolbar-more-wrap" ref={moreWrapRef}>

@@ -324,6 +324,18 @@ function Viewer({
     return () => observer.disconnect()
   }, [viewerStageRef, hasSelectedImage])
 
+  // iOS Safari hijacks a 2-finger pinch on the photo into a PAGE zoom unless
+  // the gesture is cancelled. React's synthetic listeners are passive, so bind
+  // a native non-passive one — keyed on the stage mount (like the observer
+  // above) so it re-binds every time the Viewer mounts from Mobile Grid View.
+  useEffect(() => {
+    const stage = viewerStageRef.current
+    if (!stage) return
+    const listener = (event: Event) => event.preventDefault()
+    stage.addEventListener('gesturestart', listener, { passive: false })
+    return () => stage.removeEventListener('gesturestart', listener)
+  }, [viewerStageRef, hasSelectedImage])
+
   const viewerClassName = `${getViewerClassName(fitMode)}${isPictureMode ? ' viewer-image-picture-mode' : ''}${showCheckerboard ? ' viewer-image-checkerboard' : ''}${isSharpened ? ' viewer-image-sharpened' : ''}`
   const viewerStageClassName = `viewer-stage viewer-stage-${fitMode}${isPictureMode ? ' viewer-stage-picture-mode' : ''}`
   // Tappable stage marker: App wires onStageTap only in web + touch Loupe, so
