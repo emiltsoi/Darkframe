@@ -856,7 +856,9 @@ export default function App() {
   // handled by the reconciliation effect, which exits Compare cleanly.
   const handleTrashCompareImage = useCallback(async (image: ImageItem) => {
     const list = filteredImagesRef.current
-    const side = compareActiveSideRef.current
+    // Resolve the pane from the image's own path: the context menu can trash
+    // either pane, and the active side alone would advance the wrong one.
+    const side = image.path === compareLeftPathRef.current ? 'left' : 'right'
     const oppositePath = side === 'left' ? compareRightPathRef.current : compareLeftPathRef.current
     const idx = list.findIndex((item) => item.path === image.path)
     let nextPath: string | undefined
@@ -1222,10 +1224,12 @@ export default function App() {
         shortcut: 'Del',
         icon: <Trash2 size={14} />,
         danger: true,
-        onSelect: () => { void handleTrashImage(img) },
+        onSelect: () => {
+          void (viewMode === 'compare' ? handleTrashCompareImage(img) : handleTrashImage(img))
+        },
       },
     ]
-  }, [contextMenu, handleCopyImage, handleCopyPath, handleRevealInExplorer, handleTrashImage, setIsExifOpen, handleOpenTagEditor, selectedPaths, selectedImages])
+  }, [contextMenu, handleCopyImage, handleCopyPath, handleRevealInExplorer, handleTrashImage, handleTrashCompareImage, viewMode, setIsExifOpen, handleOpenTagEditor, selectedPaths, selectedImages])
 
   const handleShowHelp = useCallback(() => setIsHelpOpen(true), [])
   const handleShowSlideshowConfig = useCallback(() => setIsSlideshowConfigOpen(true), [])
@@ -1233,7 +1237,9 @@ export default function App() {
   // In Grid View the sidebar is hidden automatically, so the toggle button
   // doubles as "back to Loupe": it switches mode AND expands the sidebar.
   const handleToggleSidebar = useCallback(() => {
-    if (viewMode === 'grid') {
+    // The sidebar is hidden in both Grid and Compare — the toggle must return
+    // to Loupe from either, not just silently flip the collapsed flag.
+    if (viewMode !== 'loupe') {
       setViewMode('loupe')
       setIsSidebarCollapsed(false)
       return

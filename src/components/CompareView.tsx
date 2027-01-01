@@ -478,6 +478,24 @@ function CompareView({
       return
     }
     const sides: CompareSide[] = isSyncedRef.current ? ['left', 'right'] : [pending.side]
+    // The anchor point is read ONCE from the pane under the cursor, mirroring
+    // handlePaneDoubleClick: recomputing it per pane against that pane's own
+    // rect slams the opposite pane to its pan boundary, because its stage
+    // starts far from the cursor (cursorX goes negative and frac clamps to 0).
+    const anchorImg = getImg(pending.side)
+    const anchorStage = getStage(pending.side)
+    const anchorImgRect = anchorImg ? anchorImg.getBoundingClientRect() : null
+    const anchorStageRect = anchorStage ? anchorStage.getBoundingClientRect() : null
+    const anchorFracX =
+      anchorImgRect && anchorImgRect.width > 0
+        ? clamp01((pending.clientX - anchorImgRect.left) / anchorImgRect.width)
+        : 0.5
+    const anchorFracY =
+      anchorImgRect && anchorImgRect.height > 0
+        ? clamp01((pending.clientY - anchorImgRect.top) / anchorImgRect.height)
+        : 0.5
+    const anchorCursorX = anchorStageRect ? pending.clientX - anchorStageRect.left : pending.clientX
+    const anchorCursorY = anchorStageRect ? pending.clientY - anchorStageRect.top : pending.clientY
     applyTransforms((current) => {
       const next = { ...current }
       for (const side of sides) {
@@ -491,7 +509,6 @@ function CompareView({
         // Anchor rects are read BEFORE the zoom state change so the gesture
         // never reads layout after its own style write.
         const imgRect = img ? img.getBoundingClientRect() : null
-        const stageRect = stage.getBoundingClientRect()
         const baseWidth = img && img.naturalWidth > 0 ? img.naturalWidth : natural.width
         const baseZoom =
           transform.fitMode === 'custom'
@@ -502,15 +519,11 @@ function CompareView({
         const nextZoom = clampZoomPercent(baseZoom + pending.delta)
         let pan = transform.pan
         if (imgRect && imgRect.width > 0 && imgRect.height > 0) {
-          const fracX = clamp01((pending.clientX - imgRect.left) / imgRect.width)
-          const fracY = clamp01((pending.clientY - imgRect.top) / imgRect.height)
-          const cursorX = pending.clientX - stageRect.left
-          const cursorY = pending.clientY - stageRect.top
           const target = {
             width: (natural.width * nextZoom) / 100,
             height: (natural.height * nextZoom) / 100,
           }
-          pan = computeAnchoredComparePan(fracX, fracY, cursorX, cursorY, target, getViewport(side))
+          pan = computeAnchoredComparePan(anchorFracX, anchorFracY, anchorCursorX, anchorCursorY, target, getViewport(side))
         }
         next[side] = { fitMode: 'custom', zoomPercent: nextZoom, pan }
       }
@@ -750,11 +763,6 @@ function CompareView({
     return (
       <div
         className={`compare-pane${isActive ? ' compare-pane-active' : ''}${isZoomed ? ' compare-pane-zoomed' : ''}`}
-        onPointerDown={(event) => handlePanePointerDown(side, event)}
-        onPointerMove={(event) => handlePanePointerMove(side, event)}
-        onPointerUp={(event) => handlePanePointerUp(side, event)}
-        onPointerCancel={(event) => handlePanePointerUp(side, event)}
-        onDoubleClick={(event) => handlePaneDoubleClick(side, event)}
         onClick={() => onFocusSide(side)}
         onContextMenu={(event) => {
           if (image) {
@@ -762,7 +770,18 @@ function CompareView({
           }
         }}
       >
-        <div className="compare-pane-stage" ref={side === 'left' ? leftStageRef : rightStageRef}>
+        {/* Pointer capture and double-click live on the STAGE only: the footer
+            bar holds clickable tag chips, and a pane-wide pointerdown would
+            swallow their clicks (and double-clicks) while zoomed. */}
+        <div
+          className="compare-pane-stage"
+          ref={side === 'left' ? leftStageRef : rightStageRef}
+          onPointerDown={(event) => handlePanePointerDown(side, event)}
+          onPointerMove={(event) => handlePanePointerMove(side, event)}
+          onPointerUp={(event) => handlePanePointerUp(side, event)}
+          onPointerCancel={(event) => handlePanePointerUp(side, event)}
+          onDoubleClick={(event) => handlePaneDoubleClick(side, event)}
+        >
           {image ? (
             <img
               ref={side === 'left' ? leftImgRef : rightImgRef}

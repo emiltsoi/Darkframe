@@ -3,6 +3,8 @@ import { type ComponentProps } from 'react'
 import { render, screen, fireEvent, act, within } from '@testing-library/react'
 import CompareView from '../../src/components/CompareView'
 import type { CompareViewHandle } from '../../src/components/CompareView'
+import { ZOOM_STEP, getDisplayZoomPercent } from '../../src/utils/zoom'
+import { computeAnchoredComparePan } from '../../src/utils/compare'
 import type { ImageItem, TagIndex } from '../../src/types'
 
 type CompareViewProps = ComponentProps<typeof CompareView>
@@ -222,15 +224,14 @@ describe('CompareView', () => {
   it('synced double-click zooms both panes to 100% and hot-swaps to pbimg://', async () => {
     const created = mockImageConstructor()
     const { container } = render(<CompareView {...defaultProps()} />)
-    stubPaneGeometry(container)
+    const { stages } = stubPaneGeometry(container)
     const imgs = container.querySelectorAll('.compare-pane-image')
     // fit-screen serves the preview.
     expect(imgs[0].getAttribute('src')).toContain('pbprev:')
     expect(imgs[1].getAttribute('src')).toContain('pbprev:')
 
-    const panes = container.querySelectorAll('.compare-pane')
     // Double-click the centre of the left pane.
-    fireEvent.doubleClick(panes[0] as HTMLElement, { clientX: 200, clientY: 150 })
+    fireEvent.doubleClick(stages[0] as HTMLElement, { clientX: 200, clientY: 150 })
 
     // Both panes are now at actual size; the original preloads but the preview
     // stays on screen until it decodes.
@@ -252,17 +253,16 @@ describe('CompareView', () => {
   it('a second synced double-click resets both panes to fit', () => {
     mockImageConstructor()
     const { container } = render(<CompareView {...defaultProps()} />)
-    stubPaneGeometry(container)
-    const panes = container.querySelectorAll('.compare-pane')
+    const { stages } = stubPaneGeometry(container)
     const imgs = container.querySelectorAll('.compare-pane-image')
 
     // First double-click zooms both panes to actual size.
-    fireEvent.doubleClick(panes[0] as HTMLElement, { clientX: 200, clientY: 150 })
+    fireEvent.doubleClick(stages[0] as HTMLElement, { clientX: 200, clientY: 150 })
     expect(imgs[0]).toHaveClass('compare-pane-image-zoomed')
     expect(imgs[1]).toHaveClass('compare-pane-image-zoomed')
 
     // Double-click again while zoomed: both panes snap back to fit-screen.
-    fireEvent.doubleClick(panes[0] as HTMLElement, { clientX: 200, clientY: 150 })
+    fireEvent.doubleClick(stages[0] as HTMLElement, { clientX: 200, clientY: 150 })
     expect(imgs[0]).not.toHaveClass('compare-pane-image-zoomed')
     expect(imgs[1]).not.toHaveClass('compare-pane-image-zoomed')
     expect(imgs[0].getAttribute('src')).toContain('pbprev:')
@@ -273,11 +273,10 @@ describe('CompareView', () => {
   it('independent double-click zooms only the clicked pane', () => {
     const created = mockImageConstructor()
     const { container } = render(<CompareView {...defaultProps({ isSynced: false })} />)
-    stubPaneGeometry(container)
-    const panes = container.querySelectorAll('.compare-pane')
+    const { stages } = stubPaneGeometry(container)
     const imgs = container.querySelectorAll('.compare-pane-image')
 
-    fireEvent.doubleClick(panes[0] as HTMLElement, { clientX: 200, clientY: 150 })
+    fireEvent.doubleClick(stages[0] as HTMLElement, { clientX: 200, clientY: 150 })
     // Only the left pane upgraded; its original preloads while the right stays
     // on the preview and un-zoomed.
     expect(created).toHaveLength(1)
@@ -292,47 +291,46 @@ describe('CompareView', () => {
   it('synced drag updates both panes’ style.transform via rAF, preserving relative offsets', () => {
     const callbacks = stubRaf()
     const { container, rerender } = render(<CompareView {...defaultProps({ isSynced: false })} />)
-    stubPaneGeometry(container)
-    const panes = container.querySelectorAll('.compare-pane')
+    const { stages } = stubPaneGeometry(container)
     const imgs = container.querySelectorAll<HTMLImageElement>('.compare-pane-image')
 
     // Zoom both panes independently first so they are pannable.
-    fireEvent.doubleClick(panes[0] as HTMLElement, { clientX: 200, clientY: 150 })
-    fireEvent.doubleClick(panes[1] as HTMLElement, { clientX: 600, clientY: 150 })
+    fireEvent.doubleClick(stages[0] as HTMLElement, { clientX: 200, clientY: 150 })
+    fireEvent.doubleClick(stages[1] as HTMLElement, { clientX: 600, clientY: 150 })
     act(() => {
       for (const cb of callbacks.splice(0)) cb(16)
     })
 
     // Drag the left pane +100 on x while independent: only it moves.
-    fireEvent.pointerDown(panes[0] as HTMLElement, pointer({ clientX: 100, clientY: 100 }))
-    fireEvent.pointerMove(panes[0] as HTMLElement, pointer({ clientX: 200, clientY: 100 }))
+    fireEvent.pointerDown(stages[0] as HTMLElement, pointer({ clientX: 100, clientY: 100 }))
+    fireEvent.pointerMove(stages[0] as HTMLElement, pointer({ clientX: 200, clientY: 100 }))
     act(() => {
       for (const cb of callbacks.splice(0)) cb(16)
     })
     expect(imgs[0].style.transform).toBe('translate(100px, 0px)')
     expect(imgs[1].style.transform).toBe('translate(0px, 0px)')
-    fireEvent.pointerUp(panes[0] as HTMLElement, pointer({ clientX: 200, clientY: 100 }))
+    fireEvent.pointerUp(stages[0] as HTMLElement, pointer({ clientX: 200, clientY: 100 }))
 
     // Drag the right pane -50 on x while independent: only it moves.
-    fireEvent.pointerDown(panes[1] as HTMLElement, pointer({ clientX: 500, clientY: 100 }))
-    fireEvent.pointerMove(panes[1] as HTMLElement, pointer({ clientX: 450, clientY: 100 }))
+    fireEvent.pointerDown(stages[1] as HTMLElement, pointer({ clientX: 500, clientY: 100 }))
+    fireEvent.pointerMove(stages[1] as HTMLElement, pointer({ clientX: 450, clientY: 100 }))
     act(() => {
       for (const cb of callbacks.splice(0)) cb(16)
     })
     expect(imgs[1].style.transform).toBe('translate(-50px, 0px)')
-    fireEvent.pointerUp(panes[1] as HTMLElement, pointer({ clientX: 450, clientY: 100 }))
+    fireEvent.pointerUp(stages[1] as HTMLElement, pointer({ clientX: 450, clientY: 100 }))
 
     // Re-lock and drag the left pane +30: both panes move together, keeping the
     // 150px relative offset created while unlocked.
     rerender(<CompareView {...defaultProps({ isSynced: true })} />)
-    fireEvent.pointerDown(panes[0] as HTMLElement, pointer({ clientX: 100, clientY: 100 }))
-    fireEvent.pointerMove(panes[0] as HTMLElement, pointer({ clientX: 130, clientY: 100 }))
+    fireEvent.pointerDown(stages[0] as HTMLElement, pointer({ clientX: 100, clientY: 100 }))
+    fireEvent.pointerMove(stages[0] as HTMLElement, pointer({ clientX: 130, clientY: 100 }))
     act(() => {
       for (const cb of callbacks.splice(0)) cb(16)
     })
     expect(imgs[0].style.transform).toBe('translate(130px, 0px)')
     expect(imgs[1].style.transform).toBe('translate(-20px, 0px)')
-    fireEvent.pointerUp(panes[0] as HTMLElement, pointer({ clientX: 130, clientY: 100 }))
+    fireEvent.pointerUp(stages[0] as HTMLElement, pointer({ clientX: 130, clientY: 100 }))
   })
 
   it('the imperative handle drives zoom, sync, and swap', () => {
@@ -359,5 +357,65 @@ describe('CompareView', () => {
     })
     expect(onToggleSync).toHaveBeenCalledTimes(1)
     expect(onSwap).toHaveBeenCalledTimes(1)
+  })
+
+  it('synced Ctrl+wheel anchors both panes at the cursor pane point, not each own rect', () => {
+    const callbacks = stubRaf()
+    const { container } = render(<CompareView {...defaultProps()} />)
+    const { stages } = stubPaneGeometry(container)
+    const imgs = container.querySelectorAll<HTMLImageElement>('.compare-pane-image')
+
+    // Wheel over the LEFT pane near its right edge.
+    const wheel = new Event('wheel', { bubbles: true, cancelable: true })
+    Object.defineProperty(wheel, 'ctrlKey', { value: true })
+    Object.defineProperty(wheel, 'deltaY', { value: -100 })
+    Object.defineProperty(wheel, 'clientX', { value: 350 })
+    Object.defineProperty(wheel, 'clientY', { value: 150 })
+    stages[0].dispatchEvent(wheel)
+    act(() => {
+      for (const cb of callbacks.splice(0)) cb(16)
+    })
+
+    // Both panes share the LEFT pane's anchor point. The old per-pane rect
+    // read gave the right pane cursorX = 350 - 400 = -50 and slammed it to
+    // its pan boundary on the first tick.
+    const natural = { width: 6000, height: 4000 }
+    const viewport = { width: 400, height: 300 }
+    const baseZoom = getDisplayZoomPercent(natural, 'fit-screen', 100, false, natural.width, 400)
+    const zoom = baseZoom + ZOOM_STEP
+    const target = { width: (natural.width * zoom) / 100, height: (natural.height * zoom) / 100 }
+    const expected = computeAnchoredComparePan(350 / 400, 150 / 300, 350, 150, target, viewport)
+    const buggy = computeAnchoredComparePan(0, 0.5, 350 - 400, 150, target, viewport)
+    const expectedTransform = `translate(${expected.x}px, ${expected.y}px)`
+    expect(imgs[0].style.transform).toBe(expectedTransform)
+    expect(imgs[1].style.transform).toBe(expectedTransform)
+    expect(imgs[1].style.transform).not.toBe(`translate(${buggy.x}px, ${buggy.y}px)`)
+  })
+
+  it('pointer and double-click stay off the pane bar so tag chips work while zoomed', () => {
+    const callbacks = stubRaf()
+    const props = defaultProps()
+    const { container } = render(<CompareView {...props} />)
+    const { stages } = stubPaneGeometry(container)
+    const imgs = container.querySelectorAll<HTMLImageElement>('.compare-pane-image')
+    const panes = container.querySelectorAll('.compare-pane')
+
+    // Zoom the left pane through its stage.
+    fireEvent.doubleClick(stages[0] as HTMLElement, { clientX: 200, clientY: 150 })
+    act(() => {
+      for (const cb of callbacks.splice(0)) cb(16)
+    })
+    expect(imgs[0]).toHaveClass('compare-pane-image-zoomed')
+
+    // A tag chip click in the bar must reach onTagClick, not start a drag.
+    const chip = within(panes[0] as HTMLElement).getByRole('button', { name: 'nature' })
+    fireEvent.click(chip)
+    expect(props.onTagClick).toHaveBeenCalledWith('nature')
+    expect(imgs[0]).toHaveClass('compare-pane-image-zoomed')
+
+    // Double-clicking the bar must not toggle the zoom back to fit.
+    const bar = (panes[0] as HTMLElement).querySelector('.compare-pane-bar') as HTMLElement
+    fireEvent.doubleClick(bar)
+    expect(imgs[0]).toHaveClass('compare-pane-image-zoomed')
   })
 })
