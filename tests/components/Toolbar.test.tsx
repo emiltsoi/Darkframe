@@ -479,3 +479,100 @@ describe('Toolbar favorites filter button', () => {
     expect(onToggleFavoritesOnly).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('Toolbar supportsSharpen gating and slim More dedup', () => {
+  afterEach(() => {
+    delete (window as unknown as { matchMedia?: unknown }).matchMedia
+  })
+
+  const makeCompactMatchMedia = () => {
+    Object.defineProperty(window, 'matchMedia', {
+      value: (query: string) => ({
+        matches: query === '(max-width: 1100px)',
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+      configurable: true,
+    })
+  }
+
+  // Both the compact (<= 1100px) and slim (<= 768px) tiers match at once.
+  const makeSlimMatchMedia = () => {
+    Object.defineProperty(window, 'matchMedia', {
+      value: (query: string) => ({
+        matches: query === '(max-width: 1100px)' || query === '(max-width: 768px)',
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+      configurable: true,
+    })
+  }
+
+  it('hides the desktop Sharpen trigger when supportsSharpen is false', () => {
+    render(<Toolbar {...baseProps} supportsSharpen={false} />)
+    expect(screen.queryByRole('button', { name: 'Sharpen' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the desktop Sharpen trigger when supportsSharpen is omitted', () => {
+    render(<Toolbar {...baseProps} />)
+    expect(screen.getByRole('button', { name: 'Sharpen' })).toBeInTheDocument()
+  })
+
+  it('hides the compact More menu Sharpen section when supportsSharpen is false', () => {
+    makeCompactMatchMedia()
+    render(<Toolbar {...baseProps} supportsSharpen={false} />)
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
+    const menu = screen.getByRole('menu', { name: 'More actions' })
+    expect(
+      within(menu).queryByRole('menuitemcheckbox', { name: /Sharpen/ }),
+    ).not.toBeInTheDocument()
+    expect(within(menu).queryByRole('slider', { name: 'Sharpen strength' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the compact More menu Sharpen section when supportsSharpen is true', () => {
+    makeCompactMatchMedia()
+    render(<Toolbar {...baseProps} />)
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
+    const menu = screen.getByRole('menu', { name: 'More actions' })
+    expect(within(menu).getByRole('menuitemcheckbox', { name: /Sharpen/ })).toBeInTheDocument()
+  })
+
+  it('dedups More menu items already visible in the slim top bar', () => {
+    makeSlimMatchMedia()
+    render(<Toolbar {...baseProps} hasTagIndex favoriteCount={3} canCompare />)
+
+    // The slim top bar keeps showing the four controls...
+    expect(screen.getByRole('button', { name: 'Grid view' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Compare' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Filter by tags' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Filter favorites (3)' })).toBeInTheDocument()
+
+    // ...so the More menu hides its duplicates and stays crisp and short.
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
+    const menu = screen.getByRole('menu', { name: 'More actions' })
+    expect(within(menu).queryByRole('menuitem', { name: 'Grid view' })).not.toBeInTheDocument()
+    expect(within(menu).queryByRole('menuitem', { name: 'Compare' })).not.toBeInTheDocument()
+    expect(within(menu).queryByRole('menuitem', { name: 'Filter by tags' })).not.toBeInTheDocument()
+    expect(
+      within(menu).queryByRole('menuitem', { name: 'Filter favorites (3)' }),
+    ).not.toBeInTheDocument()
+
+    // The slim-only sections remain.
+    expect(within(menu).getByRole('group', { name: 'Sort by' })).toBeInTheDocument()
+    expect(within(menu).getByRole('group', { name: 'Fit mode' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: 'Picture mode' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: 'Slideshow settings' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: 'Help & shortcuts' })).toBeInTheDocument()
+  })
+
+  it('keeps the duplicated More menu items when the compact tier is not slim', () => {
+    makeCompactMatchMedia()
+    render(<Toolbar {...baseProps} hasTagIndex favoriteCount={3} canCompare />)
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
+    const menu = screen.getByRole('menu', { name: 'More actions' })
+    expect(within(menu).getByRole('menuitem', { name: 'Grid view' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: 'Compare' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: 'Filter by tags' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: 'Filter favorites (3)' })).toBeInTheDocument()
+  })
+})

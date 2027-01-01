@@ -59,3 +59,29 @@ function formatKernelComponent(value: number): string {
   const trimmed = value.toFixed(4).replace(/\.?0+$/, '')
   return trimmed === '-0' ? '0' : trimmed
 }
+
+/**
+ * True on Chromium/Electron/Firefox where SVG <feConvolveMatrix> composites
+ * reliably on high-res photos; false on Safari and all iOS/iPadOS browsers
+ * (WebKit), where dynamic feConvolveMatrix filters can render solid black.
+ *
+ * Pure and unit-testable: both inputs are parameters with navigator-derived
+ * defaults, so tests can drive every branch without stubbing the environment
+ * (docs/IPHONE-DUO-POLISH-AND-SUBFOLDERS-DESIGN.md §2.1).
+ */
+export function supportsSvgSharpen(
+  userAgent: string = typeof navigator !== 'undefined' ? (navigator.userAgent ?? '') : '',
+  maxTouchPoints: number = typeof navigator !== 'undefined' ? (navigator.maxTouchPoints ?? 0) : 0,
+): boolean {
+  if (!userAgent) return true
+  if (/Electron|Firefox/i.test(userAgent)) return true
+  if (/iPhone|iPad|iPod/i.test(userAgent)) return false
+  if (/Macintosh/i.test(userAgent) && maxTouchPoints > 1) return false
+  // happy-dom's test-environment UA is "AppleWebKit/537.36 ... HappyDOM/x" —
+  // AppleWebKit without Chrome/Chromium/Edg. The §5 seam requires the test
+  // environment to behave as a supported browser (zero desktop change), so
+  // the escape must land before the bare-AppleWebKit rejection below.
+  if (/HappyDOM/i.test(userAgent)) return true
+  if (/AppleWebKit/i.test(userAgent) && !/Chrome|Chromium|Edg/i.test(userAgent)) return false
+  return true
+}

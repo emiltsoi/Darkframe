@@ -6,6 +6,7 @@ import {
   clampSharpenStrength,
   normalizePersistedSharpenStrength,
   buildSharpenKernelMatrix,
+  supportsSvgSharpen,
 } from '../../src/utils/sharpen'
 
 function kernelWeights(matrix: string): number[] {
@@ -170,6 +171,85 @@ describe('sharpen utilities', () => {
         expect(result).toBeGreaterThanOrEqual(1)
         expect(result).toBeLessThanOrEqual(MAX_SHARPEN_STRENGTH)
       }
+    })
+  })
+
+  // docs/IPHONE-DUO-POLISH-AND-SUBFOLDERS-DESIGN.md §2.1 / §7.1: the WebKit
+  // compositor bug turns dynamic feConvolveMatrix filters solid black, so
+  // every Safari-family UA must report false while Chromium/Electron/Firefox
+  // and the empty default keep it true.
+  describe('supportsSvgSharpen', () => {
+    const IPHONE_SAFARI =
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1'
+    // iPadOS in desktop mode reports a Macintosh UA — only maxTouchPoints
+    // gives it away.
+    const IPADOS_DESKTOP_MODE =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15'
+    const MACOS_SAFARI =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15'
+    const IOS_CHROME =
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/126.0.6478.54 Mobile/15E148 Safari/604.1'
+    const ELECTRON =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Darkframe/3.1.0 Chrome/126.0.6478.63 Electron/31.0.1 Safari/537.36'
+    const DESKTOP_CHROME =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+    const EDGE =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 Edg/126.0.0.0'
+    const FIREFOX = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0'
+
+    it('returns false for iPhone Safari', () => {
+      expect(supportsSvgSharpen(IPHONE_SAFARI, 5)).toBe(false)
+    })
+
+    it('returns false for iPadOS desktop-mode Safari (Macintosh + maxTouchPoints > 1)', () => {
+      expect(supportsSvgSharpen(IPADOS_DESKTOP_MODE, 5)).toBe(false)
+    })
+
+    it('returns false for macOS Safari', () => {
+      expect(supportsSvgSharpen(MACOS_SAFARI, 0)).toBe(false)
+    })
+
+    it('returns false for iOS Chrome (CriOS)', () => {
+      expect(supportsSvgSharpen(IOS_CHROME, 5)).toBe(false)
+    })
+
+    it('returns true for Electron', () => {
+      expect(supportsSvgSharpen(ELECTRON, 0)).toBe(true)
+    })
+
+    it('returns true for desktop Chrome', () => {
+      expect(supportsSvgSharpen(DESKTOP_CHROME, 0)).toBe(true)
+    })
+
+    it('returns true for Edge', () => {
+      expect(supportsSvgSharpen(EDGE, 0)).toBe(true)
+    })
+
+    it('returns true for Firefox', () => {
+      expect(supportsSvgSharpen(FIREFOX, 0)).toBe(true)
+    })
+
+    it('returns true for an empty UA', () => {
+      expect(supportsSvgSharpen('', 0)).toBe(true)
+    })
+
+    it('returns true for the happy-dom test-environment UA (§5 seam)', () => {
+      // happy-dom reports AppleWebKit without Chrome/Chromium/Edg; the §5
+      // seam requires the test environment to behave as a supported browser.
+      expect(
+        supportsSvgSharpen(
+          'Mozilla/5.0 (X11; Win32 x64) AppleWebKit/537.36 (KHTML, like Gecko) HappyDOM/20.11.1',
+          0,
+        ),
+      ).toBe(true)
+    })
+
+    it('defaults to the live navigator values', () => {
+      // The no-arg call must agree with an explicit call carrying the same
+      // navigator values (happy-dom's UA hits the HappyDOM escape, hence true).
+      expect(supportsSvgSharpen()).toBe(
+        supportsSvgSharpen(navigator.userAgent, navigator.maxTouchPoints),
+      )
     })
   })
 })

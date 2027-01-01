@@ -8,6 +8,11 @@ interface HelpDialogProps {
   // (Del) rows. readOnly additionally hides the tag/favorite write rows.
   isWebMode?: boolean
   readOnly?: boolean
+  /** WebKit sharpen gating (docs/IPHONE-DUO-POLISH-AND-SUBFOLDERS-DESIGN.md
+   *  §2.2): App passes false when supportsSvgSharpen() is false, hiding the
+   *  'Toggle sharpen' row. Defaults true so existing compositions stay
+   *  unchanged. */
+  supportsSharpen?: boolean
 }
 
 interface ShortcutRow {
@@ -246,7 +251,7 @@ function ShortcutSection({ title, rows }: { title: string; rows: ShortcutRow[] }
   )
 }
 
-export default function HelpDialog({ isOpen, onClose, isWebMode = false, readOnly = false }: HelpDialogProps) {
+export default function HelpDialog({ isOpen, onClose, isWebMode = false, readOnly = false, supportsSharpen = true }: HelpDialogProps) {
   const [version, setVersion] = useState('')
 
   useEffect(() => {
@@ -269,6 +274,9 @@ export default function HelpDialog({ isOpen, onClose, isWebMode = false, readOnl
   if (readOnly) {
     hiddenLabels.add('Edit tags')
     hiddenLabels.add('Toggle favorite')
+  }
+  if (!supportsSharpen) {
+    hiddenLabels.add('Toggle sharpen')
   }
   const keyboardRows = keyboardShortcuts.filter((row) => !hiddenLabels.has(row.label))
 

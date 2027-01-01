@@ -111,6 +111,15 @@ interface ToolbarProps {
    * Electron and desktop browsers keep it.
    */
   supportsFullscreen?: boolean
+  /**
+   * Whether SVG feConvolveMatrix sharpening composites reliably on this
+   * platform (docs/IPHONE-DUO-POLISH-AND-SUBFOLDERS-DESIGN.md §2.1). App
+   * computes it from supportsSvgSharpen() and passes false on WebKit, hiding
+   * both the desktop Sharpen trigger and the compact More menu's Sharpen
+   * section. Defaults true so existing desktop & test compositions stay
+   * unchanged.
+   */
+  supportsSharpen?: boolean
 }
 
 function getFolderName(dirPath: string): string {
@@ -242,6 +251,7 @@ function Toolbar({
   favoritesOnly = false,
   onToggleFavoritesOnly = () => {},
   supportsFullscreen = true,
+  supportsSharpen = true,
 }: ToolbarProps) {
   const [isRecentOpen, setIsRecentOpen] = useState(false)
   const pathBarRef = useRef<HTMLDivElement>(null)
@@ -882,7 +892,8 @@ function Toolbar({
             <Info size={16} strokeWidth={1.75} aria-hidden="true" />
           </button>
         ) : null}
-        <div className="toolbar-sharpen-wrap" ref={sharpenWrapRef}>
+        {supportsSharpen ? (
+          <div className="toolbar-sharpen-wrap" ref={sharpenWrapRef}>
           <button
             type="button"
             className={`toolbar-button toolbar-button-secondary toolbar-icon-button${isSharpened || isSharpenOpen ? ' toolbar-button-active' : ''}`}
@@ -936,7 +947,8 @@ function Toolbar({
               ) : null}
             </div>
           ) : null}
-        </div>
+          </div>
+        ) : null}
         <button
           type="button"
           className="toolbar-button toolbar-button-secondary toolbar-icon-button"
@@ -1009,32 +1021,40 @@ function Toolbar({
             </button>
             {isMoreOpen ? (
               <div className="theme-popover toolbar-more-popover" role="menu" aria-label="More actions">
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={!loadedDirectoryPath}
-                  onClick={() => {
-                    setIsMoreOpen(false)
-                    onToggleViewMode()
-                  }}
-                >
-                  Grid view
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  aria-label="Compare"
-                  aria-pressed={viewMode === 'compare'}
-                  title="Compare side by side (C)"
-                  disabled={!canCompare}
-                  className={viewMode === 'compare' ? 'toolbar-button-active' : undefined}
-                  onClick={() => {
-                    setIsMoreOpen(false)
-                    onToggleCompare()
-                  }}
-                >
-                  Compare
-                </button>
+                {/* Slim-tier dedup (§1.4): Grid view, Compare, Filter by tags and
+                    the favorites filter are already visible right in the slim
+                    top bar, so the More menu hides its duplicates there and
+                    stays crisp and short. */}
+                {!isSlim ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={!loadedDirectoryPath}
+                    onClick={() => {
+                      setIsMoreOpen(false)
+                      onToggleViewMode()
+                    }}
+                  >
+                    Grid view
+                  </button>
+                ) : null}
+                {!isSlim ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    aria-label="Compare"
+                    aria-pressed={viewMode === 'compare'}
+                    title="Compare side by side (C)"
+                    disabled={!canCompare}
+                    className={viewMode === 'compare' ? 'toolbar-button-active' : undefined}
+                    onClick={() => {
+                      setIsMoreOpen(false)
+                      onToggleCompare()
+                    }}
+                  >
+                    Compare
+                  </button>
+                ) : null}
                 {isSlim ? (
                   <>
                     <div className="toolbar-more-section" role="group" aria-label="Sort by">
@@ -1096,7 +1116,7 @@ function Toolbar({
                 >
                   Picture mode
                 </button>
-                {hasTagIndex ? (
+                {hasTagIndex && !isSlim ? (
                   <button
                     type="button"
                     role="menuitem"
@@ -1108,7 +1128,7 @@ function Toolbar({
                     Filter by tags
                   </button>
                 ) : null}
-                {showFavoritesFilter ? (
+                {showFavoritesFilter && !isSlim ? (
                   <button
                     type="button"
                     role="menuitem"
@@ -1145,7 +1165,7 @@ function Toolbar({
                 >
                   Slideshow settings
                 </button>
-                {hasSelectedImage ? (
+                {hasSelectedImage && supportsSharpen ? (
                   <div
                     className="toolbar-more-sharpen"
                     onPointerDown={(event) => event.stopPropagation()}

@@ -362,7 +362,10 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
   border-bottom: 1px solid var(--color-border-subtle);
   background: var(--color-bg-chrome);
   flex-shrink: 0;
-  z-index: var(--z-sticky);
+  /* §1.3: above .viewer-nav-chevron / .viewer-zoom-hud (var(--z-sticky)) so the
+     open ... popover is never painted over by the viewer chevrons, and below
+     .notification-stack (75) and modals (100). */
+  z-index: calc(var(--z-sticky) + 20);
 }
 
 .toolbar-path-bar {
@@ -1613,6 +1616,159 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
 .grid-empty-clear:focus-visible {
   outline: 2px solid var(--focus-ring-color);
   outline-offset: 1px;
+}
+
+/* ---- Inline subfolder navigation in Grid View (docs/IPHONE-DUO-POLISH-AND-SUBFOLDERS-DESIGN.md §4.2) ----
+   GridView renders two layouts; this block owns all their styling:
+   1. Folder has photos AND subfolders: a 1-row horizontally scrollable
+      .grid-subfolder-strip (role="navigation" aria-label="Subfolders") mounted
+      as a direct child of .grid-view between .grid-header and .grid-scroll —
+      outside the scroll container, so the virtualization rowStep/scrollTop
+      math never shifts. Each subfolder is a button.grid-subfolder-pill.
+   2. Folder has ONLY subfolders (plainEmpty): button.grid-subfolder-card tiles
+      inside the responsive .grid-subfolder-cards grid (>= 44px touch targets),
+      optionally preceded by the first-child button.grid-subfolder-up "Up one
+      level" pill when parentFolder !== null. The up pill spans the full grid
+      row above the cards (grid-column: 1 / -1).
+   Hiding while filtered / in Select mode is App-driven: GridView simply does
+   not render the strip when hasQuery || hasActiveFilters || isTouchSelectMode
+   (§5 seam row), so no .grid-subfolder-strip-hidden class exists. */
+.grid-subfolder-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 var(--spacing-md);
+  border-bottom: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-chrome);
+  flex-shrink: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-scrollbar-thumb) transparent;
+}
+
+.grid-subfolder-strip::-webkit-scrollbar {
+  height: 4px;
+}
+
+.grid-subfolder-strip::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.grid-subfolder-strip::-webkit-scrollbar-thumb {
+  background: var(--color-scrollbar-thumb);
+  border-radius: var(--radius-pill);
+}
+
+.grid-subfolder-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-pill);
+  background: var(--color-bg-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.grid-subfolder-pill:hover {
+  background: var(--color-bg-hover);
+  border-color: var(--color-border-strong);
+  color: var(--color-text-primary);
+}
+
+.grid-subfolder-pill:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.grid-subfolder-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: var(--spacing-md);
+  align-content: start;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--spacing-lg);
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-scrollbar-thumb) transparent;
+}
+
+/* Up-one-level pill: first child of the card grid, spanning the full row
+   above the folder tiles. */
+.grid-subfolder-up {
+  grid-column: 1 / -1;
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-pill);
+  background: var(--color-bg-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  flex-shrink: 0;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.grid-subfolder-up:hover {
+  background: var(--color-bg-hover);
+  border-color: var(--color-border-strong);
+  color: var(--color-text-primary);
+}
+
+.grid-subfolder-up:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.grid-subfolder-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  /* >= 44px touch target with generous margin for the icon + name column. */
+  min-height: 96px;
+  min-width: 44px;
+  padding: 16px 12px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  text-align: center;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.grid-subfolder-card:hover {
+  background: var(--color-bg-hover);
+  border-color: var(--color-border-strong);
+}
+
+.grid-subfolder-card:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+
+.grid-subfolder-card-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
 }
 
 /* Compare Mode (docs/COMPARE-MODE-DESIGN.md section 5) — slim 36px header
@@ -4439,11 +4595,33 @@ button.tag-editor-chip-label {
   min-width: 180px;
 }
 
-.toolbar-more-popover > button {
+/* §1.2: both popovers scroll internally instead of clipping off-screen under
+   body { overflow: hidden } — the max-height leaves the 68px toolbar band plus
+   the safe-area insets, and overscroll-behavior keeps the page from
+   rubber-banding behind the open menu. */
+.theme-popover,
+.toolbar-more-popover {
+  max-height: calc(100dvh - 68px - var(--safe-top) - var(--safe-bottom));
+  max-width: calc(100vw - 16px - var(--safe-left) - var(--safe-right));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* §1.1: flat darkroom menu rows for BOTH the direct popover children and the
+   buttons nested inside .toolbar-more-section (SORT BY / FIT / THEME). The old
+   `> button` selector only matched direct children, leaving the section
+   buttons unstyled so iOS Safari rendered them as giant native bordered
+   capsule pills. */
+.toolbar-more-popover > button,
+.toolbar-more-section > button {
+  appearance: none;
+  -webkit-appearance: none;
   display: flex;
   align-items: center;
+  gap: 8px;
   width: 100%;
-  padding: 7px 10px;
+  padding: 8px 10px;
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
@@ -4453,18 +4631,29 @@ button.tag-editor-chip-label {
   transition: background-color var(--transition-fast);
 }
 
-.toolbar-more-popover > button:hover:not(:disabled) {
+.toolbar-more-popover > button:hover:not(:disabled),
+.toolbar-more-section > button:hover:not(:disabled) {
   background: var(--color-bg-hover);
 }
 
-.toolbar-more-popover > button:disabled {
+.toolbar-more-popover > button:disabled,
+.toolbar-more-section > button:disabled {
   opacity: 0.4;
   cursor: default;
 }
 
-.toolbar-more-popover > button:focus-visible {
+.toolbar-more-popover > button:focus-visible,
+.toolbar-more-section > button:focus-visible {
   outline: 2px solid var(--focus-ring-color);
   outline-offset: -2px;
+}
+
+/* Active menu row: accent-soft background + accent text. Placed after the
+   hover rule so the active state wins on equal specificity. */
+.toolbar-more-popover > button.toolbar-button-active,
+.toolbar-more-section > button.toolbar-button-active {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
 }
 
 /* Sharpen Strength Popover (toolbar trigger + compact More menu section) */
@@ -4996,14 +5185,31 @@ button.tag-editor-chip-label {
 @media (max-width: 1100px) {
   .toolbar {
     flex-wrap: wrap;
-    align-items: stretch;
+    align-items: center;
+    row-gap: 6px;
   }
 
-  .toolbar-path-bar,
-  .toolbar-path-group,
+  /* Row 1: sidebar toggle (if present) + path bar share one clean row. */
+  .toolbar-path-bar {
+    flex: 1 1 calc(100% - 56px);
+    min-width: 0;
+  }
+
+  /* Never strand a 1px divider on its own wrapped row. */
+  .toolbar-separator {
+    display: none;
+  }
+
+  /* Row 2: Sort/Fit/Size on the left + Action icons on the right on ONE row. */
   .toolbar-controls {
-    width: 100%;
+    width: auto;
+    flex: 0 1 auto;
     flex-wrap: wrap;
+  }
+
+  .toolbar-actions {
+    margin-left: auto;
+    flex-shrink: 0;
   }
 }
 
@@ -5315,6 +5521,7 @@ button.tag-editor-chip-label {
 @media (max-width: 768px) {
   .toolbar {
     flex-wrap: nowrap;
+    align-items: center;
     gap: 4px;
   }
 
@@ -5427,13 +5634,50 @@ button.tag-editor-chip-label {
     user-select: none;
   }
 
-  .toolbar button,
   .mobile-action-bar button,
   .compare-header button,
   .folder-browser-item,
   .modal-close-btn {
     min-width: 40px;
     min-height: 40px;
+  }
+
+  /* §1.4: the old broad `.toolbar button` rule also hit the 30–34px path-bar
+     buttons (.toolbar-breadcrumb-up / -segment / -edit, .toolbar-path-btn),
+     causing the Browse folder icon to overflow underneath the path bar on
+     folded phones. Target only the top-level toolbar controls explicitly. */
+  .toolbar-sidebar-toggle,
+  .toolbar-actions > .toolbar-button,
+  .toolbar-more-wrap > .toolbar-button,
+  .toolbar-theme-wrap > .toolbar-button,
+  .toolbar-sharpen-wrap > .toolbar-button {
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  /* §1.4: the path bar keeps a single 38px row on coarse pointers; its inline
+     buttons shrink to 32px so they sit centered inside the bar with zero
+     overflow or wrapping. */
+  .toolbar-path-bar {
+    flex-wrap: nowrap;
+    overflow: hidden;
+    height: 38px;
+  }
+
+  .toolbar-path-btn,
+  .toolbar-breadcrumb-up,
+  .toolbar-breadcrumb-edit {
+    min-width: 32px;
+    min-height: 32px;
+    height: 32px;
+  }
+
+  /* §1.2: thumb-friendly but not bloated menu rows inside both popovers. */
+  .theme-popover > button,
+  .toolbar-more-popover > button,
+  .toolbar-more-section > button {
+    min-height: 38px;
+    min-width: 0;
   }
 
   .compare-step-btn {
