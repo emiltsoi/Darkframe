@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2027-01-01
+
+Concept C logo, darkroom inspector, and silent auto-update.
+
+### Added
+- **Live histogram in the Photo Info drawer**: an RGB/Luminance chart computed
+  client-side from the cached thumbnail (zero extra IPC), with quarter-stop
+  guides, a click-to-toggle RGB/Luma mode, and shadow/highlight clipping dots.
+- **Non-destructive 90° view rotation (`R` / `Shift+R`)**: a session-only view
+  transform with full geometry through every zoom/pan/fit path, an info-bar
+  button, and context-menu entries. Originals on disk are never modified.
+- **Multi-platform silent auto-update**: `electron-updater` on Windows NSIS and
+  Linux AppImage (silent delta download, install on quit, restart pill), a
+  notify-only GitHub Releases fallback for unsigned macOS and Linux `.deb`, and
+  a Help-menu check/auto-check pair with a persisted preference.
+- **Concept C logo**: the darkroom slide-frame mark in the title bar and a
+  multi-resolution ICO packer over the committed master artwork.
+
+### Fixed
+- Histogram charts plot peaks at the top and empty bins on the baseline.
+- 180° rotation no longer stretches non-square photos.
+- The notify-only Download button works from sandboxed preloads.
+- The auto-check preference survives restarts when toggled from the Help menu.
+
 ## [2.1.0] - 2027-01-01
 
 Side-by-side compare mode.

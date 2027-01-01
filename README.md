@@ -1,6 +1,6 @@
 # Darkframe
 
-![Version](https://img.shields.io/badge/version-2.1.0-blue)
+![Version](https://img.shields.io/badge/version-2.2.0-blue)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 Darkframe is a fast desktop image viewer built with Electron, React, TypeScript, and Vite. It is designed for quick browsing of large local folders and Windows network shares, with disk-cached previews, background warming, thumbnail navigation, fullscreen viewing, and precise zoom/pan control.
@@ -221,7 +221,7 @@ Generated folders such as `node_modules`, `dist`, `dist-electron`, and `release`
 2. Update `CHANGELOG.md` with changes since the last release
 3. Commit: `git add -A && git commit -m "Release v{version}"`
 4. Tag and push: `git tag -a v{version} -m "v{version}" && git push && git push origin v{version}`
-5. Build the installer, **install it, and smoke-test the installed binary** (`node scripts/shipcheck.cjs` — first image must render and navigation must be in the single-digit ms range), then create a GitHub Release for the tag and attach the installer. The probe lives in `scripts/` (not the gitignored `bench-data/`); machine-specific paths are env-var driven: `PB_SHIPCHECK_EXE` (installed binary), `PB_SHIPCHECK_USERDATA`, `PB_SHIPCHECK_FIXTURE_DIR`, `PB_SHIPCHECK_ALBUM`, `PB_SHIPCHECK_ALBUM_FILE` — defaults suit the standard per-user Windows install, so on a fresh clone point `PB_SHIPCHECK_EXE` at the installed exe.
+5. Build the installer, **install it, and smoke-test the installed binary** (`node scripts/shipcheck.cjs` — first image must render and navigation must be in the single-digit ms range), then create a GitHub Release for the tag and attach the installer. GitHub Releases now carry all three build artifacts — `Darkframe-Setup-{version}.exe`, its `.blockmap` (the delta feed `electron-updater` downloads), and `latest.yml` (the version manifest) — so the in-app updater can resolve both the manifest and the delta without a `GH_TOKEN` at build time. The probe lives in `scripts/` (not the gitignored `bench-data/`); machine-specific paths are env-var driven: `PB_SHIPCHECK_EXE` (installed binary), `PB_SHIPCHECK_USERDATA`, `PB_SHIPCHECK_FIXTURE_DIR`, `PB_SHIPCHECK_ALBUM`, `PB_SHIPCHECK_ALBUM_FILE` — defaults suit the standard per-user Windows install, so on a fresh clone point `PB_SHIPCHECK_EXE` at the installed exe.
 
 The smoke test in step 5 is not optional, and it must run against the *newly installed* binary — the probe launches whatever is installed, so running it before the install silently validates the *previous* release. v1.4.5 shipped completely unable to load a folder because the IPC contract across the untyped preload boundary drifted in ways unit tests cannot see; the installed-binary smoke test is the only gate that covers that class.
 
