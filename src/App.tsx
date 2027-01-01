@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
-import { Copy, FolderOpen, Info, Link2, Pause, Pencil, Play, Tag, Trash2 } from 'lucide-react'
+import { Copy, FolderOpen, Info, Link2, Pause, Pencil, Play, RotateCcw, RotateCw, Tag, Trash2 } from 'lucide-react'
 import type { ExifMetadata, ImageItem, SortDirection, SortField, SlideshowConfig } from './types'
 import TitleBar from './components/TitleBar'
 import Toolbar from './components/Toolbar'
@@ -27,6 +27,7 @@ import { classifyDroppedPath } from './utils/drop'
 import { resolveComparePairAfterRemoval, stepCompareIndex, type CompareSide } from './utils/compare'
 import { getEscapeAction } from './utils/escape'
 import type { GridDensity } from './utils/grid'
+import { rotateClockwise, rotateCounterClockwise, type RotationDegrees } from './utils/rotation'
 import { normalizeSlideshowConfig } from './utils/slideshow'
 import { shouldIgnoreKeyEvent } from './utils/keyboard'
 import { getDisplaySelectedIndex } from './utils/image'
@@ -43,6 +44,7 @@ import {
   normalizeThemeId,
   type ThemeId,
 } from './utils/theme'
+import type { UpdateStatus } from '../electron/updater'
 
 const DEFAULT_SLIDESHOW_CONFIG: SlideshowConfig = {
   intervalMs: 4000,
@@ -54,6 +56,15 @@ const DEFAULT_SLIDESHOW_CONFIG: SlideshowConfig = {
 }
 
 const EMPTY_TAGS: string[] = []
+
+// Session rotation cap (design doc Part 2.2): FIFO-evict past this many
+// paths. Mirrors the main-process constant in electron/updater.ts.
+const MAX_SESSION_ROTATIONS = 1000
+
+// The manual-check report electron/updater.ts emits for dev/unpackaged runs;
+// the toast shows it verbatim instead of wrapping it in "Update check
+// failed: …". Keep in sync with UNSUPPORTED_UPDATE_MESSAGE there.
+const UNSUPPORTED_UPDATE_MESSAGE = 'Updates are only checked in installed builds'
 
 // Printable characters that own a keyboard binding and must therefore NOT be
 // swallowed by the Grid View typeahead (they toggle/activate instead of jumping
@@ -244,6 +255,21 @@ export default function App() {
     DEFAULT_SLIDESHOW_CONFIG,
     normalizeSavedSlideshowConfig,
   )
+  // Session-only view rotation per image path (design doc Part 2.2): a
+  // non-destructive transform the Viewer applies — files on disk never move.
+  const [rotations, setRotations] = useState<Map<string, RotationDegrees>>(() => new Map())
+  // Update state machine mirror (design doc Part 3): the main process owns
+  // the checks; the renderer only renders the pill and toasts from these.
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ state: 'idle' })
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null)
+  const downloadToastVersionRef = useRef<string | null>(null)
+  // The downloading status carries no manual flag, so the toast effect
+  // remembers whether the check that produced it was a manual one.
+  const manualCheckActiveRef = useRef(false)
+  // The renderer only reads this preference and mirrors it to main; the
+  // toggle itself lives in the Help menu (main process), so the setter is
+  // intentionally unused here.
+  const [autoCheckUpdates, _setAutoCheckUpdates] = usePersistedState<boolean>('pictureBrowser.autoCheckUpdates', true)
 
   useEffect(() => {
     applyTheme(theme)
@@ -340,6 +366,44 @@ export default function App() {
 
   const selectedImage = images[selectedIndex] ?? null
   const selectedPath = selectedImage?.path ?? null
+
+  // Design doc 2.2: rotation is derived per selected image; rotating back to
+  // 0 deletes the entry so the map never accumulates dead keys.
+  const rotation: RotationDegrees = selectedImage ? rotations.get(selectedImage.path) ?? 0 : 0
+
+  const applyRotationToPath = useCallback((path: string, next: RotationDegrees) => {
+    setRotations((prev) => {
+      const nextMap = new Map(prev)
+      if (next === 0) {
+        nextMap.delete(path)
+      } else {
+        nextMap.set(path, next)
+      }
+      // FIFO bound: evict the oldest entry once the cap is exceeded.
+      while (nextMap.size > MAX_SESSION_ROTATIONS) {
+        const oldest = nextMap.keys().next().value
+        if (oldest === undefined) {
+          break
+        }
+        nextMap.delete(oldest)
+      }
+      return nextMap
+    })
+  }, [])
+
+  const handleRotate = useCallback((direction: 'cw' | 'ccw', path?: string) => {
+    const targetPath = path ?? selectedImage?.path
+    if (!targetPath) {
+      return
+    }
+    const current = rotations.get(targetPath) ?? 0
+    const next = direction === 'cw' ? rotateClockwise(current) : rotateCounterClockwise(current)
+    applyRotationToPath(targetPath, next)
+    // Immersive modes hide the toolbar and info bar: confirm with a toast.
+    if (isFullscreen || isPictureMode) {
+      showToast(next === 0 ? 'Rotation reset' : `Rotated ${next}°`)
+    }
+  }, [selectedImage, rotations, applyRotationToPath, isFullscreen, isPictureMode, showToast])
 
   useEffect(() => {
     if (!isExifOpen || !selectedPath) {
@@ -1184,6 +1248,24 @@ export default function App() {
         icon: <FolderOpen size={14} />,
         onSelect: () => handleRevealInExplorer(img),
       },
+      ...(viewMode === 'loupe'
+        ? [
+            {
+              id: 'rotate-cw',
+              label: 'Rotate 90° CW',
+              shortcut: 'R',
+              icon: <RotateCw size={14} />,
+              onSelect: () => handleRotate('cw', img.path),
+            },
+            {
+              id: 'rotate-ccw',
+              label: 'Rotate 90° CCW',
+              shortcut: 'Shift+R',
+              icon: <RotateCcw size={14} />,
+              onSelect: () => handleRotate('ccw', img.path),
+            },
+          ]
+        : []),
       { type: 'separator' },
       {
         id: 'photo-info',
@@ -1229,7 +1311,7 @@ export default function App() {
         },
       },
     ]
-  }, [contextMenu, handleCopyImage, handleCopyPath, handleRevealInExplorer, handleTrashImage, handleTrashCompareImage, viewMode, setIsExifOpen, handleOpenTagEditor, selectedPaths, selectedImages])
+  }, [contextMenu, handleCopyImage, handleCopyPath, handleRevealInExplorer, handleRotate, handleTrashImage, handleTrashCompareImage, viewMode, setIsExifOpen, handleOpenTagEditor, selectedPaths, selectedImages])
 
   const handleShowHelp = useCallback(() => setIsHelpOpen(true), [])
   const handleShowSlideshowConfig = useCallback(() => setIsSlideshowConfigOpen(true), [])
@@ -1842,6 +1924,14 @@ export default function App() {
         if (isFullscreen || isPictureMode) {
           showToast(next ? `Sharpen on (${sharpenStrength}%)` : 'Sharpen off')
         }
+      } else if (key === 'r') {
+        // R / Shift+R: quick 90° view rotation in Loupe View (design doc
+        // 2.2). Grid View never reaches this branch — its typeahead
+        // consumes printable keys first.
+        if (viewMode === 'loupe') {
+          event.preventDefault()
+          handleRotate(event.shiftKey ? 'ccw' : 'cw')
+        }
       } else if (event.key === '/') {
         event.preventDefault()
         if (viewMode === 'grid') {
@@ -1982,6 +2072,62 @@ export default function App() {
     return api?.onMenuAction((action) => menuActionRef.current(action))
   }, [api])
 
+  // The persisted auto-check preference travels to the main process on mount
+  // and on every change; the menu checkbox and the updater's startup gate
+  // both read it from there (design doc 3.4).
+  useEffect(() => {
+    void api?.setAutoCheckUpdates?.(autoCheckUpdates)
+  }, [api, autoCheckUpdates])
+
+  // Update state machine mirror: the main process pushes every status; the
+  // renderer only renders pills and toasts from them.
+  useEffect(() => {
+    if (!api?.onUpdateStatus) {
+      return
+    }
+    return api.onUpdateStatus((status) => setUpdateStatus(status))
+  }, [api])
+
+  // Manual update checks narrate themselves through toasts (design doc 3.4);
+  // background checks stay silent. The downloading toast fires once per
+  // download, not per percent tick, and re-arms when the next check starts.
+  useEffect(() => {
+    const status = updateStatus
+    if (status.state === 'checking') {
+      downloadToastVersionRef.current = null
+      manualCheckActiveRef.current = status.manual
+      if (status.manual) {
+        showToast('Checking for updates…')
+      }
+      return
+    }
+    if (status.state === 'up-to-date') {
+      manualCheckActiveRef.current = false
+      if (status.manual) {
+        showToast('Darkframe is up to date')
+      }
+      return
+    }
+    if (status.state === 'downloading') {
+      if (manualCheckActiveRef.current && downloadToastVersionRef.current !== status.version) {
+        downloadToastVersionRef.current = status.version
+        showToast(`Downloading Darkframe v${status.version}…`)
+      }
+      return
+    }
+    if (status.state === 'downloaded' || status.state === 'idle') {
+      manualCheckActiveRef.current = false
+    }
+    if (status.state === 'error' && status.manual) {
+      manualCheckActiveRef.current = false
+      showToast(
+        status.message === UNSUPPORTED_UPDATE_MESSAGE
+          ? UNSUPPORTED_UPDATE_MESSAGE
+          : `Update check failed: ${status.message}`,
+      )
+    }
+  }, [updateStatus, showToast])
+
   // The title bar should answer "what am I looking at": current file when
   // one is open, otherwise the folder, otherwise just the app name.
   const windowTitle = useMemo(() => {
@@ -2011,6 +2157,26 @@ export default function App() {
       [...new Set(Object.values(tagIndex.images).flatMap((entry) => entry.tags))]
     )
   }, [tagIndex])
+
+  // The quiet update pill (design doc 3.4): shown only for a staged download
+  // (auto mode) or a notify-only release, and only until the user dismisses
+  // that version — dismissal is in-memory and per-version, so a newer
+  // release still gets its pill.
+  const updatePill = useMemo(() => {
+    if (updateStatus.state === 'downloaded') {
+      if (dismissedUpdateVersion === updateStatus.version) {
+        return null
+      }
+      return { kind: 'downloaded' as const, version: updateStatus.version, releaseUrl: undefined }
+    }
+    if (updateStatus.state === 'available' && updateStatus.mode === 'notify-only') {
+      if (dismissedUpdateVersion === updateStatus.version) {
+        return null
+      }
+      return { kind: 'available' as const, version: updateStatus.version, releaseUrl: updateStatus.releaseUrl }
+    }
+    return null
+  }, [updateStatus, dismissedUpdateVersion])
 
   return (
     <div
@@ -2176,6 +2342,8 @@ export default function App() {
             fitMode={fitMode}
             customZoomPercent={customZoomPercent}
             isPictureMode={isPictureMode}
+            rotation={rotation}
+            onRotate={handleRotate}
             picturePan={picturePan}
             naturalImageSize={naturalImageSize}
             isImageLoading={isImageLoading}
@@ -2345,6 +2513,46 @@ export default function App() {
             Slideshow paused
           </div>
         )}
+        {updatePill ? (
+          <div className="update-pill" role="status">
+            <span className="update-pill-text">
+              {updatePill.kind === 'downloaded'
+                ? `Darkframe v${updatePill.version} ready`
+                : `Darkframe v${updatePill.version} available`}
+            </span>
+            {updatePill.kind === 'downloaded' ? (
+              <button
+                type="button"
+                className="update-pill-action"
+                onClick={() => {
+                  void api?.installUpdateNow?.()
+                }}
+              >
+                Restart
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="update-pill-action"
+                onClick={() => {
+                  if (updatePill.releaseUrl) {
+                    void api?.openExternalUrl?.(updatePill.releaseUrl)
+                  }
+                }}
+              >
+                Download
+              </button>
+            )}
+            <button
+              type="button"
+              className="update-pill-dismiss"
+              aria-label="Dismiss update notification"
+              onClick={() => setDismissedUpdateVersion(updatePill.version)}
+            >
+              ×
+            </button>
+          </div>
+        ) : null}
       </div>
 
       <ContextMenu

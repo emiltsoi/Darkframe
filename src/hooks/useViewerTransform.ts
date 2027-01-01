@@ -8,6 +8,7 @@ import {
   getClampedPicturePan,
   getDisplayZoomPercent,
 } from '../utils/zoom'
+import { getEffectiveDimensions, type RotationDegrees } from '../utils/rotation'
 import { createWheelAccumulator } from '../utils/wheel'
 import { usePersistedState } from './usePersistedState'
 
@@ -19,6 +20,10 @@ const WHEEL_PAN_QUIET_MS = 150
 interface UseViewerTransformOptions {
   isPictureMode: boolean
   naturalImageSize: { width: number; height: number }
+  // Non-destructive session view rotation (Part 2.2). Every direct
+  // img.style.transform write reads the live value through rotationRef so a
+  // drag or wheel-pan mid-gesture never snaps the rotation back to 0.
+  rotation?: RotationDegrees
   // Keyed on path so Phase B metadata updates don't re-run transform effects.
   selectedPath: string | null
   selectedIndex: number
@@ -32,6 +37,7 @@ interface UseViewerTransformOptions {
 export function useViewerTransform({
   isPictureMode,
   naturalImageSize,
+  rotation = 0,
   selectedPath,
   selectedIndex,
   viewerStageRef,
@@ -43,6 +49,22 @@ export function useViewerTransform({
   const [fitMode, setFitMode] = usePersistedState<FitMode>('pictureBrowser.fitMode', 'fit-screen')
   const [customZoomPercent, setCustomZoomPercent] = useState(100)
   const [picturePan, setPicturePan] = useState({ x: 0, y: 0 })
+
+  // Live mirror of the rotation prop: the rAF transform writes run after the
+  // event that scheduled them, so they must read the CURRENT rotation, not the
+  // one captured when the gesture started.
+  const rotationRef = useRef<RotationDegrees>(rotation)
+  useEffect(() => {
+    rotationRef.current = rotation
+  }, [rotation])
+
+  // Geometry invariant (Part 2.2): pan clamps, overflow checks and zoom
+  // readouts all measure the VISUAL (post-rotation) box, so they run against
+  // the effective dimensions. At rotation 0 this is the natural size itself.
+  const effectiveNaturalSize = useMemo(
+    () => getEffectiveDimensions(naturalImageSize, rotation),
+    [naturalImageSize, rotation],
+  )
 
   const livePanRef = useRef({ x: 0, y: 0 })
   const panRafRef = useRef<number | null>(null)
@@ -172,8 +194,8 @@ export function useViewerTransform({
   ) {
     const stage = viewerStageRef.current
     if (!stage) return
-    const natW = naturalImageSize.width
-    const natH = naturalImageSize.height
+    const natW = effectiveNaturalSize.width
+    const natH = effectiveNaturalSize.height
     if (natW <= 0 || natH <= 0) return
     if (imgRect.width <= 0 || imgRect.height <= 0) return
     const fracX = Math.max(0, Math.min(1, (clientX - imgRect.left) / imgRect.width))
@@ -232,14 +254,17 @@ export function useViewerTransform({
     const stageRect = stage.getBoundingClientRect()
     const baseWidth = img && img.naturalWidth > 0 ? img.naturalWidth : naturalImageSize.width
     // Non-custom fit modes derive the base zoom from the rect already read —
-    // no second getBoundingClientRect for the display-zoom computation.
+    // no second getBoundingClientRect for the display-zoom computation. When
+    // rotated the denominator is the effective width so the readout stays
+    // consistent with the visual box.
+    const rotatedBaseWidth = rotation !== 0 ? effectiveNaturalSize.width : baseWidth
     const baseZoom =
       fitMode === 'custom'
         ? customZoomPercent
         : isPictureMode
-          ? getDisplayZoomPercent(naturalImageSize, fitMode, customZoomPercent, true, baseWidth, 0)
+          ? getDisplayZoomPercent(effectiveNaturalSize, fitMode, customZoomPercent, true, rotatedBaseWidth, 0)
           : imgRect
-            ? getDisplayZoomPercent(naturalImageSize, fitMode, customZoomPercent, false, baseWidth, imgRect.width)
+            ? getDisplayZoomPercent(effectiveNaturalSize, fitMode, customZoomPercent, false, rotatedBaseWidth, imgRect.width)
             : customZoomPercent
     const nextZoom = clampZoomPercent(baseZoom + pending.delta)
     setCustomZoomPercent(nextZoom)
@@ -259,27 +284,30 @@ export function useViewerTransform({
         : { width: window.innerWidth, height: window.innerHeight }
       return getClampedPicturePan(
         { x: nextPanX, y: nextPanY },
-        getRenderedImageSize(naturalImageSize, fitMode, customZoomPercent, viewport),
+        getRenderedImageSize(effectiveNaturalSize, fitMode, customZoomPercent, viewport),
         viewport,
       )
     },
-    [naturalImageSize, fitMode, customZoomPercent, viewerStageRef],
+    [effectiveNaturalSize, fitMode, customZoomPercent, viewerStageRef],
   )
 
   const getCurrentDisplayZoomPercent = useCallback(() => {
     const imageElement = viewerImageRef.current
-    const baseWidth = imageElement?.naturalWidth ?? naturalImageSize.width
+    const baseWidth =
+      rotation !== 0
+        ? effectiveNaturalSize.width
+        : imageElement?.naturalWidth ?? naturalImageSize.width
     const currentRenderedWidth = imageElement ? imageElement.getBoundingClientRect().width : renderedWidthRef.current
 
     return getDisplayZoomPercent(
-      naturalImageSize,
+      effectiveNaturalSize,
       fitMode,
       customZoomPercent,
       isPictureMode,
       baseWidth,
       currentRenderedWidth,
     )
-  }, [viewerImageRef, naturalImageSize, renderedWidthRef, fitMode, customZoomPercent, isPictureMode])
+  }, [viewerImageRef, effectiveNaturalSize, naturalImageSize.width, rotation, renderedWidthRef, fitMode, customZoomPercent, isPictureMode])
 
   const changeFitMode = useCallback((nextFitMode: FitMode) => {
     if (nextFitMode !== fitMode && selectedPath) {
@@ -329,7 +357,7 @@ export function useViewerTransform({
       }
     }
     const viewport = { width: stage.clientWidth, height: stage.clientHeight }
-    const rendered = getRenderedImageSize(naturalImageSize, fitMode, customZoomPercent, viewport)
+    const rendered = getRenderedImageSize(effectiveNaturalSize, fitMode, customZoomPercent, viewport)
     return {
       vertical: rendered.height > viewport.height + 1,
       horizontal: rendered.width > viewport.width + 1,
@@ -411,7 +439,10 @@ export function useViewerTransform({
         wheelPanRafRef.current = null
         const img = viewerImageRef.current
         if (img) {
-          img.style.transform = `translate(${livePanRef.current.x}px, ${livePanRef.current.y}px)`
+          const rot = rotationRef.current
+          img.style.transform = rot
+            ? `translate(${livePanRef.current.x}px, ${livePanRef.current.y}px) rotate(${rot}deg)`
+            : `translate(${livePanRef.current.x}px, ${livePanRef.current.y}px)`
         }
       })
     }
@@ -513,7 +544,10 @@ export function useViewerTransform({
             panRafRef.current = null
             const img = viewerImageRef.current
             if (img) {
-              img.style.transform = `translate(${livePanRef.current.x}px, ${livePanRef.current.y}px)`
+              const rot = rotationRef.current
+              img.style.transform = rot
+                ? `translate(${livePanRef.current.x}px, ${livePanRef.current.y}px) rotate(${rot}deg)`
+                : `translate(${livePanRef.current.x}px, ${livePanRef.current.y}px)`
             }
           })
         }
@@ -628,12 +662,12 @@ export function useViewerTransform({
         width: stageRect.width > 0 ? stageRect.width : stage.clientWidth,
         height: stageRect.height > 0 ? stageRect.height : stage.clientHeight,
       }
-      if (naturalImageSize.width > 0 && naturalImageSize.height > 0) {
-        const targetPanX = (0.5 - fracX) * naturalImageSize.width + (cursorX - viewport.width / 2)
-        const targetPanY = (0.5 - fracY) * naturalImageSize.height + (cursorY - viewport.height / 2)
+      if (effectiveNaturalSize.width > 0 && effectiveNaturalSize.height > 0) {
+        const targetPanX = (0.5 - fracX) * effectiveNaturalSize.width + (cursorX - viewport.width / 2)
+        const targetPanY = (0.5 - fracY) * effectiveNaturalSize.height + (cursorY - viewport.height / 2)
         const clamped = getClampedPicturePan(
           { x: targetPanX, y: targetPanY },
-          { width: naturalImageSize.width, height: naturalImageSize.height },
+          { width: effectiveNaturalSize.width, height: effectiveNaturalSize.height },
           viewport,
         )
         pendingPanRef.current = clamped

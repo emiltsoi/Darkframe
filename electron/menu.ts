@@ -19,6 +19,14 @@ export type MenuAction =
   | 'toggle-slideshow'
   | 'show-help'
 
+// Update hooks the main process injects (design doc Part 3.4). When absent
+// — dev menus, unit tests — the Help menu keeps its historical shape.
+export interface MenuUpdateHooks {
+  isAutoCheckEnabled: () => boolean
+  onCheckForUpdates: () => void
+  onToggleAutoCheck: (enabled: boolean) => void
+}
+
 function send(win: BrowserWindow, action: MenuAction) {
   win.webContents.send('menu:action', action)
 }
@@ -31,7 +39,11 @@ function formatRecentFolderLabel(folderPath: string): string {
   return `${base} — ${folderPath}`
 }
 
-export function installApplicationMenu(getWindow: () => BrowserWindow | null, recentFolders: string[] = []) {
+export function installApplicationMenu(
+  getWindow: () => BrowserWindow | null,
+  recentFolders: string[] = [],
+  updates?: MenuUpdateHooks,
+) {
   const forward = (action: MenuAction) => () => {
     const win = getWindow()
     if (win) {
@@ -89,6 +101,25 @@ export function installApplicationMenu(getWindow: () => BrowserWindow | null, re
       label: 'Help',
       submenu: [
         { label: 'Keyboard Controls', click: forward('show-help') },
+        ...(updates
+          ? [
+              {
+                label: 'Check for Updates…',
+                click: () => {
+                  updates.onCheckForUpdates()
+                },
+              },
+              {
+                label: 'Automatically Check for Updates',
+                type: 'checkbox' as const,
+                checked: updates.isAutoCheckEnabled(),
+                click: (menuItem: { checked?: boolean }) => {
+                  updates.onToggleAutoCheck(menuItem.checked === true)
+                },
+              },
+              { type: 'separator' as const },
+            ]
+          : []),
         {
           label: 'About Darkframe',
           click: () => {

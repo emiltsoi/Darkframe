@@ -1,6 +1,10 @@
-import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import { contextBridge, ipcRenderer, shell, webUtils } from 'electron'
 import type { DirectoryLoadResult, ExifMetadata, TagIndex } from './types.js'
 import type { RenameResult, TrashResult } from './file-ops.js'
+
+// Only Darkframe's own GitHub release pages may be opened externally —
+// never arbitrary URLs the renderer might hand over.
+const UPDATE_URL_PREFIX = 'https://github.com/emiltsoi/Darkframe/'
 
 const api = {
   pickDirectory: (defaultPath?: string) => ipcRenderer.invoke('directory:pick', defaultPath) as Promise<string | null>,
@@ -56,6 +60,21 @@ const api = {
     const listener = (_event: Electron.IpcRendererEvent, action: string) => callback(action)
     ipcRenderer.on('menu:action', listener)
     return () => ipcRenderer.removeListener('menu:action', listener)
+  },
+  checkForUpdates: () => ipcRenderer.invoke('update:check') as Promise<void>,
+  installUpdateNow: () => ipcRenderer.invoke('update:install') as Promise<void>,
+  openExternalUrl: async (url: string) => {
+    if (typeof url !== 'string' || !url.startsWith(UPDATE_URL_PREFIX)) {
+      return false
+    }
+    return shell.openExternal(url)
+  },
+  setAutoCheckUpdates: (enabled: boolean) =>
+    ipcRenderer.invoke('update:set-auto-check', enabled) as Promise<void>,
+  onUpdateStatus: (callback: (status: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, status: unknown) => callback(status)
+    ipcRenderer.on('update:status', listener)
+    return () => ipcRenderer.removeListener('update:status', listener)
   },
 }
 

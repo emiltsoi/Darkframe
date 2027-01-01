@@ -5,6 +5,7 @@ import App from '../../src/App'
 import { usePreviewWarmer } from '../../src/hooks/usePreviewWarmer'
 import type { DirectoryLoadResult, ImageItem, TagIndex } from '../../src/types'
 import { buildSharpenKernelMatrix } from '../../src/utils/sharpen'
+import { UNSUPPORTED_UPDATE_MESSAGE, type UpdateStatus } from '../../electron/updater'
 
 // Render counters for the memoized components: the acceptance criteria are
 // that filter keystrokes and unrelated root state do not re-render them.
@@ -2077,5 +2078,235 @@ describe('App composition', () => {
     render(<App />)
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 1'))
     expect(screen.getByRole('button', { name: 'Compare' })).toBeDisabled()
+  })
+})
+
+// --- Update pill, manual-check toasts, and session rotation ------------------
+
+// An api whose onUpdateStatus captures the renderer callback so tests can
+// push main-process update statuses in; the update-bridge methods are mocked
+// so pill actions are observable.
+function makeUpdateApi(overrides: Partial<ApiType> = {}) {
+  let listener: ((status: UpdateStatus) => void) | null = null
+  const api = makeApi({
+    checkForUpdates: vi.fn(async () => {}),
+    installUpdateNow: vi.fn(async () => {}),
+    openExternalUrl: vi.fn(async () => true),
+    setAutoCheckUpdates: vi.fn(async () => {}),
+    onUpdateStatus: vi.fn((callback: (status: UpdateStatus) => void) => {
+      listener = callback
+      return () => {
+        listener = null
+      }
+    }),
+    ...overrides,
+  })
+  return {
+    api,
+    emitStatus: (status: UpdateStatus) => {
+      act(() => {
+        listener?.(status)
+      })
+    },
+  }
+}
+
+function updatePill(): HTMLElement | null {
+  return document.querySelector('.update-pill')
+}
+
+// The info-bar rotate button (Viewer renders it when onRotate is passed);
+// its aria-label changes with the rotation, so match on the word "rotate".
+function rotateInfoButton(): HTMLButtonElement | null {
+  const bar = document.querySelector('.viewer-info-bar')
+  if (!bar) {
+    return null
+  }
+  const buttons = Array.from(bar.querySelectorAll('button')) as HTMLButtonElement[]
+  return buttons.find((button) => (button.getAttribute('aria-label') ?? '').toLowerCase().includes('rotate')) ?? null
+}
+
+describe('App update pill, manual-check toasts, and rotation', () => {
+  let api: ApiType
+  let emitStatus: (status: UpdateStatus) => void
+
+  beforeEach(() => {
+    localStorage.clear()
+    localStorage.setItem('pictureBrowser.lastFolder', '/a')
+    const made = makeUpdateApi()
+    api = made.api
+    emitStatus = made.emitStatus
+    window.pictureBrowserAPI = api
+    document.title = 'Darkframe'
+  })
+
+  afterEach(() => {
+    delete window.pictureBrowserAPI
+  })
+
+  async function renderLoupe(): Promise<void> {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+  }
+
+  it('syncs the persisted auto-check preference to the main process on mount', async () => {
+    await renderLoupe()
+    expect(api.setAutoCheckUpdates).toHaveBeenCalledWith(true)
+  })
+
+  it('renders the update pill for a staged download; Restart calls installUpdateNow', async () => {
+    await renderLoupe()
+    emitStatus({ state: 'downloaded', version: '2.2.0' })
+    const pill = updatePill()
+    expect(pill).toBeTruthy()
+    expect(pill?.textContent).toContain('Darkframe v2.2.0 ready')
+    fireEvent.click(within(pill as HTMLElement).getByRole('button', { name: 'Restart' }))
+    expect(api.installUpdateNow).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders the notify-only pill; Download opens the release URL', async () => {
+    await renderLoupe()
+    emitStatus({
+      state: 'available',
+      version: '2.2.0',
+      releaseUrl: 'https://github.com/emiltsoi/Darkframe/releases/tag/v2.2.0',
+      mode: 'notify-only',
+    })
+    const pill = updatePill()
+    expect(pill).toBeTruthy()
+    expect(pill?.textContent).toContain('Darkframe v2.2.0 available')
+    fireEvent.click(within(pill as HTMLElement).getByRole('button', { name: 'Download' }))
+    expect(api.openExternalUrl).toHaveBeenCalledWith('https://github.com/emiltsoi/Darkframe/releases/tag/v2.2.0')
+  })
+
+  it('dismisses the pill per version and re-shows it for a newer release', async () => {
+    await renderLoupe()
+    emitStatus({ state: 'downloaded', version: '2.2.0' })
+    expect(updatePill()).toBeTruthy()
+    fireEvent.click(within(updatePill() as HTMLElement).getByRole('button', { name: 'Dismiss update notification' }))
+    expect(updatePill()).toBeNull()
+    // The same version stays dismissed; a newer one gets its own pill.
+    emitStatus({ state: 'downloaded', version: '2.2.0' })
+    expect(updatePill()).toBeNull()
+    emitStatus({ state: 'downloaded', version: '2.3.0' })
+    expect(updatePill()?.textContent).toContain('Darkframe v2.3.0 ready')
+  })
+
+  it('never shows the pill for auto-mode available or background errors', async () => {
+    await renderLoupe()
+    emitStatus({ state: 'available', version: '2.2.0', mode: 'auto' })
+    expect(updatePill()).toBeNull()
+    emitStatus({ state: 'error', message: 'offline', manual: false })
+    expect(updatePill()).toBeNull()
+    expect(screen.queryByText('Update check failed: offline')).toBeNull()
+  })
+
+  it('toasts every manual check state and stays silent for background ones', async () => {
+    await renderLoupe()
+    emitStatus({ state: 'checking', manual: true })
+    expect(screen.getByText('Checking for updates…')).toBeTruthy()
+    emitStatus({ state: 'up-to-date', manual: true })
+    expect(screen.getByText('Darkframe is up to date')).toBeTruthy()
+    emitStatus({ state: 'error', message: 'boom', manual: true })
+    expect(screen.getByText('Update check failed: boom')).toBeTruthy()
+    // The dev/unpackaged report is shown verbatim, not wrapped.
+    emitStatus({ state: 'error', message: UNSUPPORTED_UPDATE_MESSAGE, manual: true })
+    expect(screen.getByText(UNSUPPORTED_UPDATE_MESSAGE)).toBeTruthy()
+    // Background checks never toast.
+    emitStatus({ state: 'checking', manual: false })
+    emitStatus({ state: 'error', message: 'silent', manual: false })
+    expect(screen.queryByText('Checking for updates…')).toBeNull()
+    expect(screen.queryByText('Update check failed: silent')).toBeNull()
+  })
+
+  it('shows the downloading toast once per download, not per percent tick', async () => {
+    await renderLoupe()
+    emitStatus({ state: 'checking', manual: true })
+    emitStatus({ state: 'available', version: '2.2.0', mode: 'auto' })
+    emitStatus({ state: 'downloading', version: '2.2.0', percent: 10 })
+    expect(screen.getByText('Downloading Darkframe v2.2.0…')).toBeTruthy()
+    emitStatus({ state: 'downloading', version: '2.2.0', percent: 55 })
+    expect(screen.getAllByText('Downloading Darkframe v2.2.0…')).toHaveLength(1)
+  })
+
+  it('R and Shift+R rotate in Loupe View and the info-bar button reflects the state', async () => {
+    await renderLoupe()
+    expect(rotateInfoButton()?.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.keyDown(window, { key: 'r' })
+    await waitFor(() => expect(rotateInfoButton()?.getAttribute('aria-pressed')).toBe('true'))
+    expect(rotateInfoButton()?.classList.contains('viewer-info-btn-active')).toBe(true)
+    // Shift+R rotates counter-clockwise back to 0.
+    fireEvent.keyDown(window, { key: 'R', shiftKey: true })
+    await waitFor(() => expect(rotateInfoButton()?.getAttribute('aria-pressed')).toBe('false'))
+    // Loupe rotation is silent — no toast.
+    expect(screen.queryByText('Rotated 90°')).toBeNull()
+  })
+
+  it('remembers per-path rotation across navigation within the session', async () => {
+    await renderLoupe()
+    fireEvent.keyDown(window, { key: 'r' })
+    await waitFor(() => expect(rotateInfoButton()?.getAttribute('aria-pressed')).toBe('true'))
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('2 / 2'))
+    expect(rotateInfoButton()?.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.keyDown(window, { key: 'ArrowLeft' })
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    await waitFor(() => expect(rotateInfoButton()?.getAttribute('aria-pressed')).toBe('true'))
+  })
+
+  it('offers Rotate CW/CCW items in the Loupe context menu', async () => {
+    await renderLoupe()
+    const stage = document.querySelector('.viewer-stage') as HTMLElement
+    fireEvent.contextMenu(stage, { clientX: 100, clientY: 100 })
+    await waitFor(() => expect(screen.getByText('Rotate 90° CW')).toBeTruthy())
+    expect(screen.getByText('Rotate 90° CCW')).toBeTruthy()
+    fireEvent.click(screen.getByText('Rotate 90° CW'))
+    await waitFor(() => expect(rotateInfoButton()?.getAttribute('aria-pressed')).toBe('true'))
+  })
+
+  it('preserves rotation during Picture Mode drag and wheel-pan', async () => {
+    await renderLoupe()
+    fireEvent.keyDown(window, { key: 'p' })
+    await waitFor(() => expect(document.querySelector('.app-shell-picture-mode')).toBeTruthy())
+    fireEvent.keyDown(window, { key: 'r' })
+    await waitFor(() => {
+      const img = document.querySelector('.viewer-image') as HTMLElement
+      expect(img.style.transform).toContain('rotate(90deg)')
+    })
+    // Immersive modes confirm the rotation with a toast.
+    expect(screen.getByText('Rotated 90°')).toBeTruthy()
+
+    const stage = document.querySelector('.viewer-stage') as HTMLElement
+    // Drag: the rAF transform write must keep the rotate suffix.
+    fireEvent.pointerDown(stage, { button: 0, pointerId: 1, pointerType: 'mouse', clientX: 300, clientY: 200 })
+    fireEvent.pointerMove(stage, { pointerId: 1, pointerType: 'mouse', clientX: 340, clientY: 230 })
+    fireEvent.pointerUp(stage, { pointerId: 1, pointerType: 'mouse' })
+    await waitFor(() => {
+      const img = document.querySelector('.viewer-image') as HTMLElement
+      expect(img.style.transform).toContain('rotate(90deg)')
+    })
+
+    // Wheel-pan: happy-dom never decodes the image, so naturalImageSize stays
+    // 0×0 and the wheel would fall through to page navigation. Give the img
+    // real natural dimensions via a load event, switch to actual size, and
+    // shrink the stage so the image overflows — then the wheel pans through
+    // the same rAF write instead of navigating.
+    const imgEl = document.querySelector('.viewer-image') as HTMLImageElement
+    Object.defineProperty(imgEl, 'naturalWidth', { value: 4000, configurable: true })
+    Object.defineProperty(imgEl, 'naturalHeight', { value: 3000, configurable: true })
+    fireEvent.load(imgEl)
+    await waitFor(() => {
+      const img = document.querySelector('.viewer-image') as HTMLElement
+      expect(img.style.width).not.toBe('')
+    })
+    fireEvent.keyDown(window, { key: '1' })
+    Object.defineProperty(stage, 'clientWidth', { value: 100, configurable: true })
+    Object.defineProperty(stage, 'clientHeight', { value: 100, configurable: true })
+    fireEvent.wheel(stage, { deltaY: 100 })
+    await waitFor(() => {
+      const img = document.querySelector('.viewer-image') as HTMLElement
+      expect(img.style.transform).toContain('rotate(90deg)')
+      expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2')
+    })
   })
 })

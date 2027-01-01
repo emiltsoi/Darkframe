@@ -3,6 +3,7 @@
 import type { DirectoryLoadResult, TagIndex } from './types'
 import type { ExifMetadata } from '../electron/types'
 import type { RenameResult, TrashResult } from '../electron/file-ops'
+import type { UpdateStatus } from '../electron/updater'
 
 declare global {
   interface Window {
@@ -34,6 +35,13 @@ declare global {
       onFileOpenedFromAssociation: (callback: (filePath: string) => void) => () => void
       onDirectoryChanged: (callback: () => void) => () => void
       onMenuAction: (callback: (action: string) => void) => () => void
+      // Update bridge (design doc Part 3.4) — optional so existing test
+      // mocks and dev runs without the main-process updater stay green.
+      checkForUpdates?: () => Promise<void>
+      installUpdateNow?: () => Promise<void>
+      openExternalUrl?: (url: string) => Promise<boolean>
+      setAutoCheckUpdates?: (enabled: boolean) => Promise<void>
+      onUpdateStatus?: (callback: (status: UpdateStatus) => void) => () => void
     }
   }
 }

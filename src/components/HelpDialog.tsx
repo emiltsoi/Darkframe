@@ -73,6 +73,18 @@ const keyboardShortcuts: ShortcutRow[] = [
     keys: <Kbd>P</Kbd>,
   },
   {
+    label: 'Rotate 90° clockwise',
+    keys: <Kbd>R</Kbd>,
+  },
+  {
+    label: 'Rotate 90° counter-clockwise',
+    keys: (
+      <>
+        <Kbd>Shift</Kbd> + <Kbd>R</Kbd>
+      </>
+    ),
+  },
+  {
     label: 'Toggle photo info',
     keys: <Kbd>I</Kbd>,
   },

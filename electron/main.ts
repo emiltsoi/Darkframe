@@ -11,6 +11,7 @@ import { cleanupPreviewCache, getPreviewJpeg, hasPreviewByIdentity, readPreviewB
 import { createPreviewWarmer } from './warming.js'
 import { DEFAULT_WINDOW_STATE, sanitizeWindowState, type WindowState } from './window-state.js'
 import { installApplicationMenu } from './menu.js'
+import { createAppUpdater, getUpdateCapability } from './updater.js'
 import { createScheduler } from './scheduler.js'
 import { createDirectoryWatcher } from './watcher.js'
 import { createPbimgHandler, createPbthumbHandler, createPbprevHandler } from './protocols.js'
@@ -28,6 +29,41 @@ const directoryWatcher = createDirectoryWatcher(() => {
     mainWindow.webContents.send('directory:changed')
   }
 })
+
+// Auto-update state machine (design doc Part 3): the capability matrix picks
+// electron-updater (win32 NSIS / Linux AppImage), the GitHub notify-only flow
+// (unsigned macOS / Linux .deb), or a no-op (dev). Every status the updater
+// reaches is broadcast to the renderer's update pill.
+let autoCheckPref = true
+const updater = createAppUpdater({
+  capability: getUpdateCapability({
+    isPackaged: app.isPackaged,
+    platform: process.platform,
+    envVars: process.env,
+  }),
+  currentVersion: app.getVersion(),
+  autoCheckEnabled: autoCheckPref,
+  emitStatus: (status) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update:status', status)
+    }
+  },
+})
+
+// The Help menu's update hooks; toggling the checkbox re-installs the menu so
+// the checkmark reflects the new preference immediately.
+let lastRecentFolders: string[] = []
+const menuUpdateHooks = {
+  isAutoCheckEnabled: () => autoCheckPref,
+  onCheckForUpdates: () => {
+    void updater.checkForUpdates()
+  },
+  onToggleAutoCheck: (enabled: boolean) => {
+    autoCheckPref = enabled
+    updater.setAutoCheckEnabled(enabled)
+    installApplicationMenu(() => mainWindow, lastRecentFolders, menuUpdateHooks)
+  },
+}
 
 // Per-directory serialized _tags.json queue: every read-modify-write for the
 // same folder chains onto the previous one, so rapid chip clicks — and rename
@@ -202,6 +238,9 @@ function createWindow() {
       win.maximize()
     }
     win.show()
+    // One deferred startup check, 8s after first paint, so cold start and the
+    // first image never compete with the network.
+    updater.start()
   })
 
   // Bounds persist on close: users expect the window back where they left
@@ -301,7 +340,8 @@ if (!gotTheLock) {
       // groups the window under the generic Electron identity.
       app.setAppUserModelId('com.emil.darkframe')
     }
-    installApplicationMenu(() => mainWindow)
+    lastRecentFolders = []
+    installApplicationMenu(() => mainWindow, [], menuUpdateHooks)
     // Defer initial cache eviction so startup doesn't compete with first paint.
     const initialCleanupTimer = setTimeout(() => {
       void cleanupThumbnailCache()
@@ -543,7 +583,8 @@ if (!gotTheLock) {
       const validFolders = folders
         .filter((folder): folder is string => typeof folder === 'string' && folder.length > 0)
         .slice(0, 10)
-      installApplicationMenu(() => mainWindow, validFolders)
+      lastRecentFolders = validFolders
+      installApplicationMenu(() => mainWindow, validFolders, menuUpdateHooks)
     })
 
     const previewWarmer = createPreviewWarmer({ hasPreviewByIdentity, scheduleDecode, getPreviewJpeg })
@@ -659,6 +700,15 @@ if (!gotTheLock) {
         add: normalizeTagList(add),
         remove: normalizeTagList(remove),
       })
+    })
+
+    // Update bridge: manual check, immediate install, and the auto-check
+    // preference the renderer persists and syncs on mount.
+    ipcMain.handle('update:check', () => updater.checkForUpdates())
+    ipcMain.handle('update:install', () => updater.installNow())
+    ipcMain.handle('update:set-auto-check', (_event, enabled: unknown) => {
+      autoCheckPref = Boolean(enabled)
+      updater.setAutoCheckEnabled(autoCheckPref)
     })
 
     createWindow()

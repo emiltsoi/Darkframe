@@ -13,10 +13,12 @@ import {
   Maximize,
   Minus,
   Plus,
+  RotateCw,
   Tag,
 } from 'lucide-react'
 import { formatFileSize, formatResolution, formatDate } from '../utils/format'
 import { getRenderedImageSize } from '../utils/zoom'
+import { getEffectiveDimensions, type RotationDegrees } from '../utils/rotation'
 import { getDisplayUrl, isPreviewToOriginalUpgrade, isSamePreviewMetadataHydration } from '../utils/display'
 import { getTagEntry } from '../utils/tags'
 import ExifPanel, { type ExifData } from './ExifPanel'
@@ -73,6 +75,11 @@ interface ViewerProps {
   onOpenRecentFolder?: (dir: string) => void
   onStageContextMenu?: (event: ReactMouseEvent<HTMLDivElement>) => void
   onStartFileDrag?: (filePath: string) => void
+  // Non-destructive session view rotation (Part 2.2). App owns the per-path
+  // rotation map and passes the selected image's rotation plus the rotate
+  // handler the info-bar button calls; Viewer only renders the transform.
+  rotation?: RotationDegrees
+  onRotate?: (direction: 'cw' | 'ccw') => void
 }
 
 function getFolderName(dirPath: string): string {
@@ -151,6 +158,8 @@ function Viewer({
   onOpenRecentFolder,
   onStageContextMenu,
   onStartFileDrag,
+  rotation = 0,
+  onRotate,
 }: ViewerProps) {
   // Track the stage size via ResizeObserver so render-time style computation
   // never has to read layout off a DOM ref mid-render.
@@ -231,10 +240,39 @@ function Viewer({
     }
   }, [naturalImageSize])
 
-  const effectiveNaturalSize =
+  const baseNaturalSize =
     naturalImageSize.width > 0 && naturalImageSize.height > 0
       ? naturalImageSize
       : lastNaturalSize
+
+  // Part 2.2 geometry: at 90/270 the visual bounding box swaps axes, so every
+  // fit-mode computation runs against the EFFECTIVE (rotated) natural size.
+  // At rotation 0 this is the very same object the layout used before — zero
+  // overhead, zero visual change.
+  const rotated = rotation !== 0
+  const effectiveNaturalSize = useMemo(
+    () => (rotated ? getEffectiveDimensions(baseNaturalSize, rotation) : baseNaturalSize),
+    [baseNaturalSize, rotation, rotated],
+  )
+
+  // The desired VISUAL (post-rotation) bounding box for the current fit mode.
+  const renderedSize = useMemo(
+    () => getRenderedImageSize(effectiveNaturalSize, fitMode, customZoomPercent, stageSize),
+    [effectiveNaturalSize, fitMode, customZoomPercent, stageSize],
+  )
+
+  // The unrotated <img> pixel box whose rotate(${rotation}deg) visual bounding
+  // box equals renderedSize: at 90/270 a w×h box rotates into an h×w box, so
+  // the pixel box is the visual box with its axes swapped. Per fit mode this
+  // yields exactly the spec's formulas — fit-screen scale =
+  // min(stageW/effW, stageH/effH); actual = natural; custom = natural *
+  // zoom/100; fit-width = stageW/effW; fit-height = stageH/effH.
+  const rotatedImageBox = useMemo(() => {
+    if (!rotated || renderedSize.width <= 0 || renderedSize.height <= 0) {
+      return null
+    }
+    return { width: renderedSize.height, height: renderedSize.width }
+  }, [rotated, renderedSize])
 
   const hasSelectedImage = selectedImage !== null
   useEffect(() => {
@@ -256,15 +294,66 @@ function Viewer({
   const viewerClassName = `${getViewerClassName(fitMode)}${isPictureMode ? ' viewer-image-picture-mode' : ''}${showCheckerboard ? ' viewer-image-checkerboard' : ''}${isSharpened ? ' viewer-image-sharpened' : ''}`
   const viewerStageClassName = `viewer-stage viewer-stage-${fitMode}${isPictureMode ? ' viewer-stage-picture-mode' : ''}`
   const viewerCanvasClassName = `viewer-canvas viewer-canvas-${fitMode}${isPictureMode ? ' viewer-canvas-picture-mode' : ''}`
+  // Rotated layouts size the canvas to the ROTATED visual rectangle so the
+  // stage scrollbars and the canvas drop-shadow underlay
+  // (.viewer-canvas:has(.viewer-image)::before) hug the rotated box. The base
+  // CSS already flex-centers; the inline overrides beat the fit-mode classes
+  // (align-items: flex-start on fit-width/custom, height: 100% on fit-height).
+  const viewerCanvasStyle = useMemo(() => {
+    if (!rotated || isPictureMode) {
+      return undefined
+    }
+    if (renderedSize.width <= 0 || renderedSize.height <= 0) {
+      return undefined
+    }
+    return {
+      width: `${Math.round(renderedSize.width)}px`,
+      height: `${Math.round(renderedSize.height)}px`,
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      overflow: 'visible',
+      margin: 'auto',
+      flex: '0 0 auto',
+    }
+  }, [rotated, isPictureMode, renderedSize])
   const viewerImageStyle = useMemo(() => {
+    if (rotated) {
+      if (!rotatedImageBox) {
+        return undefined
+      }
+      return {
+        width: `${Math.round(rotatedImageBox.width)}px`,
+        height: `${Math.round(rotatedImageBox.height)}px`,
+        maxWidth: 'none',
+        maxHeight: 'none',
+        flex: '0 0 auto',
+        transform: `rotate(${rotation}deg)`,
+      }
+    }
     const customPixelWidth = naturalImageSize.width > 0 ? `${Math.round((naturalImageSize.width * customZoomPercent) / 100)}px` : `${customZoomPercent}%`
     return fitMode === 'custom'
       ? { width: customPixelWidth, height: 'auto', maxWidth: 'none', maxHeight: 'none' }
       : undefined
-  }, [fitMode, customZoomPercent, naturalImageSize])
+  }, [rotated, rotatedImageBox, rotation, fitMode, customZoomPercent, naturalImageSize])
   const pictureModeImageStyle = useMemo(() => {
     if (!isPictureMode) {
       return viewerImageStyle
+    }
+
+    if (rotated) {
+      const baseTransform = `translate(${picturePan.x}px, ${picturePan.y}px)`
+      if (!rotatedImageBox) {
+        return { transform: `${baseTransform} rotate(${rotation}deg)` }
+      }
+      return {
+        width: `${Math.round(rotatedImageBox.width)}px`,
+        height: `${Math.round(rotatedImageBox.height)}px`,
+        maxWidth: 'none',
+        maxHeight: 'none',
+        flex: '0 0 auto',
+        transform: `${baseTransform} rotate(${rotation}deg)`,
+      }
     }
 
     const rendered = getRenderedImageSize(naturalImageSize, fitMode, customZoomPercent)
@@ -280,11 +369,11 @@ function Viewer({
       maxHeight: 'none',
       transform: `translate(${picturePan.x}px, ${picturePan.y}px)`,
     }
-  }, [isPictureMode, viewerImageStyle, naturalImageSize, fitMode, customZoomPercent, picturePan])
+  }, [isPictureMode, viewerImageStyle, rotated, rotatedImageBox, rotation, picturePan, naturalImageSize, fitMode, customZoomPercent])
 
   const skeletonSize = useMemo(
-    () => (isImageLoading ? getRenderedImageSize(effectiveNaturalSize, fitMode, customZoomPercent, stageSize) : null),
-    [isImageLoading, effectiveNaturalSize, fitMode, customZoomPercent, stageSize],
+    () => (isImageLoading ? renderedSize : null),
+    [isImageLoading, renderedSize],
   )
 
   const selectedImageTags = useMemo(() => {
@@ -301,11 +390,8 @@ function Viewer({
     if (fitMode === 'actual') {
       return '100%'
     }
-    if (naturalImageSize.width > 0) {
-      const rendered = getRenderedImageSize(naturalImageSize, fitMode, customZoomPercent, stageSize)
-      if (rendered.width > 0) {
-        return `${Math.round((rendered.width / naturalImageSize.width) * 100)}%`
-      }
+    if (effectiveNaturalSize.width > 0 && renderedSize.width > 0) {
+      return `${Math.round((renderedSize.width / effectiveNaturalSize.width) * 100)}%`
     }
     if (fitMode === 'fit-width') {
       return 'Width'
@@ -314,7 +400,7 @@ function Viewer({
       return 'Height'
     }
     return 'Fit'
-  }, [fitMode, customZoomPercent, naturalImageSize, stageSize])
+  }, [fitMode, customZoomPercent, effectiveNaturalSize, renderedSize])
 
   const handleZoomReadoutClick = () => {
     if (fitMode === 'actual' || fitMode === 'custom') {
@@ -462,7 +548,7 @@ function Viewer({
         aria-label="Image viewer"
         aria-live="polite"
       >
-        <div className={viewerCanvasClassName}>
+        <div className={viewerCanvasClassName} style={viewerCanvasStyle}>
           {useSlideshowTransition ? (
             <SlideshowTransition
               displayUrl={isSamePreviewMetadataHydration(renderedUrl, displayUrl) ? renderedUrl : displayUrl}
@@ -675,6 +761,22 @@ function Viewer({
             onClick={onEditTags}
           >
             <Tag size={14} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        ) : null}
+        {onRotate ? (
+          <button
+            type="button"
+            className={`viewer-info-btn${rotation !== 0 ? ' viewer-info-btn-active' : ''}`}
+            aria-label={
+              rotation === 0
+                ? 'Rotate 90 degrees clockwise'
+                : `Rotated ${rotation} degrees — click to rotate 90 degrees clockwise`
+            }
+            aria-pressed={rotation !== 0}
+            title={rotation === 0 ? 'Rotate 90° (R)' : `Rotated ${rotation}° — click to rotate (R)`}
+            onClick={() => onRotate('cw')}
+          >
+            <RotateCw size={14} strokeWidth={1.75} aria-hidden="true" />
           </button>
         ) : null}
         {onToggleExif ? (

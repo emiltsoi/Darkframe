@@ -24,7 +24,7 @@
     "bench:decode": "electron scripts/bench/bench-decode.cjs bench-data/album",
     "bench:e2e": "node scripts/bench/bench-e2e.mjs",
     "bench:startup": "node scripts/bench-startup.mjs",
-    "dist:win": "npm run build && electron-builder --win nsis --x64",
+    "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never",
     "dist:mac": "npm run build && electron-builder --mac dmg --x64",
     "dist:linux": "npm run build && electron-builder --linux AppImage deb --x64",
     "test:coverage": "vitest run --coverage"
@@ -32,7 +32,8 @@
   "dependencies": {
     "exifr": "^7.1.3",
     "image-size": "1.2.1",
-    "sharp": "^0.35.6"
+    "sharp": "^0.35.6",
+    "electron-updater": "^6.8.11"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",
@@ -64,6 +65,13 @@
   "build": {
     "appId": "com.emil.darkframe",
     "productName": "Darkframe",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "emiltsoi",
+        "repo": "Darkframe"
+      }
+    ],
     "directories": {
       "output": "release"
     },

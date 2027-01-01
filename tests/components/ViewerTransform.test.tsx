@@ -1,6 +1,9 @@
-import { beforeEach, describe, it, expect, vi } from 'vitest'
-import { act, renderHook } from '@testing-library/react'
+import { beforeAll, afterAll, beforeEach, describe, it, expect, vi } from 'vitest'
+import { act, fireEvent, render, renderHook } from '@testing-library/react'
 import { useViewerTransform } from '../../src/hooks/useViewerTransform'
+import Viewer from '../../src/components/Viewer'
+import type { FitMode, ImageItem } from '../../src/types'
+import type { RotationDegrees } from '../../src/utils/rotation'
 
 beforeEach(() => {
   localStorage.clear()
@@ -795,5 +798,295 @@ describe('useViewerTransform zoom steps and zoom-at-cursor double-click', () => 
     expect(cancelRaf).toHaveBeenCalled()
 
     vi.unstubAllGlobals()
+  })
+})
+
+describe('useViewerTransform rotation transform preservation', () => {
+  it('drag rAF writes preserve rotate(${deg}deg) on a rotated image', () => {
+    const rafCallbacks: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb)
+      return rafCallbacks.length
+    })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+
+    const img = document.createElement('img')
+    const { result, stage } = setup(
+      { clientWidth: 800, clientHeight: 600 },
+      { isPictureMode: true, rotation: 90, naturalImageSize: { width: 4000, height: 3000 } },
+      img,
+    )
+
+    act(() => {
+      result.current.changeFitMode('actual')
+    })
+
+    result.current.onPointerDown(pointer({ currentTarget: stage, pointerType: 'mouse', clientX: 400, clientY: 300 }))
+    result.current.onPointerMove(pointer({ currentTarget: stage, pointerType: 'mouse', clientX: 350, clientY: 260 }))
+    result.current.onPointerMove(pointer({ currentTarget: stage, pointerType: 'mouse', clientX: 300, clientY: 220 }))
+
+    expect(rafCallbacks).toHaveLength(1)
+    rafCallbacks.shift()?.(16)
+    // The rotation survives the drag: translate first, rotate appended.
+    expect(img.style.transform).toBe('translate(-100px, -80px) rotate(90deg)')
+
+    vi.unstubAllGlobals()
+  })
+
+  it('wheel-pan rAF writes preserve rotate(${deg}deg) on a rotated image', () => {
+    vi.useFakeTimers()
+    const rafCallbacks: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb)
+      return rafCallbacks.length
+    })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+
+    const img = document.createElement('img')
+    const { result, stage } = setup(
+      { clientWidth: 800, clientHeight: 600 },
+      { isPictureMode: true, rotation: 270, naturalImageSize: { width: 4000, height: 3000 } },
+      img,
+    )
+
+    act(() => {
+      result.current.changeFitMode('actual')
+    })
+
+    const wheelListener = getWheelListener(stage)
+    act(() => {
+      wheelListener({ deltaY: 120, timeStamp: 1, preventDefault: vi.fn() } as unknown as WheelEvent)
+      wheelListener({ deltaY: 60, timeStamp: 2, preventDefault: vi.fn() } as unknown as WheelEvent)
+    })
+    act(() => {
+      rafCallbacks.shift()?.(16)
+    })
+    expect(img.style.transform).toBe('translate(0px, -180px) rotate(270deg)')
+
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('rotation 0 writes the plain translate form byte-identically', () => {
+    const rafCallbacks: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb)
+      return rafCallbacks.length
+    })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+
+    const img = document.createElement('img')
+    const { result, stage } = setup(
+      { clientWidth: 800, clientHeight: 600 },
+      { isPictureMode: true, rotation: 0, naturalImageSize: { width: 4000, height: 3000 } },
+      img,
+    )
+
+    act(() => {
+      result.current.changeFitMode('actual')
+    })
+
+    result.current.onPointerDown(pointer({ currentTarget: stage, pointerType: 'mouse', clientX: 400, clientY: 300 }))
+    result.current.onPointerMove(pointer({ currentTarget: stage, pointerType: 'mouse', clientX: 300, clientY: 220 }))
+    rafCallbacks.shift()?.(16)
+    expect(img.style.transform).toBe('translate(-100px, -80px)')
+
+    vi.unstubAllGlobals()
+  })
+
+  it('clamps the pan against the rotated visual box, not the unrotated one', () => {
+    const rafCallbacks: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb)
+      return rafCallbacks.length
+    })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+
+    const img = document.createElement('img')
+    const { result, stage } = setup(
+      { clientWidth: 800, clientHeight: 600 },
+      { isPictureMode: true, rotation: 90, naturalImageSize: { width: 4000, height: 3000 } },
+      img,
+    )
+
+    act(() => {
+      result.current.changeFitMode('actual')
+    })
+
+    // Rotated visual box is 3000x4000 in an 800x600 stage: maxPanY = 1700.
+    // The unrotated box would clamp at 1200 — the assertion proves the clamp
+    // reads the effective dimensions.
+    result.current.onPointerDown(pointer({ currentTarget: stage, pointerType: 'mouse', clientX: 400, clientY: 300 }))
+    result.current.onPointerMove(pointer({ currentTarget: stage, pointerType: 'mouse', clientX: 400, clientY: 2200 }))
+    rafCallbacks.shift()?.(16)
+    expect(img.style.transform).toBe('translate(0px, 1700px) rotate(90deg)')
+
+    vi.unstubAllGlobals()
+  })
+})
+
+describe('Viewer rotated geometry (Part 2.2)', () => {
+  const sampleImage: ImageItem = {
+    path: '/photos/DSC01234.JPG',
+    name: 'DSC01234.JPG',
+    size: 4_194_304,
+    modifiedTime: 1704067200000,
+    width: 4000,
+    height: 3000,
+    resolution: 12_000_000,
+    mimeType: 'image/jpeg',
+    isAnimated: false,
+  }
+
+  const ORIGINAL_INNER_WIDTH = window.innerWidth
+  const ORIGINAL_INNER_HEIGHT = window.innerHeight
+
+  beforeAll(() => {
+    // The Viewer's stage mock reports clientWidth 0 in happy-dom, so
+    // getRenderedImageSize falls back to the window dimensions — pin them.
+    Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 768, configurable: true })
+  })
+
+  afterAll(() => {
+    Object.defineProperty(window, 'innerWidth', { value: ORIGINAL_INNER_WIDTH, configurable: true })
+    Object.defineProperty(window, 'innerHeight', { value: ORIGINAL_INNER_HEIGHT, configurable: true })
+  })
+
+  function renderViewer(overrides: {
+    fitMode?: FitMode
+    customZoomPercent?: number
+    rotation?: RotationDegrees
+    onRotate?: (direction: 'cw' | 'ccw') => void
+    isPictureMode?: boolean
+    picturePan?: { x: number; y: number }
+  } = {}) {
+    return render(
+      <Viewer
+        selectedImage={sampleImage}
+        fitMode={overrides.fitMode ?? 'fit-screen'}
+        customZoomPercent={overrides.customZoomPercent ?? 100}
+        isPictureMode={overrides.isPictureMode ?? false}
+        picturePan={overrides.picturePan ?? { x: 0, y: 0 }}
+        naturalImageSize={{ width: 4000, height: 3000 }}
+        isImageLoading={false}
+        imageLoadError={false}
+        isSlideshowPlaying={false}
+        slideshowTransition="none"
+        slideshowTransitionMs={400}
+        navigationDirection={1}
+        onDoubleClick={() => {}}
+        onPointerDown={() => {}}
+        onPointerMove={() => {}}
+        onPointerUp={() => {}}
+        onPointerCancel={() => {}}
+        onImageLoad={() => {}}
+        onImageError={() => {}}
+        viewerStageRef={{ current: null }}
+        viewerImageRef={{ current: null }}
+        rotation={overrides.rotation}
+        onRotate={overrides.onRotate}
+      />,
+    )
+  }
+
+  function geometry(container: HTMLElement) {
+    const canvas = container.querySelector('.viewer-canvas') as HTMLElement
+    const img = container.querySelector('.viewer-image') as HTMLImageElement
+    return { canvas, img }
+  }
+
+  it('fit-screen at 90° sizes the canvas to the rotated visual box and swaps the img axes', () => {
+    const { container } = renderViewer({ rotation: 90 })
+    const { canvas, img } = geometry(container)
+    // eff 3000x4000 in 1024x768: scale = min(1024/3000, 768/4000) = 0.192 →
+    // visual 576x768; the unrotated img box is 768x576.
+    expect(canvas.style.width).toBe('576px')
+    expect(canvas.style.height).toBe('768px')
+    expect(canvas.style.display).toBe('flex')
+    expect(canvas.style.alignItems).toBe('center')
+    expect(canvas.style.justifyContent).toBe('center')
+    expect(canvas.style.overflow).toBe('visible')
+    expect(img.style.width).toBe('768px')
+    expect(img.style.height).toBe('576px')
+    expect(img.style.transform).toBe('rotate(90deg)')
+  })
+
+  it('actual at 90° renders the natural pixel box inside the rotated canvas', () => {
+    const { container } = renderViewer({ fitMode: 'actual', rotation: 90 })
+    const { canvas, img } = geometry(container)
+    expect(canvas.style.width).toBe('3000px')
+    expect(canvas.style.height).toBe('4000px')
+    expect(img.style.width).toBe('4000px')
+    expect(img.style.height).toBe('3000px')
+    expect(img.style.transform).toBe('rotate(90deg)')
+  })
+
+  it('custom zoom at 90° scales the unrotated box by zoom/100', () => {
+    const { container } = renderViewer({ fitMode: 'custom', customZoomPercent: 50, rotation: 90 })
+    const { canvas, img } = geometry(container)
+    expect(canvas.style.width).toBe('1500px')
+    expect(canvas.style.height).toBe('2000px')
+    expect(img.style.width).toBe('2000px')
+    expect(img.style.height).toBe('1500px')
+  })
+
+  it('fit-width at 90° fills the stage width with the rotated box', () => {
+    const { container } = renderViewer({ fitMode: 'fit-width', rotation: 90 })
+    const { canvas, img } = geometry(container)
+    // scale = 1024/3000; visual 1024 x 1365.33 → 1365; img box 1365x1024.
+    expect(canvas.style.width).toBe('1024px')
+    expect(canvas.style.height).toBe('1365px')
+    expect(img.style.width).toBe('1365px')
+    expect(img.style.height).toBe('1024px')
+  })
+
+  it('fit-height at 270° fills the stage height with the rotated box', () => {
+    const { container } = renderViewer({ fitMode: 'fit-height', rotation: 270 })
+    const { canvas, img } = geometry(container)
+    // scale = 768/4000 = 0.192; visual 576x768; img box 768x576.
+    expect(canvas.style.width).toBe('576px')
+    expect(canvas.style.height).toBe('768px')
+    expect(img.style.width).toBe('768px')
+    expect(img.style.height).toBe('576px')
+    expect(img.style.transform).toBe('rotate(270deg)')
+  })
+
+  it('picture mode at 90° keeps the full-stage canvas and appends rotate to the pan', () => {
+    const { container } = renderViewer({ rotation: 90, isPictureMode: true, picturePan: { x: 12, y: -8 } })
+    const { canvas, img } = geometry(container)
+    // Picture mode is edge-to-edge: the canvas keeps its 100% layout, the img
+    // carries the pixel box plus translate+rotate.
+    expect(canvas.getAttribute('style')).toBeNull()
+    expect(img.style.width).toBe('768px')
+    expect(img.style.height).toBe('576px')
+    expect(img.style.transform).toBe('translate(12px, -8px) rotate(90deg)')
+  })
+
+  it('rotation 0 leaves the canvas and img layout untouched', () => {
+    const { container } = renderViewer({ rotation: 0 })
+    const { canvas, img } = geometry(container)
+    expect(canvas.getAttribute('style')).toBeNull()
+    expect(img.getAttribute('style')).toBeNull()
+  })
+
+  it('shows the quiet rotate button with active accent and tooltip when rotated', () => {
+    const onRotate = vi.fn()
+    const { container } = renderViewer({ rotation: 90, onRotate })
+    const button = container.querySelector('.viewer-info-btn[title="Rotated 90° — click to rotate (R)"]')
+    expect(button).not.toBeNull()
+    expect(button?.classList.contains('viewer-info-btn-active')).toBe(true)
+    fireEvent.click(button as Element)
+    expect(onRotate).toHaveBeenCalledWith('cw')
+  })
+
+  it('shows the idle rotate button tooltip at rotation 0', () => {
+    const onRotate = vi.fn()
+    const { container } = renderViewer({ rotation: 0, onRotate })
+    const button = container.querySelector('.viewer-info-btn[title="Rotate 90° (R)"]')
+    expect(button).not.toBeNull()
+    expect(button?.classList.contains('viewer-info-btn-active')).toBe(false)
+    fireEvent.click(button as Element)
+    expect(onRotate).toHaveBeenCalledWith('cw')
   })
 })
