@@ -71,9 +71,6 @@ beforeAll(async () => {
   staticDir = makeStaticDir()
   configureCacheRuntime({ getCacheRootDir: () => cacheDir })
   server = createDarkframeServer({ root, rootLabel: 'Photos', staticDir, version: '9.9.9-test' })
-  // TEMPORARY diagnostic: the runner's tmpdir spelling vs the realpath the
-  // sandbox compares against.
-  console.log('PB_ROOT_PROBE', JSON.stringify({ raw: root, resolved: fs.realpathSync(root) }))
   const port = await server.listen(0, '127.0.0.1')
   baseUrl = `http://127.0.0.1:${port}`
 })

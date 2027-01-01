@@ -109,7 +109,10 @@ export function createPathSandbox(realRoot: string): PathSandbox {
     const candidate = segments.length === 0 ? root : path.join(root, ...segments)
     let resolved: string
     try {
-      resolved = await fs.realpath(candidate)
+      // realpathSync, not the async realpath: Windows reports 8.3 short names
+      // for temp dirs, and the async form expands them to the long spelling —
+      // a mismatch would make every inside-root path look like an escape.
+      resolved = fs.realpathSync(candidate)
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
       if (code !== 'ENOENT') {
@@ -121,7 +124,7 @@ export function createPathSandbox(realRoot: string): PathSandbox {
       // Creation target (_tags.json): validate the containing directory.
       let parent: string
       try {
-        parent = await fs.realpath(path.dirname(candidate))
+        parent = fs.realpathSync(path.dirname(candidate))
       } catch (parentError) {
         if ((parentError as NodeJS.ErrnoException).code === 'ENOENT') {
           throw new SandboxError(404, 'not-found', `No such file or directory: ${input}`)
