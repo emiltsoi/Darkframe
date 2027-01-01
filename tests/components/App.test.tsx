@@ -2104,9 +2104,14 @@ describe('App composition', () => {
     render(<App />)
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
     await enterCompare()
-    const main = document.querySelector('.content-grid') as HTMLElement
-    expect(main.classList.contains('content-grid-sidebar-collapsed')).toBe(true)
-    expect(screen.queryByRole('complementary', { name: 'Image thumbnail list' })).toBeNull()
+    // The sidebar-collapse class lands on the state flip after enterCompare
+    // resolves; a slow coverage runner needs the assertions waited, not
+    // asserted synchronously.
+    await waitFor(() => {
+      const main = document.querySelector('.content-grid') as HTMLElement
+      expect(main.classList.contains('content-grid-sidebar-collapsed')).toBe(true)
+      expect(screen.queryByRole('complementary', { name: 'Image thumbnail list' })).toBeNull()
+    }, { timeout: 3000 })
   })
 
   it('the Toolbar Compare button enters and exits Compare', async () => {
