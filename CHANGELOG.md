@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2027-01-01
+
+Side-by-side compare mode.
+
+### Added
+- **Compare Mode (`C`)**: a third view mode comparing any two photos from the
+  loaded folder side by side — Left as the benchmark, Right as the candidate.
+  Enter from `C`, the toolbar Compare button, or the Batch Bar; exit with `C`
+  or `Esc` back to where you came from, `Enter` into Loupe, `G` into Grid.
+- **Synchronized zoom & pan**: double-click anchors both panes to 100% on the
+  clicked point; drag and Ctrl+wheel move both panes through one rAF-coalesced
+  direct DOM transform write. The Sync Lock (`L`) flips between `Synced` and
+  `Independent`; re-locking preserves the relative offset created while
+  unlocked.
+- **Culling loop**: `←`/`→` step the active pane skipping the opposite, `Tab`
+  flips panes, `X` swaps, `Del` trashes the active pane and advances, `F2`
+  renames in place, `T`/`I`/`Ctrl+C` track the active pane, and Sharpen is
+  shared across both panes.
+- **Per-pane chrome**: slim compare header (sync pill, swap, zoom controls,
+  Done), 50/50 split with divider, A/B corner badges and active top bar, and
+  compact footer strips with position, filename, resolution, size, and
+  clickable tag chips.
+- Each pane hot-swaps the 2560px preview for the full original when zoomed,
+  holding the previous frame until the new one loads.
+
 ## [2.0.1] - 2027-01-01
 
 Grid view width fix.

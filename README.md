@@ -1,6 +1,6 @@
 # Darkframe
 
-![Version](https://img.shields.io/badge/version-2.0.1-blue)
+![Version](https://img.shields.io/badge/version-2.1.0-blue)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 Darkframe is a fast desktop image viewer built with Electron, React, TypeScript, and Vite. It is designed for quick browsing of large local folders and Windows network shares, with disk-cached previews, background warming, thumbnail navigation, fullscreen viewing, and precise zoom/pan control.
@@ -72,6 +72,7 @@ Grab the latest installer from [GitHub Releases](https://github.com/emiltsoi/Dar
 - Ctrl+wheel zoom anchored to the cursor, true double-click zoom-at-cursor, pinch zoom (coalesced to one commit per frame), hover-revealed prev/next edge chevrons (always visible on touch), horizontal swipe navigation when the image fits, wheel/Shift+wheel panning while zoomed, unified mouse and touch drag panning with edge clamping
 - Zooming into detail hot-swaps the preview for the full original without blanking the viewer
 - Sharpen toggle (`S`) and a strength slider (toolbar popover, `0–200%`) sharpen the main canvas with a GPU convolution filter — no re-encode, strength persisted across restarts
+- Side-by-side compare mode (`C`): two photos from the folder in a 50/50 split with synchronized zoom/pan, a toggleable Sync Lock, preview→original hot-swap per pane, and a keyboard culling loop (`←`/`→`, `Tab`, `X`, `Del`, `F2`)
 - Slideshow with configurable interval, order (forward/reverse/shuffle), direction-aware transitions (crossfade/slide), an on-screen state indicator, and cursor auto-hide
 - On-demand **Photo Info (`I`)** drawer displaying EXIF camera, lens, focal length, aperture, shutter speed, ISO, exposure bias, date taken, color profile, and file details
 - Viewer status bar with persistent position counter (`1 / N`) even when the sidebar is collapsed
