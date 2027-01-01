@@ -1,6 +1,6 @@
 # Darkframe
 
-![Version](https://img.shields.io/badge/version-3.1.0-blue)
+![Version](https://img.shields.io/badge/version-3.2.0-blue)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 Darkframe is a fast desktop image viewer built with Electron, React, TypeScript, and Vite. It is designed for quick browsing of large local folders and Windows network shares, with disk-cached previews, background warming, thumbnail navigation, fullscreen viewing, and precise zoom/pan control.
@@ -80,6 +80,7 @@ favorites, search, slideshow, and download — no remote delete or rename.
 - Resizable, collapsible thumbnail sidebar with virtualization, quick filename filtering (`/`), sidebar-focused typeahead, arrow-key list navigation, auto-scroll to selection, and live metadata streaming
 - Multi-select in the filmstrip (Ctrl/Cmd-click toggles, Shift-click ranges) with a batch bar: copy, add tags to the folder's `_tags.json`, rename as a sequence (`name (1..N).ext`), and batch Move to Trash with confirmation
 - Breadcrumb navigation in the path bar: up-one-level button and clickable folder segments
+- Inline subfolder navigation in Grid View: a scrollable subfolder strip above the contact sheet, tappable folder cards on photo-less folders, and touch single-tap drill-in in the folder browser
 - Path bar suggestions filter recent folders while you type, with arrow-key selection
 - Cancel in-flight folder loads from the sidebar header; the session on screen is never destroyed by a failed or cancelled load
 - Recent folders in the File menu, path bar history popover, and empty state

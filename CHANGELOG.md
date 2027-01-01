@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.0] - 2027-01-01
+
+iPhone Duo Safari fixes and inline Grid subfolders.
+
+### Added
+- **Inline subfolder navigation in Grid View**: a horizontally scrollable
+  subfolder strip between the header and the scroll container (outside the
+  virtualization math), tappable folder cards on photo-less folders with an
+  Up-one-level pill, and touch single-tap drill-in in the Folder Browser.
+- **`supportsSvgSharpen` capability gate**: Sharpen hides cleanly on WebKit
+  (iOS/iPadOS/macOS Safari), where the `feConvolveMatrix` filter renders solid
+  black; a persisted `sharpen = true` can never apply on those browsers.
+
+### Fixed
+- The `...` More popover: flat darkroom menu rows inside sections, internal
+  scrolling within safe-area bounds, and the toolbar stacked above the viewer
+  chevrons so the popover is never painted over.
+- Coarse-pointer touch targets no longer overflow the path bar on folded
+  phones; path-bar buttons sit centered at 32px inside a 38px bar.
+- The unfolded portrait (`769–1100px`) toolbar aligns to two clean rows with
+  no orphan separator, while the folded phone stays a single row.
+
 ## [3.1.0] - 2027-01-01
 
 Mobile, tablet, and iPhone Duo Safari optimization.
