@@ -14,6 +14,7 @@ import {
   Minus,
   Plus,
   RotateCw,
+  Star,
   Tag,
 } from 'lucide-react'
 import { formatFileSize, formatResolution, formatDate } from '../utils/format'
@@ -80,6 +81,10 @@ interface ViewerProps {
   // handler the info-bar button calls; Viewer only renders the transform.
   rotation?: RotationDegrees
   onRotate?: (direction: 'cw' | 'ccw') => void
+  // Favorites (docs/FAVORITES-DESIGN.md §5): the info-bar Star button toggles
+  // the selected image; App owns the state and the Shift+F handler.
+  isFavorite?: boolean
+  onToggleFavorite?: () => void
 }
 
 function getFolderName(dirPath: string): string {
@@ -160,6 +165,8 @@ function Viewer({
   onStartFileDrag,
   rotation = 0,
   onRotate,
+  isFavorite = false,
+  onToggleFavorite,
 }: ViewerProps) {
   // Track the stage size via ResizeObserver so render-time style computation
   // never has to read layout off a DOM ref mid-render.
@@ -757,6 +764,23 @@ function Viewer({
               )
             ))}
           </div>
+        ) : null}
+        {onToggleFavorite ? (
+          <button
+            type="button"
+            className={`viewer-info-btn${isFavorite ? ' viewer-info-btn-favorite' : ''}`}
+            aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+            aria-pressed={isFavorite}
+            title="Favorite (Shift+F)"
+            onClick={onToggleFavorite}
+          >
+            <Star
+              size={14}
+              strokeWidth={1.75}
+              fill={isFavorite ? 'currentColor' : 'none'}
+              aria-hidden="true"
+            />
+          </button>
         ) : null}
         {onEditTags ? (
           <button

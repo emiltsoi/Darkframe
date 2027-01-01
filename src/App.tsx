@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
-import { Copy, FolderOpen, Info, Link2, Pause, Pencil, Play, RotateCcw, RotateCw, Tag, Trash2 } from 'lucide-react'
+import { Copy, FolderOpen, Info, Link2, Pause, Pencil, Play, RotateCcw, RotateCw, Star, Tag, Trash2 } from 'lucide-react'
 import type { ExifMetadata, ImageItem, SortDirection, SortField, SlideshowConfig } from './types'
 import TitleBar from './components/TitleBar'
 import Toolbar from './components/Toolbar'
@@ -31,6 +31,7 @@ import { rotateClockwise, rotateCounterClockwise, type RotationDegrees } from '.
 import { normalizeSlideshowConfig } from './utils/slideshow'
 import { shouldIgnoreKeyEvent } from './utils/keyboard'
 import { getDisplaySelectedIndex } from './utils/image'
+import { isImageFavorite } from './utils/tags'
 import { buildSortedOrderCache, reuseCachedSortOrder, sortImages, type SortedOrderCache } from './utils/sort'
 import {
   DEFAULT_SHARPEN_STRENGTH,
@@ -239,6 +240,10 @@ export default function App() {
   const [isSlideshowConfigOpen, setIsSlideshowConfigOpen] = useState(false)
   const [selectedTags, setSelectedTags] = useState<Set<string>>(new Set())
   const [tagFilterMode, setTagFilterMode] = useState<TagFilterMode>('and')
+  // Favorites-only filter (design doc §4.1): user intent like selectedTags and
+  // filenameQuery — survives same-folder reloads, resets when a genuinely
+  // different folder opens (see the onLoaded rule below).
+  const [favoritesOnly, setFavoritesOnly] = useState(false)
   const [isTagFilterOpen, setIsTagFilterOpen] = useState(false)
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set())
   const [anchorPath, setAnchorPath] = useState<string | null>(null)
@@ -304,6 +309,7 @@ export default function App() {
       if (loadedPath !== lastLoadedPathRef.current) {
         setSelectedTags(new Set())
         setFilenameQuery('')
+        setFavoritesOnly(false)
       }
       lastLoadedPathRef.current = loadedPath
       setRecentFolders((prev) => {
@@ -506,12 +512,53 @@ export default function App() {
     return counts
   }, [images, tagSetByKey])
 
+  // Live folder favorites stats (design doc §4.1): favoriteCount drives the
+  // Toolbar Star filter badge, favoriteNames drives the Sidebar/GridView star
+  // badges. Both derive from [images, tagIndex] only — zoom, pan, sharpen, and
+  // navigation never recompute them.
+  const favoriteCount = useMemo(() => {
+    let count = 0
+    for (const image of images) {
+      if (isImageFavorite(tagIndex?.images, image.name)) {
+        count += 1
+      }
+    }
+    return count
+  }, [images, tagIndex])
+
+  const favoriteNames = useMemo(() => {
+    const names = new Set<string>()
+    if (!tagIndex) {
+      return names
+    }
+    for (const image of images) {
+      if (isImageFavorite(tagIndex.images, image.name)) {
+        names.add(image.name)
+      }
+    }
+    return names
+  }, [images, tagIndex])
+
+  // Truthful "does this folder have tags" signal (design doc §4.1): the
+  // Toolbar's Tag Filter button and the Shift+T toast must not claim tags just
+  // because _tags.json exists — starring one photo in an untagged folder
+  // creates the file with zero tags, and an empty filter icon would be a lie.
+  const hasAnyTags = useMemo(() => {
+    if (!tagIndex) {
+      return false
+    }
+    const curated =
+      tagIndex.curatedTags ??
+      [...new Set(Object.values(tagIndex.images).flatMap((entry) => entry.tags))]
+    return curated.length > 0 || Object.values(tagIndex.images).some((entry) => entry.tags.length > 0)
+  }, [tagIndex])
+
   const filteredImages = useMemo(() => {
     const normalizedFilenameQuery = deferredFilenameQuery.trim().toLowerCase()
     const isUntaggedMode = tagFilterMode === 'untagged'
     const hasTagFilter = Boolean(tagSetByKey && selectedTags.size > 0)
 
-    if (!normalizedFilenameQuery && !hasTagFilter && !isUntaggedMode) {
+    if (!normalizedFilenameQuery && !hasTagFilter && !isUntaggedMode && !favoritesOnly) {
       return sortedImages
     }
 
@@ -519,6 +566,14 @@ export default function App() {
     const lowercasedNames = normalizedFilenameQuery ? getLowercasedNames(sortedImages) : null
 
     return sortedImages.filter((image, index) => {
+      // favoritesOnly applies orthogonally alongside every other filter (doc
+      // §4.1): starred-but-untagged photos carry entry.tags = [], so
+      // favoritesOnly + Untagged cleanly surfaces starred winners that have
+      // not been tagged yet.
+      if (favoritesOnly && !isImageFavorite(tagIndex?.images, image.name)) {
+        return false
+      }
+
       if (normalizedFilenameQuery && lowercasedNames && !lowercasedNames[index].includes(normalizedFilenameQuery)) {
         return false
       }
@@ -543,7 +598,7 @@ export default function App() {
       }
       return selectedTagsArray.some((tag) => tagSet.has(tag))
     })
-  }, [sortedImages, tagSetByKey, selectedTags, tagFilterMode, deferredFilenameQuery])
+  }, [sortedImages, tagSetByKey, selectedTags, tagFilterMode, deferredFilenameQuery, favoritesOnly, tagIndex])
 
   const displaySelectedIndex = useMemo(
     () => getDisplaySelectedIndex(filteredImages, selectedImage?.path),
@@ -627,6 +682,18 @@ export default function App() {
         : -1
     )
   }, [filteredImages, selectedImage, images, setSelectedIndex])
+
+  // The empty-state card's Clear filters can race the deferred filename
+  // query: the input clears synchronously while the filter chain still sees
+  // the stale query, so the list looks empty for one render and the
+  // selection-drop effect above strands the selection at -1 again. Once
+  // every filter is truly off and the list is back, restore the first image.
+  useEffect(() => {
+    if (selectedIndex >= 0) return
+    if (filteredImages.length === 0) return
+    if (filenameQuery || selectedTags.size > 0 || tagFilterMode !== 'and' || favoritesOnly) return
+    setSelectedIndex(0)
+  }, [selectedIndex, filteredImages, filenameQuery, selectedTags, tagFilterMode, favoritesOnly, setSelectedIndex])
 
   const { selectFilteredIndex, goToPreviousImage, goToNextImage, directionRef: navigationDirectionRef } = useImageNavigation(
     images,
@@ -1092,6 +1159,11 @@ export default function App() {
     [filteredImages, selectedPaths],
   )
 
+  // Batch Bar label rule (design doc §3): 'Unfavorite' only when every selected
+  // image is already favorited.
+  const allSelectedFavorited =
+    selectedImages.length > 0 && selectedImages.every((image) => favoriteNames.has(image.name))
+
   const handleBatchCopy = useCallback(async () => {
     const anchor = selectedImages.find((img) => img.path === anchorPath) ?? selectedImages[0]
     if (!anchor) return
@@ -1164,26 +1236,83 @@ export default function App() {
 
   // Instant-save: apply the returned index straight into state — no
   // loadDirectory() rescan, so preview/thumbnail caches, scroll position, and
-  // selection are completely untouched.
+  // selection are completely untouched. Resolves true when the write landed so
+  // callers (the favorites toggles) can narrate success.
   const handleUpdateTags = useCallback(
-    async (payload: { names: string[]; add?: string[]; remove?: string[] }) => {
+    async (payload: { names: string[]; add?: string[]; remove?: string[]; favorite?: boolean }): Promise<boolean> => {
       if (!loadedDirectoryPath) {
-        return
+        return false
       }
       const updateTags = api?.updateTags
       if (!updateTags) {
         showToast('Could not update tags')
-        return
+        return false
       }
       const result = await updateTags(loadedDirectoryPath, payload)
       if (result.ok) {
         setTagIndex(result.index)
+        return true
       } else {
         showToast(result.message || 'Could not update tags')
+        return false
       }
     },
     [api, loadedDirectoryPath, setTagIndex, showToast],
   )
+
+  // Favorites toggle (design doc §3/§6): the multi-select rule — when EVERY
+  // target is already favorited, clear all; otherwise star all. Routed through
+  // the existing tags:update path with the result applied straight into
+  // tagIndex: zero folder rescan, zero cache churn. Immersive modes hide the
+  // chrome, so confirm the toggle with a toast.
+  const handleToggleFavorite = useCallback(
+    async (targets: ImageItem[]) => {
+      if (targets.length === 0) {
+        return
+      }
+      const allFavorited = targets.every((image) => isImageFavorite(tagIndex?.images, image.name))
+      const favorite = !allFavorited
+      const ok = await handleUpdateTags({
+        names: targets.map((image) => image.name),
+        favorite,
+      })
+      if (!ok || !(isFullscreen || isPictureMode)) {
+        return
+      }
+      if (targets.length === 1) {
+        showToast(favorite ? 'Added to favorites' : 'Removed from favorites')
+      } else {
+        showToast(favorite ? `Favorited ${targets.length} images` : `Unfavorited ${targets.length} images`)
+      }
+    },
+    [handleUpdateTags, tagIndex, isFullscreen, isPictureMode, showToast],
+  )
+
+  // Compare pane star (design doc §3/§5): toggles the ACTIVE pane's image.
+  // Declared after handleToggleFavorite so its dep array does not read the
+  // binding before initialization; ref-backed body keeps it stable for
+  // memo(CompareView).
+  const handleComparePaneFavorite = useCallback((side: 'left' | 'right') => {
+    const path = side === 'left' ? compareLeftPathRef.current : compareRightPathRef.current
+    const image = path ? filteredImagesRef.current.find((img) => img.path === path) : undefined
+    if (image) {
+      void handleToggleFavorite([image])
+    }
+  }, [handleToggleFavorite])
+
+  const handleToggleFavoritesOnly = useCallback(() => {
+    setFavoritesOnly((prev) => !prev)
+  }, [])
+
+  // Viewer info-bar star: toggles the selected image (single target; the
+  // multi-select rule lives on Shift+F and the Batch Bar). Ref-backed so
+  // memo(Viewer) keeps hitting.
+  const handleViewerToggleFavorite = useCallback(() => {
+    const image = imagesListRef.current[selectedIndexRef.current]
+    if (image) {
+      void handleToggleFavorite([image])
+    }
+  }, [handleToggleFavorite])
 
   // Viewer info-bar entry point: open the editor for the active selection —
   // the whole multi-selection when 2+ images are selected, else the viewed
@@ -1292,6 +1421,21 @@ export default function App() {
           }
         },
       },
+      {
+        id: 'toggle-favorite',
+        label: isImageFavorite(tagIndex?.images, img.name) ? 'Remove Favorite' : 'Favorite',
+        shortcut: 'Shift+F',
+        icon: <Star size={14} />,
+        onSelect: () => {
+          // Same targeting rule as Edit tags…: the clicked image, or the whole
+          // multi-selection when the clicked image is part of it.
+          if (selectedPaths.size > 1 && selectedPaths.has(img.path)) {
+            void handleToggleFavorite(selectedImages)
+          } else {
+            void handleToggleFavorite([img])
+          }
+        },
+      },
       { type: 'separator' },
       {
         id: 'rename',
@@ -1311,7 +1455,7 @@ export default function App() {
         },
       },
     ]
-  }, [contextMenu, handleCopyImage, handleCopyPath, handleRevealInExplorer, handleRotate, handleTrashImage, handleTrashCompareImage, viewMode, setIsExifOpen, handleOpenTagEditor, selectedPaths, selectedImages])
+  }, [contextMenu, handleCopyImage, handleCopyPath, handleRevealInExplorer, handleRotate, handleTrashImage, handleTrashCompareImage, viewMode, setIsExifOpen, handleOpenTagEditor, selectedPaths, selectedImages, tagIndex, handleToggleFavorite])
 
   const handleShowHelp = useCallback(() => setIsHelpOpen(true), [])
   const handleShowSlideshowConfig = useCallback(() => setIsSlideshowConfigOpen(true), [])
@@ -1375,7 +1519,12 @@ export default function App() {
     setSelectedTags(new Set())
     setFilenameQuery('')
     setTagFilterMode('and')
-  }, [])
+    setFavoritesOnly(false)
+    // A filter that emptied the list dropped the selection to -1 (the
+    // empty-state card owns the screen); clearing the filters restores the
+    // first image so the viewer never strands on the card.
+    setSelectedIndex((current) => (current < 0 ? 0 : current))
+  }, [setSelectedIndex])
   const handleTagToggle = useCallback((tag: string) => {
     setSelectedTags((prev) => {
       const next = new Set(prev)
@@ -1598,7 +1747,7 @@ export default function App() {
         if (key === 't') {
           event.preventDefault()
           if (event.shiftKey) {
-            if (tagIndex === null) {
+            if (!hasAnyTags) {
               showToast('No tags in this folder yet — press T to add tags')
             } else {
               setIsTagFilterOpen(true)
@@ -1618,7 +1767,16 @@ export default function App() {
         }
         if (key === 'f') {
           event.preventDefault()
-          void handleToggleFullscreen()
+          if (event.shiftKey) {
+            // Shift+F favorites the ACTIVE pane's image (design doc §3);
+            // unshifted F stays Toggle Fullscreen.
+            const activeImage = compareActiveSide === 'left' ? compareLeftImage : compareRightImage
+            if (activeImage) {
+              void handleToggleFavorite([activeImage])
+            }
+          } else {
+            void handleToggleFullscreen()
+          }
           return
         }
         if (key === 'p') {
@@ -1878,7 +2036,7 @@ export default function App() {
         // must be branched explicitly here.
         if (event.shiftKey) {
           event.preventDefault()
-          if (tagIndex === null) {
+          if (!hasAnyTags) {
             // Nothing to filter yet. Opening the empty modal would leave its
             // focused search box swallowing the very T the toast tells the
             // user to press, so toast only.
@@ -1900,7 +2058,24 @@ export default function App() {
       }
       if (key === 'f') {
         event.preventDefault()
-        void handleToggleFullscreen()
+        if (event.shiftKey) {
+          // Shift+F: favorite the multi-selection when it holds 2+ images,
+          // else the active image. Grid View lands in this same branch — its
+          // typeahead ignores Shift (and 'f' owns a binding key), so nothing
+          // swallows the combo before here. Unshifted F stays fullscreen.
+          const paths = selectedPathsRef.current
+          const targets =
+            paths.size > 1
+              ? filteredImagesRef.current.filter((img) => paths.has(img.path))
+              : selectedImage
+                ? [selectedImage]
+                : []
+          if (targets.length > 0) {
+            void handleToggleFavorite(targets)
+          }
+        } else {
+          void handleToggleFullscreen()
+        }
       } else if (key === 'c') {
         // C enters Compare from Loupe or Grid (Compare itself owns C as exit).
         event.preventDefault()
@@ -2255,7 +2430,10 @@ export default function App() {
         onTogglePictureMode={handleTogglePictureMode}
         onShowHelp={handleShowHelp}
         onShowSlideshowConfig={handleShowSlideshowConfig}
-        hasTagIndex={tagIndex !== null}
+        hasTagIndex={hasAnyTags}
+        favoriteCount={favoriteCount}
+        favoritesOnly={favoritesOnly}
+        onToggleFavoritesOnly={handleToggleFavoritesOnly}
         activeTagCount={selectedTags.size}
         isUntaggedFilter={tagFilterMode === 'untagged'}
         onShowTagFilter={handleShowTagFilter}
@@ -2293,6 +2471,7 @@ export default function App() {
           onCancelLoad={cancelLoad}
           isHidden={isPictureMode || isSidebarCollapsed || viewMode !== 'loupe'}
           tagIndex={tagIndex}
+          favoriteNames={favoriteNames}
           searchQuery={filenameQuery}
           onSearchQueryChange={setFilenameQuery}
           searchInputRef={sidebarSearchRef}
@@ -2315,12 +2494,15 @@ export default function App() {
               isSharpened={isSharpened}
               tagIndex={tagIndex}
               selectedTags={selectedTags}
+              leftIsFavorite={compareLeftImage ? favoriteNames.has(compareLeftImage.name) : false}
+              rightIsFavorite={compareRightImage ? favoriteNames.has(compareRightImage.name) : false}
               onToggleSync={handleToggleCompareSync}
               onSwap={handleCompareSwap}
               onFocusSide={handleFocusCompareSide}
               onExit={handleExitCompare}
               onPaneContextMenu={handleComparePaneContextMenu}
               onTagClick={handleTagToggle}
+              onToggleFavorite={handleComparePaneFavorite}
             />
           ) : viewMode === 'grid' ? (
             <GridView
@@ -2328,6 +2510,7 @@ export default function App() {
               selectedIndex={displaySelectedIndex}
               selectedPaths={selectedPaths}
               tagIndex={tagIndex}
+              favoriteNames={favoriteNames}
               density={gridDensity}
               searchQuery={filenameQuery}
               onSearchQueryChange={setFilenameQuery}
@@ -2343,7 +2526,7 @@ export default function App() {
               onLayoutChange={handleLayoutChange}
               onCancelLoad={cancelLoad}
               totalImageCount={images.length}
-              hasActiveFilters={Boolean(filenameQuery.trim() || selectedTags.size > 0 || tagFilterMode === 'untagged')}
+              hasActiveFilters={Boolean(filenameQuery.trim() || selectedTags.size > 0 || tagFilterMode === 'untagged' || favoritesOnly)}
             />
           ) : (
           <Viewer
@@ -2371,6 +2554,8 @@ export default function App() {
             viewerStageRef={viewerStageRef}
             viewerImageRef={viewerImageRef}
             tagIndex={tagIndex}
+            isFavorite={selectedImage ? favoriteNames.has(selectedImage.name) : false}
+            onToggleFavorite={handleViewerToggleFavorite}
             emptyState={emptyStateReason}
             onClearFilters={handleClearFilters}
             onBrowseFolder={handleBrowse}
@@ -2457,6 +2642,15 @@ export default function App() {
           ) : null}
           <button type="button" className="batch-bar-btn" onClick={handleBatchCopy}>
             Copy
+          </button>
+          <button
+            type="button"
+            className="batch-bar-btn"
+            onClick={() => {
+              void handleToggleFavorite(selectedImages)
+            }}
+          >
+            {allSelectedFavorited ? 'Unfavorite' : 'Favorite'}
           </button>
           <button type="button" className="batch-bar-btn" onClick={handleBatchBarAddTags}>
             Add tags…

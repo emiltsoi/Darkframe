@@ -22,6 +22,7 @@ import {
   PanelLeftOpen,
   RefreshCw,
   SlidersHorizontal,
+  Star,
   Tags,
 } from 'lucide-react'
 import type { SortField, SortDirection, FitMode } from '../types'
@@ -95,6 +96,11 @@ interface ToolbarProps {
    *  button is disabled without it. */
   canCompare?: boolean
   onToggleCompare?: () => void
+  /** Favorites filter (docs/FAVORITES-DESIGN.md §4.1). The quiet Star button
+   *  renders only while the folder has favorites or the filter is active. */
+  favoriteCount?: number
+  favoritesOnly?: boolean
+  onToggleFavoritesOnly?: () => void
 }
 
 function getFolderName(dirPath: string): string {
@@ -215,6 +221,9 @@ function Toolbar({
   onToggleViewMode = () => {},
   canCompare = false,
   onToggleCompare = () => {},
+  favoriteCount = 0,
+  favoritesOnly = false,
+  onToggleFavoritesOnly = () => {},
 }: ToolbarProps) {
   const [isRecentOpen, setIsRecentOpen] = useState(false)
   const pathBarRef = useRef<HTMLDivElement>(null)
@@ -478,6 +487,13 @@ function Toolbar({
   }
 
   const sortDirectionLabel = `Sorted ${sortDirection === 'asc' ? 'ascending' : 'descending'} — click to reverse`
+
+  // The Star filter stays mounted while favoritesOnly is active even at zero
+  // favorites, so the user can always click it off again.
+  const showFavoritesFilter = favoriteCount > 0 || favoritesOnly
+  const favoritesTooltip = favoritesOnly
+    ? `Showing favorites (${favoriteCount})`
+    : `Filter favorites (${favoriteCount})`
 
   return (
     <header className="toolbar">
@@ -842,6 +858,24 @@ function Toolbar({
             {activeTagCount > 0 ? <span className="toolbar-badge">{activeTagCount}</span> : null}
           </button>
         ) : null}
+        {showFavoritesFilter ? (
+          <button
+            type="button"
+            className={`toolbar-button toolbar-button-secondary toolbar-icon-button toolbar-favorites-button${favoritesOnly ? ' toolbar-button-active' : ''}`}
+            onClick={onToggleFavoritesOnly}
+            aria-label={favoritesTooltip}
+            aria-pressed={favoritesOnly}
+            title={favoritesTooltip}
+          >
+            <Star
+              size={16}
+              strokeWidth={1.75}
+              fill={favoritesOnly ? 'currentColor' : 'none'}
+              aria-hidden="true"
+            />
+            {favoriteCount > 0 ? <span className="toolbar-badge">{favoriteCount}</span> : null}
+          </button>
+        ) : null}
         {onToggleExif ? (
           <button
             type="button"
@@ -982,6 +1016,21 @@ function Toolbar({
                     }}
                   >
                     Filter by tags
+                  </button>
+                ) : null}
+                {showFavoritesFilter ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    aria-pressed={favoritesOnly}
+                    title={favoritesTooltip}
+                    className={favoritesOnly ? 'toolbar-button-active' : undefined}
+                    onClick={() => {
+                      setIsMoreOpen(false)
+                      onToggleFavoritesOnly()
+                    }}
+                  >
+                    {favoritesTooltip}
                   </button>
                 ) : null}
                 {onToggleExif ? (

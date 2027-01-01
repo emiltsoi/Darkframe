@@ -20,6 +20,12 @@
   --color-accent-strong: #3b6fd8;
   --color-accent-soft: rgba(91, 141, 239, 0.14);
   --color-accent-border: rgba(91, 141, 239, 0.45);
+  /* Favorites: warm darkroom amber, AA-tuned against the Obsidian canvas
+     (~10.4:1) and crisp over photos via the dark halo pill below. */
+  --color-favorite: #f0b25c;
+  --color-favorite-soft: rgba(240, 178, 92, 0.16);
+  --color-favorite-border: rgba(240, 178, 92, 0.5);
+  --color-favorite-halo: rgba(8, 9, 11, 0.66);
   --focus-ring-color: #7aa7ff;
 
   /* Semantic & Checkerboard tokens */
@@ -98,6 +104,12 @@
   --color-accent-strong: #c27d2e;
   --color-accent-soft: rgba(229, 160, 77, 0.14);
   --color-accent-border: rgba(229, 160, 77, 0.45);
+  /* Favorites: a touch brighter than the Darkroom accent so the star never
+     reads as "just the accent" (~10.6:1 on the canvas). */
+  --color-favorite: #f2b45e;
+  --color-favorite-soft: rgba(242, 180, 94, 0.16);
+  --color-favorite-border: rgba(242, 180, 94, 0.5);
+  --color-favorite-halo: rgba(9, 9, 10, 0.66);
   --focus-ring-color: #f0b76d;
   --color-checker-a: #202024;
   --color-checker-b: #141416;
@@ -122,6 +134,11 @@
   --color-accent-strong: #2563eb;
   --color-accent-soft: rgba(96, 165, 250, 0.16);
   --color-accent-border: rgba(96, 165, 250, 0.5);
+  /* Favorites: warm amber lifted for the lighter Mid-Gray canvas (~9.4:1). */
+  --color-favorite: #f5b95f;
+  --color-favorite-soft: rgba(245, 185, 95, 0.18);
+  --color-favorite-border: rgba(245, 185, 95, 0.55);
+  --color-favorite-halo: rgba(19, 21, 24, 0.66);
   --focus-ring-color: #93c5fd;
   --color-checker-a: #2d3137;
   --color-checker-b: #22252a;
@@ -487,6 +504,118 @@ html[data-platform="windows"] .titlebar {
   font-weight: var(--font-weight-semibold);
   font-variant-numeric: tabular-nums;
   line-height: 1;
+}
+
+/* ---- Favorites (★): one contiguous system (docs/FAVORITES-DESIGN.md §5) ----
+   The warm darkroom-amber tokens (--color-favorite, --color-favorite-soft,
+   --color-favorite-border, --color-favorite-halo) are defined per theme above,
+   each tuned for AA legibility on its own canvas. The halo pill behind the
+   corner badges keeps the filled star crisp over bright white snow/sky
+   photos. Everything favorites-specific lives in this block. */
+
+/* Toolbar Star filter button: mirrors .toolbar-tags-button geometry so the
+   count badge sits inline exactly like the tag badge. */
+.toolbar-favorites-button {
+  position: relative;
+  width: auto;
+  min-width: 30px;
+  padding: 0 7px;
+  gap: 4px;
+}
+
+.toolbar-favorites-button.toolbar-button-active {
+  background: var(--color-favorite-soft);
+  border-color: var(--color-favorite-border);
+  color: var(--color-favorite);
+}
+
+/* Corner badges: absolute on an already-positioned ancestor (the thumbnail
+   card / the grid thumb well), so card height and the virtualization row
+   math never move. pointer-events stays off: the badge is pure decoration. */
+.thumbnail-favorite-badge,
+.grid-tile-favorite {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-pill);
+  background: var(--color-favorite-halo);
+  color: var(--color-favorite);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  z-index: var(--z-sticky);
+}
+
+/* Sidebar filmstrip: aligned to the thumbnail IMAGE's top-left corner, not
+   the card's — the card pads 9px top / 10px left, so 12/13 lands the badge
+   3px inside the image corner. */
+.thumbnail-favorite-badge {
+  top: 12px;
+  left: 13px;
+  width: 14px;
+  height: 14px;
+}
+
+/* Contact sheet: top-left of the thumb well, opposite the multi-select
+   checkmark at top-right — zero overlap, zero row-height impact. */
+.grid-tile-favorite {
+  top: 4px;
+  left: 4px;
+  width: 16px;
+  height: 16px;
+}
+
+/* Compare pane bar: compact Star toggle, quiet until favorited. */
+.compare-pane-favorite {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.compare-pane-favorite:hover {
+  background: var(--color-bg-hover);
+  border-color: var(--color-border-subtle);
+  color: var(--color-text-primary);
+}
+
+.compare-pane-favorite:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.compare-pane-favorite-active {
+  background: var(--color-favorite-soft);
+  border-color: var(--color-favorite-border);
+  color: var(--color-favorite);
+}
+
+.compare-pane-favorite-active:hover {
+  background: var(--color-favorite-soft);
+  border-color: var(--color-favorite-border);
+  color: var(--color-favorite);
+}
+
+/* Viewer info bar: the favorited Star keeps the quiet button geometry and
+   swaps the blue accent highlight for the warm favorite token. */
+.viewer-info-btn-favorite {
+  background: var(--color-favorite-soft);
+  border-color: var(--color-favorite-border);
+  color: var(--color-favorite);
+}
+
+.viewer-info-btn-favorite:hover {
+  background: var(--color-favorite-soft);
+  border-color: var(--color-favorite-border);
+  color: var(--color-favorite);
 }
 
 .toolbar-controls {

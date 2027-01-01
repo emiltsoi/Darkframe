@@ -419,3 +419,36 @@ describe('CompareView', () => {
     expect(imgs[0]).toHaveClass('compare-pane-image-zoomed')
   })
 })
+
+describe('CompareView favorite buttons', () => {
+  it('renders a per-pane favorite button that toggles without stealing pane focus', () => {
+    const onToggleFavorite = vi.fn()
+    const onFocusSide = vi.fn()
+    const { container } = render(
+      <CompareView {...defaultProps({ onToggleFavorite, onFocusSide, leftIsFavorite: true })} />,
+    )
+    const panes = container.querySelectorAll('.compare-pane')
+    const leftBtn = within(panes[0] as HTMLElement).getByRole('button', { name: 'Remove from favorites' })
+    expect(leftBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(leftBtn).toHaveAttribute('title', 'Favorite (Shift+F)')
+    expect(leftBtn).toHaveClass('compare-pane-favorite-active')
+
+    fireEvent.click(leftBtn)
+    expect(onToggleFavorite).toHaveBeenCalledWith('left')
+    // The star click must not bubble into the pane focus handler.
+    expect(onFocusSide).not.toHaveBeenCalled()
+
+    const rightBtn = within(panes[1] as HTMLElement).getByRole('button', { name: 'Add to favorites' })
+    expect(rightBtn).not.toHaveClass('compare-pane-favorite-active')
+    fireEvent.click(rightBtn)
+    expect(onToggleFavorite).toHaveBeenCalledWith('right')
+    expect(onFocusSide).not.toHaveBeenCalled()
+  })
+
+  it('omits the favorite buttons when onToggleFavorite is absent', () => {
+    const { container } = render(<CompareView {...defaultProps()} />)
+    const panes = container.querySelectorAll('.compare-pane')
+    expect((panes[0] as HTMLElement).querySelector('.compare-pane-favorite')).toBeNull()
+    expect((panes[1] as HTMLElement).querySelector('.compare-pane-favorite')).toBeNull()
+  })
+})

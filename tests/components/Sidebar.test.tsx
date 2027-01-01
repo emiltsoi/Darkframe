@@ -497,3 +497,54 @@ describe('Sidebar Component', () => {
     expect(onCancelLoad).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('Sidebar favorite badges', () => {
+  const favImages: ImageItem[] = [
+    {
+      path: '/test/image1.jpg',
+      name: 'image1.jpg',
+      size: 1024000,
+      modifiedTime: 1704067200000,
+      width: 1920,
+      height: 1080,
+      resolution: 2073600,
+      mimeType: 'image/jpeg',
+      isAnimated: false,
+    },
+    {
+      path: '/test/image2.jpg',
+      name: 'image2.jpg',
+      size: 2048000,
+      modifiedTime: 1704067200000,
+      width: 1280,
+      height: 720,
+      resolution: 921600,
+      mimeType: 'image/jpeg',
+      isAnimated: false,
+    },
+  ]
+
+  const baseProps = {
+    images: favImages,
+    selectedIndex: 0,
+    onImageSelect: vi.fn(),
+    thumbnailSize: { width: 96, height: 72 },
+    statusText: '1 / 2',
+    isLoading: false,
+    isHidden: false,
+    tagIndex: null,
+  }
+
+  it('renders the favorite badge only for favorited image names', () => {
+    const { container, rerender } = render(<Sidebar {...baseProps} />)
+    expect(container.querySelectorAll('.thumbnail-favorite-badge')).toHaveLength(0)
+
+    rerender(<Sidebar {...baseProps} favoriteNames={new Set(['image1.jpg'])} />)
+    const badges = container.querySelectorAll('.thumbnail-favorite-badge')
+    expect(badges).toHaveLength(1)
+    const firstCard = screen.getByText('image1.jpg').closest('.thumbnail-card')
+    expect(firstCard).toContainElement(badges[0] as HTMLElement)
+    const secondCard = screen.getByText('image2.jpg').closest('.thumbnail-card')
+    expect(secondCard?.querySelector('.thumbnail-favorite-badge')).toBeNull()
+  })
+})

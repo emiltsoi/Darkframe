@@ -59,7 +59,7 @@ function makeImage(path: string): ImageItem {
   }
 }
 
-function makeTagIndex(images: Record<string, { tags: string[]; ext: string; sizeKb: number }>): TagIndex {
+function makeTagIndex(images: Record<string, { tags: string[]; ext: string; sizeKb: number; favorite?: boolean }>): TagIndex {
   return {
     version: 1,
     totalImages: Object.keys(images).length,
@@ -73,9 +73,9 @@ function makeTagIndex(images: Record<string, { tags: string[]; ext: string; size
 // curatedTags — so composition tests can assert the full round trip.
 function applyTagUpdate(
   existing: TagIndex | null,
-  payload: { names: string[]; add?: string[]; remove?: string[] },
+  payload: { names: string[]; add?: string[]; remove?: string[]; favorite?: boolean },
 ): TagIndex {
-  const images: Record<string, { tags: string[]; ext: string; sizeKb: number }> = {}
+  const images: Record<string, { tags: string[]; ext: string; sizeKb: number; favorite?: boolean }> = {}
   for (const [key, entry] of Object.entries(existing?.images ?? {})) {
     images[key] = { ...entry, tags: [...entry.tags] }
   }
@@ -88,7 +88,21 @@ function applyTagUpdate(
       }
     }
     const nextTags = tags.filter((tag) => !(payload.remove ?? []).includes(tag))
-    if (nextTags.length === 0) {
+    // The main-process favorite rules (design doc §2.2): favorite === true
+    // stars the entry — kept even when its tags are empty; favorite === false
+    // clears the property and prunes the entry when its tags are empty;
+    // undefined preserves whatever the entry already carries.
+    if (payload.favorite === true) {
+      images[name] = { ...entry, tags: nextTags, favorite: true }
+    } else if (payload.favorite === false) {
+      const next = { ...entry, tags: nextTags }
+      delete next.favorite
+      if (nextTags.length === 0) {
+        delete images[name]
+      } else {
+        images[name] = next
+      }
+    } else if (nextTags.length === 0) {
       delete images[name]
     } else {
       images[name] = { ...entry, tags: nextTags }
@@ -125,7 +139,7 @@ function makeApi(overrides: Partial<ApiType> = {}): ApiType {
     getPathForFile: vi.fn(() => '/a/1.jpg'),
     readTagIndex: vi.fn(async () => null),
     addTags: vi.fn(async () => true),
-    updateTags: vi.fn(async (_directoryPath: string, payload: { names: string[]; add?: string[]; remove?: string[] }) => ({
+    updateTags: vi.fn(async (_directoryPath: string, payload: { names: string[]; add?: string[]; remove?: string[]; favorite?: boolean }) => ({
       ok: true as const,
       index: applyTagUpdate(null, payload),
     })),
@@ -154,7 +168,7 @@ function makeApi(overrides: Partial<ApiType> = {}): ApiType {
 function makeTaggingApi(initialIndex: TagIndex | null, overrides: Partial<ApiType> = {}) {
   let index = initialIndex
   const updateTags = vi.fn(
-    async (_directoryPath: string, payload: { names: string[]; add?: string[]; remove?: string[] }) => {
+    async (_directoryPath: string, payload: { names: string[]; add?: string[]; remove?: string[]; favorite?: boolean }) => {
       index = applyTagUpdate(index, payload)
       return { ok: true as const, index }
     },
@@ -2083,6 +2097,368 @@ describe('App composition', () => {
     render(<App />)
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 1'))
     expect(screen.getByRole('button', { name: 'Compare' })).toBeDisabled()
+  })
+})
+
+// --- Favorites composition (doc §7.3) ----------------------------------------
+
+// The Toolbar's quiet Star filter button: visible only while favoriteCount > 0
+// or favoritesOnly is active; its label carries the word "favorites" (the doc
+// tooltip is `Filter favorites (N)` / `Showing favorites (N)`).
+function favoritesFilterButton(): HTMLElement | null {
+  return screen.queryByRole('button', { name: /filter favorites|showing favorites/i })
+}
+
+describe('Favorites composition', () => {
+  let api: ApiType
+
+  beforeEach(() => {
+    localStorage.clear()
+    localStorage.setItem('pictureBrowser.lastFolder', '/a')
+    api = makeApi()
+    window.pictureBrowserAPI = api
+    document.title = 'Darkframe'
+  })
+
+  afterEach(() => {
+    delete window.pictureBrowserAPI
+    delete (window as unknown as { matchMedia?: unknown }).matchMedia
+  })
+
+  it('Shift+F favorites the active image in Loupe via tags:update without a rescan', async () => {
+    const { api: taggingApi, updateTags } = makeTaggingApi(
+      makeTagIndex({ '1.jpg': { tags: ['landscape'], ext: '.jpg', sizeKb: 2 } }),
+    )
+    api = taggingApi
+    window.pictureBrowserAPI = api
+    // The star filter button lives in the compact More menu unless the
+    // desktop toolbar layout is pinned (same trick the sharpen tests use).
+    pinDesktopToolbar()
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    const loadMock = api.loadDirectory as unknown as ReturnType<typeof vi.fn>
+    const loadCallsBefore = loadMock.mock.calls.length
+
+    fireEvent.keyDown(window, { key: 'F', shiftKey: true })
+    await waitFor(() =>
+      expect(updateTags).toHaveBeenCalledWith('/a', { names: ['1.jpg'], favorite: true }),
+    )
+    // The returned index lands straight in state: the Toolbar star filter
+    // appears for the now-favorited photo, and the folder is never rescanned.
+    await waitFor(() => expect(favoritesFilterButton()).toBeTruthy())
+    expect(loadMock.mock.calls.length).toBe(loadCallsBefore)
+  })
+
+  it('Shift+F favorites the active tile in Grid View', async () => {
+    const { api: taggingApi, updateTags } = makeTaggingApi(
+      makeTagIndex({}),
+      { getInitialFilePath: vi.fn(async () => null) },
+    )
+    api = taggingApi
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(isGridView()).toBe(true))
+    await waitForGridTiles()
+
+    const loadMock = api.loadDirectory as unknown as ReturnType<typeof vi.fn>
+    const loadCallsBefore = loadMock.mock.calls.length
+
+    fireEvent.keyDown(window, { key: 'F', shiftKey: true })
+    await waitFor(() =>
+      expect(updateTags).toHaveBeenCalledWith('/a', { names: ['1.jpg'], favorite: true }),
+    )
+    expect(loadMock.mock.calls.length).toBe(loadCallsBefore)
+  })
+
+  it('Shift+F favorites a Grid multi-selection', async () => {
+    const { api: taggingApi, updateTags } = makeTaggingApi(makeTagIndex({}))
+    api = taggingApi
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    await waitForGridTiles()
+    fireEvent.click(document.getElementById('grid-tile-0') as HTMLElement)
+    fireEvent.click(document.getElementById('grid-tile-1') as HTMLElement, { ctrlKey: true })
+    await waitFor(() => expect(document.querySelector('.batch-bar')).toBeTruthy())
+
+    fireEvent.keyDown(window, { key: 'F', shiftKey: true })
+    await waitFor(() =>
+      expect(updateTags).toHaveBeenCalledWith('/a', { names: ['1.jpg', '2.jpg'], favorite: true }),
+    )
+  })
+
+  it('Shift+F favorites the active pane in Compare', async () => {
+    const { api: taggingApi, updateTags } = makeTaggingApi(makeTagIndex({}))
+    api = taggingApi
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    await enterCompare()
+    // The active pane on entry is the right one (2.jpg, doc §2.2).
+    expect(getActivePaneIndex()).toBe(1)
+
+    const loadMock = api.loadDirectory as unknown as ReturnType<typeof vi.fn>
+    const loadCallsBefore = loadMock.mock.calls.length
+
+    fireEvent.keyDown(window, { key: 'F', shiftKey: true })
+    await waitFor(() =>
+      expect(updateTags).toHaveBeenCalledWith('/a', { names: ['2.jpg'], favorite: true }),
+    )
+    expect(loadMock.mock.calls.length).toBe(loadCallsBefore)
+  })
+
+  it('F without Shift still toggles fullscreen in Loupe, Grid, and Compare', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    fireEvent.keyDown(window, { key: 'f' })
+    await waitFor(() => expect(api.toggleFullscreen).toHaveBeenCalledTimes(1))
+
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    fireEvent.keyDown(window, { key: 'f' })
+    await waitFor(() => expect(api.toggleFullscreen).toHaveBeenCalledTimes(2))
+
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    await enterCompare()
+    fireEvent.keyDown(window, { key: 'f' })
+    await waitFor(() => expect(api.toggleFullscreen).toHaveBeenCalledTimes(3))
+  })
+
+  it('multi-select Shift+F favorites all when mixed and unfavorites all when all favorited', async () => {
+    const { api: taggingApi, updateTags } = makeTaggingApi(
+      makeTagIndex({ '1.jpg': { tags: [], ext: '.jpg', sizeKb: 2, favorite: true } }),
+    )
+    api = taggingApi
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    await waitForThumbnails()
+    fireEvent.click(document.getElementById('thumbnail-option-0') as HTMLElement)
+    fireEvent.click(document.getElementById('thumbnail-option-1') as HTMLElement, { ctrlKey: true })
+    await waitFor(() => expect(screen.getByRole('toolbar', { name: 'Batch actions' })).toBeInTheDocument())
+
+    const loadMock = api.loadDirectory as unknown as ReturnType<typeof vi.fn>
+    const loadCallsBefore = loadMock.mock.calls.length
+
+    // Mixed selection (1.jpg favorited, 2.jpg not): stars BOTH.
+    fireEvent.keyDown(window, { key: 'F', shiftKey: true })
+    await waitFor(() =>
+      expect(updateTags).toHaveBeenNthCalledWith(1, '/a', { names: ['1.jpg', '2.jpg'], favorite: true }),
+    )
+    // Now every target is favorited: the next toggle clears BOTH.
+    fireEvent.keyDown(window, { key: 'F', shiftKey: true })
+    await waitFor(() =>
+      expect(updateTags).toHaveBeenNthCalledWith(2, '/a', { names: ['1.jpg', '2.jpg'], favorite: false }),
+    )
+    expect(loadMock.mock.calls.length).toBe(loadCallsBefore)
+  })
+
+  it('the Batch Bar Favorite button favorites the selection and flips to Unfavorite', async () => {
+    const { api: taggingApi, updateTags } = makeTaggingApi(
+      makeTagIndex({ '1.jpg': { tags: [], ext: '.jpg', sizeKb: 2, favorite: true } }),
+    )
+    api = taggingApi
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    await waitForThumbnails()
+    fireEvent.click(document.getElementById('thumbnail-option-0') as HTMLElement)
+    fireEvent.click(document.getElementById('thumbnail-option-1') as HTMLElement, { ctrlKey: true })
+    const batchBar = await screen.findByRole('toolbar', { name: 'Batch actions' })
+
+    // Mixed selection: the button reads 'Favorite'.
+    expect(within(batchBar).getByRole('button', { name: 'Favorite' })).toBeInTheDocument()
+    fireEvent.click(within(batchBar).getByRole('button', { name: 'Favorite' }))
+    await waitFor(() =>
+      expect(updateTags).toHaveBeenCalledWith('/a', { names: ['1.jpg', '2.jpg'], favorite: true }),
+    )
+    // All favorited now: the label flips and the next click clears the set.
+    const refreshedBar = await screen.findByRole('toolbar', { name: 'Batch actions' })
+    await waitFor(() =>
+      expect(within(refreshedBar).getByRole('button', { name: 'Unfavorite' })).toBeInTheDocument(),
+    )
+    fireEvent.click(within(refreshedBar).getByRole('button', { name: 'Unfavorite' }))
+    await waitFor(() =>
+      expect(updateTags).toHaveBeenCalledWith('/a', { names: ['1.jpg', '2.jpg'], favorite: false }),
+    )
+  })
+
+  it('the favorites filter narrows Loupe, Grid, and Compare, composes with Untagged and filename search, and resets on Clear filters', async () => {
+    const { api: taggingApi } = makeTaggingApi(
+      makeTagIndex({
+        '2.jpg': { tags: ['landscape'], ext: '.jpg', sizeKb: 2, favorite: true },
+        '3.jpg': { tags: [], ext: '.jpg', sizeKb: 2, favorite: true },
+      }),
+      {
+        loadDirectory: vi.fn(async () => ({
+          ok: true as const,
+          images: [makeImage('/a/1.jpg'), makeImage('/a/2.jpg'), makeImage('/a/3.jpg')],
+        })),
+      },
+    )
+    api = taggingApi
+    window.pictureBrowserAPI = api
+    pinDesktopToolbar()
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 3'))
+
+    // Loupe: the favorites filter narrows to the two starred photos; the
+    // selection falls back to the first favorite (2.jpg).
+    fireEvent.click(favoritesFilterButton() as HTMLElement)
+    await waitFor(() => expect(document.title).toBe('2.jpg — Darkframe'))
+
+    // Composes with filename search: '3' keeps only the starred untagged photo.
+    const input = screen.getByRole('textbox', { name: 'Filter by filename' })
+    fireEvent.change(input, { target: { value: '3' } })
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 1'))
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filename filter' }))
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('2 / 2'))
+
+    // Composes with Untagged: only the starred-but-untagged 3.jpg survives.
+    fireEvent.keyDown(window, { key: 'T', shiftKey: true })
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument(), { timeout: 3000 })
+    fireEvent.click(screen.getByRole('radio', { name: 'Untagged' }))
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 1'))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    // Clearing the tag filter keeps favoritesOnly: back to the two favorites.
+    fireEvent.keyDown(window, { key: 'T', shiftKey: true })
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument(), { timeout: 3000 })
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('2 / 2'))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    // Grid: the same filter narrows the contact sheet to the two favorites.
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    await waitForGridTiles(2)
+    expect(document.getElementById('grid-tile-2')).toBeNull()
+
+    // Compare: entering Compare opens the two favorites side by side. The
+    // active tile was 3.jpg (the LAST favorite), so it lands in the LEFT
+    // pane and its neighbour 2.jpg in the right one.
+    await enterCompare()
+    expect(paneBarText(0)).toContain('3.jpg')
+    expect(paneBarText(1)).toContain('2.jpg')
+
+    // Back to Loupe (G leaves Compare for Grid, G again for Loupe). The
+    // active pane was the right one (2.jpg), so the selection follows it.
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    // Reset: a filename query that matches nothing empties the list, and the
+    // recovery card's Clear filters drops favoritesOnly along with the rest.
+    const search = screen.getByRole('textbox', { name: 'Filter by filename' })
+    fireEvent.change(search, { target: { value: 'zzz' } })
+    await waitFor(() => expect(screen.getByRole('button', { name: /clear (tag )?filters/i })).toBeTruthy(), { timeout: 3000 })
+    fireEvent.click(screen.getByRole('button', { name: /clear (tag )?filters/i }))
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 3'))
+    // favoritesOnly is off: the star filter button reads its idle label again
+    // (both favorites still exist, so it stays mounted).
+    await waitFor(() => expect(screen.queryByRole('button', { name: /filter favorites/i })).toBeTruthy())
+  })
+
+  it('unstarring the last favorite while favoritesOnly is active shows the filtered-empty card with Clear filters', async () => {
+    const { api: taggingApi, updateTags } = makeTaggingApi(
+      makeTagIndex({ '1.jpg': { tags: [], ext: '.jpg', sizeKb: 2, favorite: true } }),
+    )
+    api = taggingApi
+    window.pictureBrowserAPI = api
+    pinDesktopToolbar()
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    fireEvent.click(favoritesFilterButton() as HTMLElement)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 1'))
+
+    // Unstar it: the list empties and the recovery card takes over.
+    fireEvent.keyDown(window, { key: 'F', shiftKey: true })
+    await waitFor(() => expect(updateTags).toHaveBeenCalledWith('/a', { names: ['1.jpg'], favorite: false }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /clear (tag )?filters/i })).toBeTruthy(), { timeout: 3000 })
+    fireEvent.click(screen.getByRole('button', { name: /clear (tag )?filters/i }))
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    // favoritesOnly is off and the folder has no favorites left: the star
+    // filter button is gone entirely.
+    expect(screen.queryByRole('button', { name: /filter favorites/i })).toBeNull()
+  })
+
+  it('a favorites-only folder toasts the no-tags message on Shift+T and hides the Tag Filter button', async () => {
+    const { api: taggingApi } = makeTaggingApi(
+      makeTagIndex({ '1.jpg': { tags: [], ext: '.jpg', sizeKb: 2, favorite: true } }),
+    )
+    api = taggingApi
+    window.pictureBrowserAPI = api
+    pinDesktopToolbar()
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    // _tags.json exists but carries zero tags: the Toolbar must not offer an
+    // empty Tag Filter (hasTagIndex={hasAnyTags}), while the star filter button
+    // IS there — the folder has a favorite.
+    expect(screen.queryByRole('button', { name: /filter by tags/i })).toBeNull()
+    expect(favoritesFilterButton()).toBeTruthy()
+
+    fireEvent.keyDown(window, { key: 'T', shiftKey: true })
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('No tags in this folder yet — press T to add tags'),
+    )
+    // The empty modal must NOT open: its focused search box would swallow the
+    // very T the toast tells the user to press next.
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('favoritesOnly resets on a different folder and survives a same-folder reload', async () => {
+    let dirChanged: (() => void) | null = null
+    let openRecent: ((folderPath: string) => void) | null = null
+    // makeTaggingApi keeps readTagIndex serving the live index, so the
+    // watcher reload preserves the favorite the same-folder reload must not
+    // lose (the default mock serves null and would wipe the index).
+    const { api: taggingApi } = makeTaggingApi(makeTagIndex({}), {
+      onDirectoryChanged: vi.fn((cb: () => void) => {
+        dirChanged = cb
+        return () => {}
+      }),
+      onOpenRecentFolder: vi.fn((cb: (folderPath: string) => void) => {
+        openRecent = cb
+        return () => {}
+      }),
+    })
+    api = taggingApi
+    window.pictureBrowserAPI = api
+    pinDesktopToolbar()
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    // Star 1.jpg and switch the favorites filter on.
+    fireEvent.keyDown(window, { key: 'F', shiftKey: true })
+    await waitFor(() => expect(favoritesFilterButton()).toBeTruthy())
+    fireEvent.click(favoritesFilterButton() as HTMLElement)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 1'))
+
+    // Same-folder reload (watcher): the filter survives.
+    await act(async () => {
+      dirChanged?.()
+    })
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 1'))
+
+    // A different folder: the filter resets, the full list returns, and the
+    // smart-navigation rule lands the session in Grid View (no Loupe label).
+    expect(openRecent).not.toBeNull()
+    act(() => {
+      openRecent!('/b')
+    })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    await waitForGridTiles(2)
+    await waitFor(() => expect(screen.queryByRole('button', { name: /showing favorites/i })).toBeNull())
   })
 })
 

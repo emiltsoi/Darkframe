@@ -389,3 +389,93 @@ describe('Sharpen popover and compact More menu section', () => {
     expect(within(menu).queryByRole('slider', { name: 'Sharpen strength' })).not.toBeInTheDocument()
   })
 })
+
+describe('Toolbar favorites filter button', () => {
+  afterEach(() => {
+    delete (window as unknown as { matchMedia?: unknown }).matchMedia
+  })
+
+  it('is hidden when the folder has no favorites and the filter is off', () => {
+    render(<Toolbar {...baseProps} />)
+    expect(screen.queryByRole('button', { name: /favorites/i })).not.toBeInTheDocument()
+  })
+
+  it('appears with the numeric badge once favoriteCount > 0', () => {
+    render(<Toolbar {...baseProps} favoriteCount={3} />)
+    const button = screen.getByRole('button', { name: 'Filter favorites (3)' })
+    expect(button).toHaveAttribute('title', 'Filter favorites (3)')
+    expect(button.querySelector('.toolbar-badge')?.textContent).toBe('3')
+    expect(button).not.toHaveClass('toolbar-button-active')
+  })
+
+  it('stays visible while favoritesOnly is active even at zero favorites', () => {
+    const onToggleFavoritesOnly = vi.fn()
+    const { rerender } = render(
+      <Toolbar {...baseProps} favoriteCount={1} favoritesOnly onToggleFavoritesOnly={onToggleFavoritesOnly} />,
+    )
+    const active = screen.getByRole('button', { name: 'Showing favorites (1)' })
+    expect(active).toHaveClass('toolbar-button-active')
+    expect(active).toHaveAttribute('aria-pressed', 'true')
+
+    // Unstarring the last favorite keeps the button mounted so the user can
+    // always click it off again.
+    rerender(<Toolbar {...baseProps} favoritesOnly onToggleFavoritesOnly={onToggleFavoritesOnly} />)
+    const stillActive = screen.getByRole('button', { name: 'Showing favorites (0)' })
+    expect(stillActive).toHaveClass('toolbar-button-active')
+    fireEvent.click(stillActive)
+    expect(onToggleFavoritesOnly).toHaveBeenCalledTimes(1)
+  })
+
+  it('toggles the filter and swaps the tooltip on state change', () => {
+    const onToggleFavoritesOnly = vi.fn()
+    const { rerender } = render(
+      <Toolbar {...baseProps} favoriteCount={2} onToggleFavoritesOnly={onToggleFavoritesOnly} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Filter favorites (2)' }))
+    expect(onToggleFavoritesOnly).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <Toolbar {...baseProps} favoriteCount={2} favoritesOnly onToggleFavoritesOnly={onToggleFavoritesOnly} />,
+    )
+    expect(screen.getByRole('button', { name: 'Showing favorites (2)' })).toHaveAttribute(
+      'title',
+      'Showing favorites (2)',
+    )
+  })
+
+  it('fills the star only while the filter is active', () => {
+    const { rerender } = render(<Toolbar {...baseProps} favoriteCount={1} />)
+    expect(
+      screen.getByRole('button', { name: 'Filter favorites (1)' }).querySelector('svg'),
+    ).toHaveAttribute('fill', 'none')
+    rerender(<Toolbar {...baseProps} favoriteCount={1} favoritesOnly />)
+    expect(
+      screen.getByRole('button', { name: 'Showing favorites (1)' }).querySelector('svg'),
+    ).toHaveAttribute('fill', 'currentColor')
+  })
+
+  it('leaves the Tag Filter absent on a favorites-only folder', () => {
+    // New hasAnyTags semantics: a folder with favorites but no tags yet has
+    // hasTagIndex=false, so only the Star filter may render.
+    render(<Toolbar {...baseProps} hasTagIndex={false} favoriteCount={1} />)
+    expect(screen.queryByRole('button', { name: /filter by tags/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Filter favorites (1)' })).toBeInTheDocument()
+  })
+
+  it('offers the same entry inside the compact More menu', () => {
+    Object.defineProperty(window, 'matchMedia', {
+      value: (query: string) => ({
+        matches: query === '(max-width: 1100px)',
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+      configurable: true,
+    })
+    const onToggleFavoritesOnly = vi.fn()
+    render(<Toolbar {...baseProps} favoriteCount={3} onToggleFavoritesOnly={onToggleFavoritesOnly} />)
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
+    const menu = screen.getByRole('menu', { name: 'More actions' })
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Filter favorites (3)' }))
+    expect(onToggleFavoritesOnly).toHaveBeenCalledTimes(1)
+  })
+})

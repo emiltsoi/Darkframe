@@ -105,6 +105,14 @@ const keyboardShortcuts: ShortcutRow[] = [
     ),
   },
   {
+    label: 'Toggle favorite',
+    keys: (
+      <>
+        <Kbd>Shift</Kbd> + <Kbd>F</Kbd>
+      </>
+    ),
+  },
+  {
     label: 'Filter by filename',
     keys: <Kbd>/</Kbd>,
   },

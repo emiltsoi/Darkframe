@@ -335,3 +335,35 @@ describe('GridView', () => {
     expect(layout).toHaveProperty('viewportHeight')
   })
 })
+
+describe('GridView favorite badges', () => {
+  it('renders the favorite badge only on favorited tiles, inside the thumb well', () => {
+    const { container } = render(
+      <GridView {...defaultProps({ images: images.slice(0, 2), favoriteNames: new Set(['img0.jpg']) })} />,
+    )
+    const tiles = container.querySelectorAll('.grid-tile')
+    expect(tiles).toHaveLength(2)
+    const badge = tiles[0].querySelector('.grid-tile-favorite')
+    expect(badge).not.toBeNull()
+    expect(badge?.parentElement).toBe(tiles[0].querySelector('.grid-tile-thumb-wrap'))
+    expect(tiles[1].querySelector('.grid-tile-favorite')).toBeNull()
+  })
+
+  it('keeps the favorite badge and the multi-select checkmark on the same tile', () => {
+    const selectedPaths = new Set([images[0].path, images[1].path])
+    const { container } = render(
+      <GridView
+        {...defaultProps({
+          images: images.slice(0, 2),
+          selectedPaths,
+          favoriteNames: new Set(['img0.jpg']),
+        })}
+      />,
+    )
+    const tiles = container.querySelectorAll('.grid-tile')
+    expect(tiles[0].querySelector('.grid-tile-favorite')).not.toBeNull()
+    expect(tiles[0].querySelector('.grid-tile-check')).not.toBeNull()
+    expect(tiles[1].querySelector('.grid-tile-favorite')).toBeNull()
+    expect(tiles[1].querySelector('.grid-tile-check')).not.toBeNull()
+  })
+})

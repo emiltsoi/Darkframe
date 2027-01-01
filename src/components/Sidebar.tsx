@@ -1,6 +1,6 @@
 import type { ImageItem, TagIndex } from '../types'
 import { memo, useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
-import { Search, X } from 'lucide-react'
+import { Search, Star, X } from 'lucide-react'
 import { formatFileSize, formatResolution } from '../utils/format'
 import { getTagEntry } from '../utils/tags'
 import { getThumbnailUrl } from '../utils/urls'
@@ -13,6 +13,9 @@ const OVERSCAN_ROWS = 8
 const MIN_SIDEBAR_WIDTH = 220
 const MAX_SIDEBAR_WIDTH = 480
 const DEFAULT_SIDEBAR_WIDTH = 280
+// Stable empty default: a fresh Set per render would break memo(Sidebar) and
+// every memoized ThumbnailItem.
+const EMPTY_FAVORITE_NAMES: Set<string> = new Set()
 
 function clampSidebarWidth(value: number): number {
   return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(value)))
@@ -56,6 +59,9 @@ interface SidebarProps {
   selectedPaths?: Set<string>
   onItemContextMenu?: (image: ImageItem, event: ReactMouseEvent<HTMLButtonElement>) => void
   onItemDragStart?: (image: ImageItem) => void
+  /** Favorited image NAMES (fileName), matched per filmstrip image
+   *  (docs/FAVORITES-DESIGN.md §5). Empty by default. */
+  favoriteNames?: Set<string>
 }
 
 interface ThumbnailItemProps {
@@ -67,6 +73,7 @@ interface ThumbnailItemProps {
   tagIndex?: TagIndex | null
   onContextMenu?: (image: ImageItem, event: ReactMouseEvent<HTMLButtonElement>) => void
   onDragStart?: (image: ImageItem) => void
+  isFavorite: boolean
 }
 
 const ThumbnailItem = memo(function ThumbnailItem({
@@ -78,6 +85,7 @@ const ThumbnailItem = memo(function ThumbnailItem({
   tagIndex,
   onContextMenu,
   onDragStart,
+  isFavorite,
 }: ThumbnailItemProps) {
   const tagEntry = getTagEntry(tagIndex?.images, image.name)
   const tags = tagEntry?.tags ?? []
@@ -108,6 +116,13 @@ const ThumbnailItem = memo(function ThumbnailItem({
       aria-label={`${image.name} - ${formatResolution(image)}`}
     >
       <img className="thumbnail-image" src={thumbnailUrl} alt={image.name} loading="lazy" />
+      {isFavorite ? (
+        // Absolute on the already-positioned card: never shifts card height
+        // or the virtualization row math.
+        <span className="thumbnail-favorite-badge" aria-hidden="true">
+          <Star size={9} strokeWidth={2.25} fill="currentColor" />
+        </span>
+      ) : null}
       <div className="thumbnail-meta">
         <strong>{image.name}</strong>
         {image.metadataPending ? (
@@ -157,6 +172,7 @@ function Sidebar({
   selectedPaths,
   onItemContextMenu,
   onItemDragStart,
+  favoriteNames = EMPTY_FAVORITE_NAMES,
 }: SidebarProps) {
   const sidebarRef = useRef<HTMLElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
@@ -527,6 +543,7 @@ function Sidebar({
               isMultiSelected={Boolean(selectedPaths && selectedPaths.size > 1 && selectedPaths.has(image.path))}
               onSelect={onImageSelect}
               tagIndex={tagIndex}
+              isFavorite={favoriteNames.has(image.name)}
               onContextMenu={onItemContextMenu}
               onDragStart={onItemDragStart}
             />

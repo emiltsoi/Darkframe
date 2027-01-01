@@ -10,7 +10,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type RefObject,
 } from 'react'
-import { Check, Search, X } from 'lucide-react'
+import { Check, Search, Star, X } from 'lucide-react'
 import { getTagEntry } from '../utils/tags'
 import { getThumbnailUrl } from '../utils/urls'
 import {
@@ -56,6 +56,9 @@ interface GridViewProps {
   totalImageCount?: number
   /** True when a tag filter, Untagged mode, or filename query narrows the list. */
   hasActiveFilters?: boolean
+  /** Favorited image NAMES (fileName), one badge per matching tile
+   *  (docs/FAVORITES-DESIGN.md §5). Empty by default. */
+  favoriteNames?: Set<string>
 }
 
 const DENSITY_LABELS: Record<GridDensity, string> = {
@@ -70,6 +73,10 @@ const DENSITY_SHORT: Record<GridDensity, string> = {
   large: 'L',
 }
 
+// Stable empty default: a fresh Set per render would break memo(GridView) and
+// every memoized GridTile.
+const EMPTY_FAVORITE_NAMES: Set<string> = new Set()
+
 interface GridTileProps {
   image: ImageItem
   index: number
@@ -81,6 +88,7 @@ interface GridTileProps {
   tagIndex: TagIndex | null
   onContextMenu: (image: ImageItem, event: ReactMouseEvent) => void
   onDragStart: (image: ImageItem) => void
+  isFavorite: boolean
 }
 
 const GridTile = memo(function GridTile({
@@ -94,6 +102,7 @@ const GridTile = memo(function GridTile({
   tagIndex,
   onContextMenu,
   onDragStart,
+  isFavorite,
 }: GridTileProps) {
   const tagEntry = getTagEntry(tagIndex?.images, image.name)
   const tags = tagEntry?.tags ?? []
@@ -127,6 +136,13 @@ const GridTile = memo(function GridTile({
           loading="lazy"
           decoding="async"
         />
+        {isFavorite ? (
+          // Top-left of the well, opposite the multi-select checkmark at
+          // top-right: zero overlap, zero row-height impact.
+          <span className="grid-tile-favorite" aria-hidden="true">
+            <Star size={11} strokeWidth={2.25} fill="currentColor" />
+          </span>
+        ) : null}
         {tags.length > 0 ? (
           // Overlaying the well keeps the tile height constant whether or not
           // tags exist, so the virtualization row math never shifts.
@@ -171,6 +187,7 @@ function GridView({
   onCancelLoad,
   totalImageCount,
   hasActiveFilters = false,
+  favoriteNames = EMPTY_FAVORITE_NAMES,
 }: GridViewProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const [containerWidth, setContainerWidth] = useState(0)
@@ -450,6 +467,7 @@ function GridView({
                     onSelect={onSelectImage}
                     onOpen={onOpenImage}
                     tagIndex={tagIndex}
+                    isFavorite={favoriteNames.has(image.name)}
                     onContextMenu={onItemContextMenu}
                     onDragStart={onItemDragStart}
                   />

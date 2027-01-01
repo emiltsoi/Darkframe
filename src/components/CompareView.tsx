@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import { ArrowLeftRight, Link2, Maximize, Minus, Plus, Unlink2 } from 'lucide-react'
+import { ArrowLeftRight, Link2, Maximize, Minus, Plus, Star, Unlink2 } from 'lucide-react'
 import { formatFileSize, formatResolution } from '../utils/format'
 import { getDisplayUrl, isPreviewToOriginalUpgrade, isSamePreviewMetadataHydration } from '../utils/display'
 import { getTagEntry } from '../utils/tags'
@@ -52,6 +52,12 @@ interface CompareViewProps {
   onExit: () => void
   onPaneContextMenu: (image: ImageItem, event: ReactMouseEvent) => void
   onTagClick: (tag: string) => void
+  /** Favorites (docs/FAVORITES-DESIGN.md §5): per-pane Star buttons inside
+   *  each pane's info bar. Optional so existing compositions keep
+   *  typechecking until App wires them. */
+  leftIsFavorite?: boolean
+  rightIsFavorite?: boolean
+  onToggleFavorite?: (side: 'left' | 'right') => void
 }
 
 const INITIAL_TRANSFORM: ComparePaneTransform = {
@@ -168,6 +174,9 @@ function CompareView({
   onExit,
   onPaneContextMenu,
   onTagClick,
+  leftIsFavorite = false,
+  rightIsFavorite = false,
+  onToggleFavorite,
 }: CompareViewProps, ref: React.Ref<CompareViewHandle>) {
   const [transforms, setTransforms] = useState<Transforms>({
     left: INITIAL_TRANSFORM,
@@ -756,6 +765,7 @@ function CompareView({
   const renderPane = (side: CompareSide, image: ImageItem | null, position: string, renderedUrl: string) => {
     const transform = transforms[side]
     const isActive = activeSide === side
+    const isFavorite = side === 'left' ? leftIsFavorite : rightIsFavorite
     const tags = image && tagIndex ? (getTagEntry(tagIndex.images, image.name)?.tags ?? []) : []
     const natural = getNaturalSize(side)
     const imgStyle = paneImageStyle(transform, natural)
@@ -798,6 +808,28 @@ function CompareView({
           {side === 'left' ? 'A' : 'B'}
         </span>
         <div className="compare-pane-bar">
+          {onToggleFavorite ? (
+            <button
+              type="button"
+              className={`compare-pane-favorite${isFavorite ? ' compare-pane-favorite-active' : ''}`}
+              aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+              aria-pressed={isFavorite}
+              title="Favorite (Shift+F)"
+              onClick={(event) => {
+                // The bar lives inside the pane: stop the click from bubbling
+                // into the pane's focus handler.
+                event.stopPropagation()
+                onToggleFavorite(side)
+              }}
+            >
+              <Star
+                size={13}
+                strokeWidth={1.75}
+                fill={isFavorite ? 'currentColor' : 'none'}
+                aria-hidden="true"
+              />
+            </button>
+          ) : null}
           <span className="compare-pane-pos">{position}</span>
           <strong className="compare-pane-name" title={image?.name}>
             {image?.name ?? ''}
