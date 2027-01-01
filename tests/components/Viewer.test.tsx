@@ -164,7 +164,7 @@ describe('Viewer Component', () => {
     expect(screen.getByText('No matching images')).toBeInTheDocument()
     expect(screen.queryByText('Open a local folder or network share to browse images.')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByText('Clear tag filters'))
+    fireEvent.click(screen.getByText('Clear filters'))
     expect(onClearFilters).toHaveBeenCalledTimes(1)
   })
 

@@ -512,20 +512,6 @@ export default function App() {
     return counts
   }, [images, tagSetByKey])
 
-  // Live folder favorites stats (design doc §4.1): favoriteCount drives the
-  // Toolbar Star filter badge, favoriteNames drives the Sidebar/GridView star
-  // badges. Both derive from [images, tagIndex] only — zoom, pan, sharpen, and
-  // navigation never recompute them.
-  const favoriteCount = useMemo(() => {
-    let count = 0
-    for (const image of images) {
-      if (isImageFavorite(tagIndex?.images, image.name)) {
-        count += 1
-      }
-    }
-    return count
-  }, [images, tagIndex])
-
   const favoriteNames = useMemo(() => {
     const names = new Set<string>()
     if (!tagIndex) {
@@ -538,6 +524,13 @@ export default function App() {
     }
     return names
   }, [images, tagIndex])
+
+  // Live folder favorites stats (design doc §4.1): favoriteCount drives the
+  // Toolbar Star filter badge, favoriteNames drives the Sidebar/GridView star
+  // badges. Both derive from [images, tagIndex] only — zoom, pan, sharpen, and
+  // navigation never recompute them. The count is the set size, not a second
+  // pass over the images.
+  const favoriteCount = useMemo(() => favoriteNames.size, [favoriteNames])
 
   // Truthful "does this folder have tags" signal (design doc §4.1): the
   // Toolbar's Tag Filter button and the Shift+T toast must not claim tags just
@@ -670,30 +663,25 @@ export default function App() {
     setCompareRightPath(resolved.rightPath)
   }, [viewMode, filteredImages, compareLeftPath, compareRightPath, returnViewModeRef])
 
-  // When the tag filter excludes the current selection, fall back to the first
-  // displayed image so the sidebar and viewer agree.
+  // When the selection falls outside the filtered list — because a filter
+  // excluded it, or because the list came back after a filter was relaxed —
+  // restore the first displayed image so the sidebar and viewer agree. One
+  // effect covers both directions: a stranded selection (no match) and a
+  // selection that never matched. Restoring filteredImages[0] (not raw
+  // images[0]) keeps the correct image under non-default sort orders, and the
+  // deferred-query race resolves itself: the stale-query render sees an empty
+  // list and leaves the selection alone, then the restored list re-selects.
   useEffect(() => {
-    if (!selectedImage) return
-    if (filteredImages.some((img) => img.path === selectedImage.path)) return
+    if (images.length === 0) return
+    if (selectedImage && filteredImages.some((img) => img.path === selectedImage.path)) return
     const firstDisplayed = filteredImages[0]
-    setSelectedIndex(
-      firstDisplayed
-        ? images.findIndex((img) => img.path === firstDisplayed.path)
-        : -1
-    )
-  }, [filteredImages, selectedImage, images, setSelectedIndex])
-
-  // The empty-state card's Clear filters can race the deferred filename
-  // query: the input clears synchronously while the filter chain still sees
-  // the stale query, so the list looks empty for one render and the
-  // selection-drop effect above strands the selection at -1 again. Once
-  // every filter is truly off and the list is back, restore the first image.
-  useEffect(() => {
-    if (selectedIndex >= 0) return
-    if (filteredImages.length === 0) return
-    if (filenameQuery || selectedTags.size > 0 || tagFilterMode !== 'and' || favoritesOnly) return
-    setSelectedIndex(0)
-  }, [selectedIndex, filteredImages, filenameQuery, selectedTags, tagFilterMode, favoritesOnly, setSelectedIndex])
+    const nextIndex = firstDisplayed
+      ? images.findIndex((img) => img.path === firstDisplayed.path)
+      : -1
+    if (nextIndex !== selectedIndex) {
+      setSelectedIndex(nextIndex)
+    }
+  }, [filteredImages, selectedImage, images, selectedIndex, setSelectedIndex])
 
   const { selectFilteredIndex, goToPreviousImage, goToNextImage, directionRef: navigationDirectionRef } = useImageNavigation(
     images,
@@ -1423,7 +1411,15 @@ export default function App() {
       },
       {
         id: 'toggle-favorite',
-        label: isImageFavorite(tagIndex?.images, img.name) ? 'Remove Favorite' : 'Favorite',
+        // The label must describe what onSelect will actually do: the whole
+        // multi-selection when the clicked image is part of it, otherwise the
+        // clicked image alone.
+        label:
+          (selectedPaths.size > 1 && selectedPaths.has(img.path)
+            ? allSelectedFavorited
+            : isImageFavorite(tagIndex?.images, img.name))
+            ? 'Remove Favorite'
+            : 'Favorite',
         shortcut: 'Shift+F',
         icon: <Star size={14} />,
         onSelect: () => {
@@ -1520,11 +1516,9 @@ export default function App() {
     setFilenameQuery('')
     setTagFilterMode('and')
     setFavoritesOnly(false)
-    // A filter that emptied the list dropped the selection to -1 (the
-    // empty-state card owns the screen); clearing the filters restores the
-    // first image so the viewer never strands on the card.
-    setSelectedIndex((current) => (current < 0 ? 0 : current))
-  }, [setSelectedIndex])
+    // The selection-restore effect above recovers any stranded selection once
+    // the filtered list is back — no manual fallback needed here.
+  }, [])
   const handleTagToggle = useCallback((tag: string) => {
     setSelectedTags((prev) => {
       const next = new Set(prev)

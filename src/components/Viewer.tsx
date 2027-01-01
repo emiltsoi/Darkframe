@@ -448,11 +448,11 @@ function Viewer({
                 <FilterX size={28} strokeWidth={1.6} />
               </div>
               <h1>No matching images</h1>
-              <p>No images in this folder match the active tag filters.</p>
+              <p>No images in this folder match the active filters.</p>
               {onClearFilters ? (
                 <div className="empty-state-actions">
                   <button type="button" className="empty-state-action" onClick={onClearFilters}>
-                    Clear tag filters
+                    Clear filters
                   </button>
                 </div>
               ) : null}

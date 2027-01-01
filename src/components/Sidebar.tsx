@@ -388,6 +388,13 @@ function Sidebar({
         }
         return
       }
+      // Shift+<letter> belongs to the global shortcuts (Shift+F favorites,
+      // Shift+T tag filter, Shift+R rotate) — never the filmstrip typeahead,
+      // which would otherwise jump the selection and flash the typeahead pill.
+      // Underscore still types through for dsc_001-style names.
+      if (event.shiftKey && /^[a-z]$/i.test(event.key)) {
+        return
+      }
       if (
         event.ctrlKey ||
         event.altKey ||

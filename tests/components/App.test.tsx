@@ -2460,6 +2460,76 @@ describe('Favorites composition', () => {
     await waitForGridTiles(2)
     await waitFor(() => expect(screen.queryByRole('button', { name: /showing favorites/i })).toBeNull())
   })
+
+  it('relaxing one filter restores the first displayed image, not the raw first image', async () => {
+    const { api: taggingApi } = makeTaggingApi(
+      makeTagIndex({
+        '1.jpg': { tags: ['alpha'], ext: '.jpg', sizeKb: 2, favorite: true },
+        '2.jpg': { tags: ['beta'], ext: '.jpg', sizeKb: 2 },
+      }),
+      {
+        loadDirectory: vi.fn(async () => ({
+          ok: true as const,
+          images: [makeImage('/a/1.jpg'), makeImage('/a/2.jpg'), makeImage('/a/3.jpg')],
+        })),
+      },
+    )
+    api = taggingApi
+    window.pictureBrowserAPI = api
+    pinDesktopToolbar()
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 3'))
+
+    // favoritesOnly narrows to the single starred photo (1.jpg).
+    fireEvent.click(favoritesFilterButton() as HTMLElement)
+    await waitFor(() => expect(document.title).toBe('1.jpg — Darkframe'))
+
+    // Adding the 'beta' tag filter leaves nothing: the selection strands and
+    // the recovery card owns the screen.
+    fireEvent.keyDown(window, { key: 'T', shiftKey: true })
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument(), { timeout: 3000 })
+    fireEvent.click(screen.getByRole('checkbox', { name: /beta/ }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /clear filters/i })).toBeTruthy(), { timeout: 3000 })
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    // Turning favoritesOnly back off while 'beta' is still active must restore
+    // the first image under the REMAINING filter (2.jpg), not raw images[0]
+    // (1.jpg) — the old recovery effect only fired when every filter was off.
+    fireEvent.click(favoritesFilterButton() as HTMLElement)
+    await waitFor(() => expect(document.title).toBe('2.jpg — Darkframe'), { timeout: 3000 })
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 1'))
+  })
+
+  it('the context menu favorite label describes the multi-selection target set', async () => {
+    const { api: taggingApi, updateTags } = makeTaggingApi(
+      makeTagIndex({ '1.jpg': { tags: [], ext: '.jpg', sizeKb: 2, favorite: true } }),
+    )
+    api = taggingApi
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    // 1.jpg (favorited) + 2.jpg (not): a mixed multi-selection.
+    fireEvent.click(document.getElementById('thumbnail-option-0') as HTMLElement)
+    fireEvent.click(document.getElementById('thumbnail-option-1') as HTMLElement, { ctrlKey: true })
+    await waitFor(() => expect(screen.getByRole('toolbar', { name: 'Batch actions' })).toBeInTheDocument())
+
+    const stage = document.querySelector('.viewer-stage') as HTMLElement
+    fireEvent.contextMenu(stage, { clientX: 120, clientY: 160 })
+    await waitFor(() => expect(screen.getByRole('menu')).toBeTruthy())
+    // The label must match what onSelect does to the whole selection: mixed
+    // -> 'Favorite', never 'Remove Favorite' (which would only describe the
+    // single clicked photo and contradict the action).
+    // The accessible name carries the shortcut suffix, so anchor on the label.
+    expect(screen.getByRole('menuitem', { name: /^Favorite/ })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: /^Remove Favorite/ })).toBeNull()
+
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Favorite/ }))
+    await waitFor(() =>
+      expect(updateTags).toHaveBeenCalledWith('/a', { names: ['1.jpg', '2.jpg'], favorite: true }),
+    )
+  })
 })
 
 // --- Update pill, manual-check toasts, and session rotation ------------------

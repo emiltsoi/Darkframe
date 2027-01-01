@@ -436,6 +436,38 @@ describe('Sidebar Component', () => {
     vi.useRealTimers()
   })
 
+  it('Shift+letter passes through to global shortcuts without triggering typeahead', () => {
+    const onImageSelect = vi.fn()
+    const onParentKeyDown = vi.fn()
+    const images: ImageItem[] = [
+      { ...mockImages[0], path: '/test/alpha.jpg', name: 'alpha.jpg' },
+      { ...mockImages[1], path: '/test/forest_01.jpg', name: 'forest_01.jpg' },
+    ]
+
+    render(
+      <div onKeyDown={onParentKeyDown}>
+        <Sidebar {...defaultProps} images={images} onImageSelect={onImageSelect} />
+      </div>,
+    )
+
+    const listbox = screen.getByRole('listbox', { name: 'Thumbnails' })
+
+    // Shift+F (favorite), Shift+T (tag filter), and Shift+R (rotate) are global
+    // shortcuts: they must bubble up without jumping the selection or flashing
+    // the typeahead pill.
+    fireEvent.keyDown(listbox, { key: 'F', shiftKey: true })
+    fireEvent.keyDown(listbox, { key: 'T', shiftKey: true })
+    fireEvent.keyDown(listbox, { key: 'R', shiftKey: true })
+    expect(onImageSelect).not.toHaveBeenCalled()
+    expect(onParentKeyDown).toHaveBeenCalledTimes(3)
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+
+    // The underscore still types for dsc_001-style names.
+    fireEvent.keyDown(listbox, { key: '_' })
+    expect(onParentKeyDown).toHaveBeenCalledTimes(3)
+    expect(screen.getByRole('status')).toHaveTextContent('_')
+  })
+
   it('invokes onItemContextMenu with the right-clicked ImageItem and supports optional drag-out', () => {
     const onItemContextMenu = vi.fn()
     const onItemDragStart = vi.fn()
