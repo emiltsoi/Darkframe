@@ -406,7 +406,9 @@ describe('App composition', () => {
     const loadMock = api.loadDirectory as unknown as ReturnType<typeof vi.fn>
     loadMock.mockResolvedValueOnce({ ok: false, code: 'scan-failed', message: 'Permission denied.' })
     fireEvent.click(screen.getByRole('button', { name: /refresh/i }))
-    await waitFor(() => expect(screen.getByText('Permission denied.')).toBeTruthy())
+    // The banner lands on a state flip after the mocked load rejects; a slow
+    // coverage-instrumented CI runner needs more than the 1 s default.
+    await waitFor(() => expect(screen.getByText('Permission denied.')).toBeTruthy(), { timeout: 3000 })
     expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2')
   })
 
