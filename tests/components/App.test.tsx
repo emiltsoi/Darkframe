@@ -2520,7 +2520,11 @@ describe('Favorites composition', () => {
     render(<App />)
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
 
-    // 1.jpg (favorited) + 2.jpg (not): a mixed multi-selection.
+    // 1.jpg (favorited) + 2.jpg (not): a mixed multi-selection. The
+    // virtualized filmstrip mounts its tiles a beat after first paint on a
+    // slow runner, so wait for them before clicking.
+    await waitFor(() => expect(document.getElementById('thumbnail-option-0')).toBeTruthy(), { timeout: 3000 })
+    await waitFor(() => expect(document.getElementById('thumbnail-option-1')).toBeTruthy(), { timeout: 3000 })
     fireEvent.click(document.getElementById('thumbnail-option-0') as HTMLElement)
     fireEvent.click(document.getElementById('thumbnail-option-1') as HTMLElement, { ctrlKey: true })
     await waitFor(() => expect(screen.getByRole('toolbar', { name: 'Batch actions' })).toBeInTheDocument())
