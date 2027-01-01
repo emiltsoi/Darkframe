@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2027-01-01
+
+Grid view width fix.
+
+### Fixed
+- **Contact sheet spans the full panel width**: with the sidebar hidden in
+  Grid View the two-track layout stranded the viewer panel in the empty
+  auto track, collapsing the grid to a single column on every screen. The
+  single-column template now applies whenever the sidebar is hidden, so the
+  grid computes its real column count at any window width.
+
 ## [2.0.0] - 2027-01-01
 
 Darkframe rebrand and the contact sheet / grid view.
