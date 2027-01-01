@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0] - 2027-01-01
+
+Headless web server: the same Darkframe UI in any desktop browser.
+
+### Added
+- **Zero-Electron HTTP server** (`npm run serve`): `node:http` only, serving a
+  single photo root as virtual POSIX `/` with strict realpath confinement, an IP
+  allowlist (loopback, RFC1918, Tailscale, Docker bridge), a drive-by CSRF guard
+  on every POST, and an optional `--token` passphrase gate exchanged for an
+  HttpOnly session cookie.
+- **Shared backend core**: the thumbnail, preview, and metadata caches and the
+  scan/EXIF/tags/scheduler/protocols modules are now pure Node, imported by both
+  the Electron shell and the server with zero behavioral change to the desktop.
+- **Web-mode renderer**: a fetch transport bridge, a server folder browser, an
+  auth unlock gate, root-label breadcrumbs, `?dir=` deep-linking, and a
+  curate-only UI (browse, zoom, sharpen, rotate, EXIF + histogram, tags,
+  favorites, search, slideshow, download) with no remote delete or rename.
+- **Docker packaging**: multi-stage `node:22-slim` image plus a Synology
+  Container Manager compose template; watchers hibernate when no tab is
+  connected and the preview cache honours `--cache-max-mb`.
+- **SSE live reload**: directory changes stream to connected tabs and the
+  watcher closes the moment the last tab disconnects.
+
+### Fixed
+- Media routes reject non-image files instead of streaming them on the decode
+  fallback; Download original uses RFC 5987 filenames so non-ASCII names work.
+- The server config loads only after auth, so token servers keep their root
+  label and read-only mode, and no app chrome flashes before the unlock gate.
+
 ## [2.3.0] - 2027-01-01
 
 Keyboard-first favorites across every view.

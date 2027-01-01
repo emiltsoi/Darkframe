@@ -1,6 +1,6 @@
 # Darkframe
 
-![Version](https://img.shields.io/badge/version-2.3.0-blue)
+![Version](https://img.shields.io/badge/version-3.0.0-blue)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 Darkframe is a fast desktop image viewer built with Electron, React, TypeScript, and Vite. It is designed for quick browsing of large local folders and Windows network shares, with disk-cached previews, background warming, thumbnail navigation, fullscreen viewing, and precise zoom/pan control.
@@ -39,6 +39,23 @@ Grab the latest installer from [GitHub Releases](https://github.com/emiltsoi/Dar
 
 - **Windows**: `Darkframe-Setup-{version}.exe` — NSIS installer for Windows x64. Registers image file associations so Darkframe appears in the "Open with" menu (it does not hijack your existing defaults).
 - **macOS / Linux**: buildable from source (see below); no prebuilt artifacts currently.
+
+## Headless server & web mode
+
+Darkframe also runs as a zero-Electron HTTP server so the same React UI works in
+any desktop browser over Tailscale or the LAN:
+
+```sh
+npm run serve -- --root /path/to/photos          # http://localhost:4173
+```
+
+or with Docker on a Synology (see `docker-compose.yml`): the image serves a single
+photo root as virtual `/`, caches thumbnails/previews/metadata under `--cache-dir`,
+and hibernates its directory watchers when no browser tab is connected. Private
+networks are allowed by default (loopback, RFC1918, Tailscale); `--token` adds an
+optional passphrase gate, and `--read-only` makes tags and favorites read-only.
+Web mode is curate-only: browse, zoom, sharpen, rotate, EXIF + histogram, tags,
+favorites, search, slideshow, and download — no remote delete or rename.
 
 ## Features
 
