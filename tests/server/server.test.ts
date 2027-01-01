@@ -300,7 +300,9 @@ describe('GET /media/*', () => {
 describe('tags', () => {
   it('writes _tags.json through POST /api/tags/update and reads it back', async () => {
     const update = await postJson('/api/tags/update', { dir: '/', names: ['small.jpg', 'small.png'], add: ['trip'] })
-    expect(update.status).toBe(200)
+    // The body names the guard that rejected the request (allowlist / CSRF /
+    // sandbox), so a CI-only 403 identifies itself instead of guessing.
+    expect(update.status, JSON.stringify(update.body)).toBe(200)
     const result = update.body as { ok: boolean; index: { images: Record<string, { tags: string[] }> } }
     expect(result.ok).toBe(true)
     // Key resolution follows the renderer's contract: small.jpg and small.png
@@ -323,6 +325,7 @@ describe('tags', () => {
     await postJson('/api/tags/update', { dir: '/', names: ['small.jpg'], remove: ['trip'] })
     const read = await getJson('/api/tags?dir=/')
     const index = read.body as { images: Record<string, { tags: string[]; favorite?: boolean }> }
+    expect(read.status, JSON.stringify(read.body)).toBe(200)
     expect(index.images['small']?.favorite).toBe(true)
     expect(index.images['small']?.tags).toEqual([])
   })
@@ -357,7 +360,9 @@ describe('SSE /api/events', () => {
   it('attaches a watcher on connect, suppresses self-writes, emits external changes, closes on disconnect', async () => {
     const controller = new AbortController()
     const response = await fetch(`${baseUrl}/api/events?dir=/`, { signal: controller.signal })
-    expect(response.status).toBe(200)
+    // Only consume the body on failure so the SSE stream stays readable.
+    const earlyBody = response.status !== 200 ? (await response.text()).slice(0, 200) : ''
+    expect(response.status, earlyBody).toBe(200)
     expect(response.headers.get('content-type')).toBe('text/event-stream; charset=utf-8')
     const reader = response.body!.getReader()
     const decoder = new TextDecoder()
@@ -406,8 +411,10 @@ describe('SSE /api/events', () => {
     const second = new AbortController()
     const responseA = await fetch(`${baseUrl}/api/events?dir=/nested`, { signal: first.signal })
     const responseB = await fetch(`${baseUrl}/api/events?dir=/nested`, { signal: second.signal })
-    expect(responseA.status).toBe(200)
-    expect(responseB.status).toBe(200)
+    const earlyA = responseA.status !== 200 ? (await responseA.text()).slice(0, 200) : ''
+    const earlyB = responseB.status !== 200 ? (await responseB.text()).slice(0, 200) : ''
+    expect(responseA.status, earlyA).toBe(200)
+    expect(responseB.status, earlyB).toBe(200)
     expect(server.activeWatcherCount()).toBe(1)
     first.abort()
     await new Promise((resolve) => setTimeout(resolve, 150))
