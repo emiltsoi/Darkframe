@@ -405,9 +405,12 @@ describe('App composition', () => {
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
     const loadMock = api.loadDirectory as unknown as ReturnType<typeof vi.fn>
     loadMock.mockResolvedValueOnce({ ok: false, code: 'scan-failed', message: 'Permission denied.' })
-    fireEvent.click(screen.getByRole('button', { name: /refresh/i }))
-    // The banner lands on a state flip after the mocked load rejects; a slow
-    // coverage-instrumented CI runner needs more than the 1 s default.
+    const refresh = screen.getByRole('button', { name: /refresh/i }) as HTMLButtonElement
+    // On a slow runner the first load can still be in flight when the click
+    // lands, leaving Refresh disabled and the mocked rejection unconsumed.
+    await waitFor(() => expect(refresh.disabled).toBe(false))
+    fireEvent.click(refresh)
+    // The banner lands on a state flip after the mocked load rejects.
     await waitFor(() => expect(screen.getByText('Permission denied.')).toBeTruthy(), { timeout: 3000 })
     expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2')
   })
