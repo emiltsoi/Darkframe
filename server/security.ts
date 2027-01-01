@@ -222,7 +222,7 @@ export function isCsrfSafe(headers: IncomingHttpHeaders): boolean {
 
 export const SESSION_COOKIE = 'df_session'
 const SESSION_PEPPER = 'darkframe-session-v1'
-const SESSION_MAX_AGE_SECONDS = 2592000 // 30 days
+const SESSION_MAX_AGE_SECONDS = 31536000 // 365 days (long-lived cookie: login once per device per year)
 
 /** The cookie value for a token: HMAC-SHA256(token, pepper), stateless. */
 export function computeSessionToken(token: string): string {
