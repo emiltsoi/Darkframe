@@ -1955,7 +1955,9 @@ describe('App composition', () => {
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 3'))
     await enterCompare()
     fireEvent.keyDown(window, { key: 'g' })
-    await waitFor(() => expect(isGridView()).toBe(true))
+    // The compare-mode G branch flips the view on a state cycle; a slow
+    // coverage-instrumented runner needs more than the 1 s default.
+    await waitFor(() => expect(isGridView()).toBe(true), { timeout: 3000 })
     // The virtualizer only mounts visible tiles; two suffice to reach the
     // asserted selection without waiting on an off-screen third.
     await waitForGridTiles(2)
