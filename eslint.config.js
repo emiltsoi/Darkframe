@@ -9,6 +9,7 @@ export default tseslint.config(
     ignores: [
       'dist/**',
       'dist-electron/**',
+      'dist-server/**',
       'release/**',
       'node_modules/**',
       'coverage/**',

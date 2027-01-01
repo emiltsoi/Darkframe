@@ -1,0 +1,812 @@
+import http from 'node:http'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import { promises as fsp } from 'node:fs'
+import path from 'node:path'
+import { Readable } from 'node:stream'
+import { fileURLToPath } from 'node:url'
+import {
+  createPbimgHandler,
+  createPbprevHandler,
+  createPbthumbHandler,
+  type ProtocolDeps,
+} from '../electron/protocols.js'
+import { createScheduler } from '../electron/scheduler.js'
+import { createPreviewWarmer } from '../electron/warming.js'
+import { loadImageDimensions, loadMetadata, scanDirectory } from '../electron/scan.js'
+import { readExifMetadata } from '../electron/exif.js'
+import { getThumbnailJpeg, readThumbnailByIdentity } from '../electron/thumbnail-cache.js'
+import { getPreviewJpeg, hasPreviewByIdentity, readPreviewByIdentity } from '../electron/preview-cache.js'
+import { isImageFile } from '../electron/file-types.js'
+import { getMimeType } from '../electron/utils.js'
+import type { DirectoryLoadResult, TagIndex } from '../electron/types.js'
+import { createPathSandbox, SandboxError, type PathSandbox } from './path-sandbox.js'
+import { createIpAllowlist, createTokenAuth, isCsrfSafe, type IpAllowlist, type TokenAuth } from './security.js'
+import { createWatcherHub, type WatcherHub } from './watcher-hub.js'
+import { createTagQueue, type TagQueue, type TagUpdateResult } from './tag-queue.js'
+
+// The headless HTTP server: a pure createDarkframeServer(options) factory over
+// node:http, reusing the exact shared core the Electron app uses (scan, exif,
+// tags-write, scheduler, warming, watcher, protocols, the three caches). Zero
+// framework, zero database, zero Electron. Routes mirror docs §3.4 one-for-one.
+
+export interface DarkframeServerOptions {
+  /** Real (realpath'd) photo root served as virtual '/'. */
+  root: string
+  /** Display name for '/' (defaults to the root's basename). */
+  rootLabel?: string
+  /** Decode concurrency passed to createScheduler (default 2). */
+  concurrency?: number
+  /** Optional shared passphrase enabling the session-cookie gate. */
+  token?: string
+  /** Disables _tags.json writes (tags & favorites become read-only). */
+  readOnly?: boolean
+  /** Raw --allow-cidr value; undefined keeps the private-network defaults. */
+  allowCidr?: string
+  /** Directory holding the compiled SPA (dist/). */
+  staticDir?: string
+  /** Version reported by GET /api/config. */
+  version?: string
+  /** Test seam: inject a watcher hub to observe watcher lifecycle. */
+  watcherHub?: WatcherHub
+}
+
+export interface DarkframeServer {
+  server: http.Server
+  /** Binds the socket; resolves the actual port (0 → ephemeral). */
+  listen(port?: number, host?: string): Promise<number>
+  /** Closes watchers and the server, releasing keep-alive connections. */
+  close(): Promise<void>
+  /** Test seam: live fs.watch handles currently open. */
+  activeWatcherCount(): number
+}
+
+const MAX_JSON_BODY_BYTES = 512 * 1024
+const MAX_METADATA_BATCH = 1000
+const MAX_DIMENSIONS_BATCH = 500
+const IMMUTABLE_ASSET_CACHE = 'public, max-age=31536000, immutable'
+
+const STATIC_CONTENT_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.map': 'application/json; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+}
+
+class BodyError extends Error {
+  readonly status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'BodyError'
+    this.status = status
+  }
+}
+
+function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body)
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(payload),
+    'Cache-Control': 'no-store',
+  })
+  res.end(payload)
+}
+
+function sendError(res: http.ServerResponse, status: number, message: string): void {
+  sendJson(res, status, { error: message })
+}
+
+async function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = []
+  let total = 0
+  for await (const chunk of req) {
+    const buffer = chunk as Buffer
+    total += buffer.length
+    if (total > MAX_JSON_BODY_BYTES) {
+      throw new BodyError(413, 'Request body exceeds the 512 KB limit.')
+    }
+    chunks.push(buffer)
+  }
+  const text = Buffer.concat(chunks).toString('utf-8')
+  if (text.trim().length === 0) {
+    return {}
+  }
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    throw new BodyError(400, 'Request body is not valid JSON.')
+  }
+}
+
+async function sendWebResponse(
+  res: http.ServerResponse,
+  response: Response,
+  extraHeaders?: Record<string, string>,
+): Promise<void> {
+  const headers: Record<string, string> = {}
+  response.headers.forEach((value, key) => {
+    headers[key] = value
+  })
+  if (extraHeaders) {
+    for (const [key, value] of Object.entries(extraHeaders)) {
+      headers[key.toLowerCase()] = value
+    }
+  }
+  res.writeHead(response.status, headers)
+  if (!response.body) {
+    res.end()
+    return
+  }
+  const nodeStream = Readable.fromWeb(response.body as unknown as Parameters<typeof Readable.fromWeb>[0])
+  await new Promise<void>((resolve) => {
+    const done = () => {
+      nodeStream.off('end', done)
+      nodeStream.off('error', done)
+      res.off('close', done)
+      resolve()
+    }
+    nodeStream.once('end', done)
+    nodeStream.once('error', done)
+    res.once('close', done)
+    nodeStream.pipe(res)
+  })
+}
+
+function resolveDefaultVersion(): string {
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url))
+  const candidates = [
+    path.resolve(moduleDir, '..', 'package.json'),
+    path.resolve(moduleDir, '..', '..', 'package.json'),
+  ]
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(candidate, 'utf-8')) as { version?: unknown }
+      if (typeof parsed.version === 'string') {
+        return parsed.version
+      }
+    } catch {
+      // Try the next candidate.
+    }
+  }
+  return '0.0.0'
+}
+
+function resolveDefaultStaticDir(): string | undefined {
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url))
+  const candidates = [path.resolve(moduleDir, '..', 'dist'), path.resolve(moduleDir, '..', '..', 'dist')]
+  for (const candidate of candidates) {
+    try {
+      if (fs.statSync(candidate).isDirectory()) {
+        return candidate
+      }
+    } catch {
+      // Try the next candidate.
+    }
+  }
+  return undefined
+}
+
+export function createDarkframeServer(options: DarkframeServerOptions): DarkframeServer {
+  const root = options.root
+  const rootLabel = options.rootLabel ?? path.basename(root)
+  const readOnly = options.readOnly === true
+  const concurrency = options.concurrency ?? 2
+  const version = options.version ?? resolveDefaultVersion()
+  const staticDir = options.staticDir !== undefined ? options.staticDir : resolveDefaultStaticDir()
+
+  const sandbox: PathSandbox = createPathSandbox(root)
+  const allowlist: IpAllowlist = createIpAllowlist(options.allowCidr)
+  const auth: TokenAuth = createTokenAuth(options.token)
+  const watcherHub: WatcherHub = options.watcherHub ?? createWatcherHub()
+  const tagQueue: TagQueue = createTagQueue({
+    suppress: (realDir, durationMs) => watcherHub.suppressFor(realDir, durationMs),
+  })
+
+  const scheduleDecode = createScheduler(concurrency)
+
+  async function fetchOriginalFile(filePath: string): Promise<Response> {
+    const stats = await fsp.stat(filePath)
+    const stream = fs.createReadStream(filePath)
+    const body = Readable.toWeb(stream) as unknown as ReadableStream
+    const headers = new Headers()
+    headers.set('content-type', getMimeType(path.extname(filePath).toLowerCase()))
+    headers.set('content-length', String(stats.size))
+    headers.set('etag', `"${stats.size.toString(16)}-${Math.round(stats.mtimeMs).toString(16)}"`)
+    headers.set('cache-control', 'no-cache')
+    return new Response(body, { status: 200, headers })
+  }
+
+  const protocolDeps: ProtocolDeps = {
+    isImageFile,
+    fetchOriginalFile,
+    scheduleDecode,
+    getThumbnailJpeg: (filePath) => getThumbnailJpeg(filePath),
+    getPreviewJpeg: (filePath) => getPreviewJpeg(filePath),
+    readThumbnailByIdentity,
+    readPreviewByIdentity,
+  }
+
+  const pbimgHandler = createPbimgHandler(protocolDeps)
+  const pbthumbHandler = createPbthumbHandler(protocolDeps)
+  const pbprevHandler = createPbprevHandler(protocolDeps)
+  const warmer = createPreviewWarmer({
+    hasPreviewByIdentity,
+    scheduleDecode,
+    getPreviewJpeg: (filePath) => getPreviewJpeg(filePath),
+  })
+
+  function mediaRequest(url: URL, realPath: string): Request {
+    const target = new URL(url.toString())
+    target.searchParams.set('path', realPath)
+    return new Request(target.toString())
+  }
+
+  // -------------------------------------------------------------------------
+  // Route handlers
+  // -------------------------------------------------------------------------
+
+  async function handleConfig(res: http.ServerResponse): Promise<void> {
+    sendJson(res, 200, {
+      version,
+      rootLabel,
+      readOnly,
+      capabilities: {
+        browseSubdirs: true,
+        tags: !readOnly,
+        rename: false,
+        trash: false,
+        reveal: false,
+        dragOut: false,
+        autoUpdate: false,
+        download: true,
+      },
+    })
+  }
+
+  async function handleAuthStatus(res: http.ServerResponse, req: http.IncomingMessage): Promise<void> {
+    sendJson(res, 200, {
+      authRequired: auth.authRequired,
+      authenticated: auth.isAuthenticated(req.headers.cookie),
+    })
+  }
+
+  async function handleAuthLogin(res: http.ServerResponse, req: http.IncomingMessage): Promise<void> {
+    const body = (await readJsonBody(req)) as { token?: unknown }
+    const provided = typeof body.token === 'string' ? body.token : ''
+    // Timing-safe comparison against the configured token.
+    const expected = options.token ?? ''
+    const ok =
+      expected.length > 0 &&
+      provided.length === expected.length &&
+      crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(expected))
+    if (!ok) {
+      sendJson(res, 401, { ok: false, message: 'Invalid token.' })
+      return
+    }
+    const forwardedProto = req.headers['x-forwarded-proto']
+    auth.setSessionCookie(res, {
+      encrypted: (req.socket as { encrypted?: boolean }).encrypted === true,
+      forwardedProto: typeof forwardedProto === 'string' ? forwardedProto : undefined,
+    })
+    sendJson(res, 200, { ok: true })
+  }
+
+  async function handleAuthLogout(res: http.ServerResponse): Promise<void> {
+    auth.clearSessionCookie(res)
+    sendJson(res, 200, { ok: true })
+  }
+
+  async function handleDirs(res: http.ServerResponse, url: URL): Promise<void> {
+    const virtualPath = url.searchParams.get('path') ?? '/'
+    const realDir = await sandbox.toReal(virtualPath)
+    const stats = await fsp.stat(realDir)
+    if (!stats.isDirectory()) {
+      sendError(res, 400, 'The selected path is not a directory.')
+      return
+    }
+    const entries = await fsp.readdir(realDir, { withFileTypes: true })
+    const dirs: Array<{ name: string; path: string; hasSubdirs?: boolean }> = []
+    for (const entry of entries) {
+      const name = entry.name
+      if (name.startsWith('.') || name === '@eaDir' || name === '#recycle' || name === '#snapshot') {
+        continue
+      }
+      let isDirectory = entry.isDirectory()
+      if (!isDirectory && entry.isSymbolicLink()) {
+        try {
+          isDirectory = (await fsp.stat(path.join(realDir, name))).isDirectory()
+        } catch {
+          continue
+        }
+      }
+      if (!isDirectory) {
+        continue
+      }
+      const realChild = path.join(realDir, name)
+      let resolvedChild: string
+      try {
+        resolvedChild = await fsp.realpath(realChild)
+      } catch {
+        continue
+      }
+      if (!sandbox.contains(resolvedChild)) {
+        continue
+      }
+      let hasSubdirs: boolean | undefined
+      try {
+        const children = await fsp.readdir(resolvedChild, { withFileTypes: true })
+        hasSubdirs = children.some(
+          (child) =>
+            (child.isDirectory() || child.isSymbolicLink()) &&
+            !child.name.startsWith('.') &&
+            child.name !== '@eaDir' &&
+            child.name !== '#recycle' &&
+            child.name !== '#snapshot',
+        )
+      } catch {
+        hasSubdirs = undefined
+      }
+      const virtualChild = sandbox.realToVirtual(resolvedChild)
+      dirs.push(hasSubdirs === undefined ? { name, path: virtualChild } : { name, path: virtualChild, hasSubdirs })
+    }
+    dirs.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
+    const parent = virtualPath === '/' ? null : parentVirtualPath(virtualPath)
+    sendJson(res, 200, { path: virtualPath, parent, dirs })
+  }
+
+  function parentVirtualPath(virtualPath: string): string | null {
+    const trimmed = virtualPath.replace(/\/+$/, '')
+    const separator = trimmed.lastIndexOf('/')
+    if (separator <= 0) {
+      return '/'
+    }
+    return trimmed.slice(0, separator)
+  }
+
+  async function handleDirectory(res: http.ServerResponse, url: URL): Promise<void> {
+    const virtualPath = url.searchParams.get('path') ?? '/'
+    let realDir: string
+    try {
+      realDir = await sandbox.toReal(virtualPath)
+    } catch (error) {
+      if (error instanceof SandboxError) {
+        // DirectoryLoadResult's failure branch, not the generic error shape.
+        sendJson(res, error.status, { ok: false, code: error.code, message: error.message })
+        return
+      }
+      throw error
+    }
+    let images
+    try {
+      images = await scanDirectory(realDir)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      sendJson(res, code === 'ENOENT' ? 404 : 400, {
+        ok: false,
+        code: code ?? 'scan-failed',
+        message: error instanceof Error ? error.message : 'Could not scan the directory.',
+      })
+      return
+    }
+    const result: DirectoryLoadResult = {
+      ok: true,
+      images: images.map((item) => ({ ...item, path: sandbox.realToVirtual(item.path) })),
+    }
+    sendJson(res, 200, result)
+  }
+
+  async function resolvePathBatch(body: unknown, field: string, max: number): Promise<string[]> {
+    if (typeof body !== 'object' || body === null || !Array.isArray((body as Record<string, unknown>)[field])) {
+      throw new BodyError(400, `Expected an array of '${field}'.`)
+    }
+    const paths = (body as Record<string, unknown>)[field] as unknown[]
+    if (paths.length > max) {
+      throw new BodyError(400, `Too many '${field}' entries (max ${max}).`)
+    }
+    const realPaths: string[] = []
+    for (const entry of paths) {
+      if (typeof entry !== 'string') {
+        throw new BodyError(400, `Every '${field}' entry must be a string.`)
+      }
+      realPaths.push(await sandbox.toReal(entry))
+    }
+    return realPaths
+  }
+
+  async function handleMetadata(res: http.ServerResponse, req: http.IncomingMessage): Promise<void> {
+    const body = await readJsonBody(req)
+    const realPaths = await resolvePathBatch(body, 'paths', MAX_METADATA_BATCH)
+    const results = await loadMetadata(realPaths)
+    sendJson(
+      res,
+      200,
+      results.map((result) => ({ ...result, path: sandbox.realToVirtual(result.path) })),
+    )
+  }
+
+  async function handleDimensions(res: http.ServerResponse, req: http.IncomingMessage): Promise<void> {
+    const body = await readJsonBody(req)
+    const realPaths = await resolvePathBatch(body, 'paths', MAX_DIMENSIONS_BATCH)
+    const results = await loadImageDimensions(realPaths)
+    sendJson(
+      res,
+      200,
+      results.map((result) => ({ ...result, path: sandbox.realToVirtual(result.path) })),
+    )
+  }
+
+  async function handleWarmPreviews(res: http.ServerResponse, req: http.IncomingMessage): Promise<void> {
+    const body = await readJsonBody(req)
+    if (typeof body !== 'object' || body === null || !Array.isArray((body as Record<string, unknown>).items)) {
+      throw new BodyError(400, "Expected an array of 'items'.")
+    }
+    const items = (body as Record<string, unknown>).items as unknown[]
+    const warmItems = []
+    for (const entry of items) {
+      if (typeof entry !== 'object' || entry === null) {
+        throw new BodyError(400, "Every 'items' entry must be an object.")
+      }
+      const record = entry as { path?: unknown; mtime?: unknown; size?: unknown }
+      if (typeof record.path !== 'string') {
+        throw new BodyError(400, "Every 'items' entry needs a string 'path'.")
+      }
+      const realPath = await sandbox.toReal(record.path)
+      warmItems.push({
+        path: realPath,
+        mtime: typeof record.mtime === 'number' ? record.mtime : 0,
+        size: typeof record.size === 'number' ? record.size : 0,
+      })
+    }
+    warmer.warm(warmItems)
+    sendJson(res, 200, { ok: true })
+  }
+
+  async function handleTags(res: http.ServerResponse, url: URL): Promise<void> {
+    const virtualDir = url.searchParams.get('dir') ?? '/'
+    const realDir = await sandbox.toReal(virtualDir)
+    const index: TagIndex | null = await tagQueue.readTagIndex(realDir)
+    sendJson(res, 200, index)
+  }
+
+  async function handleTagsUpdate(res: http.ServerResponse, req: http.IncomingMessage): Promise<void> {
+    if (readOnly) {
+      sendJson(res, 403, { ok: false, message: 'Server is in read-only mode.' })
+      return
+    }
+    const body = (await readJsonBody(req)) as {
+      dir?: unknown
+      names?: unknown
+      add?: unknown
+      remove?: unknown
+      favorite?: unknown
+    }
+    if (typeof body.dir !== 'string') {
+      throw new BodyError(400, 'Expected a string dir.')
+    }
+    const realDir = await sandbox.toReal(body.dir, { forWrite: true })
+    const names = Array.isArray(body.names)
+      ? body.names.filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
+      : []
+    if (names.length === 0) {
+      sendJson(res, 400, { ok: false, message: 'No images to update.' })
+      return
+    }
+    const add = normalizeTagList(body.add)
+    const remove = normalizeTagList(body.remove)
+    const favorite = typeof body.favorite === 'boolean' ? body.favorite : undefined
+    const result: TagUpdateResult = await tagQueue.updateTags(realDir, { names, add, remove, favorite })
+    sendJson(res, result.ok ? 200 : 500, result)
+  }
+
+  function normalizeTagList(value: unknown): string[] {
+    if (!Array.isArray(value)) {
+      return []
+    }
+    return value
+      .filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0)
+      .map((tag) => tag.trim())
+  }
+
+  async function handleExif(res: http.ServerResponse, url: URL): Promise<void> {
+    const virtualPath = url.searchParams.get('path') ?? ''
+    const realPath = await sandbox.toReal(virtualPath)
+    const metadata = await readExifMetadata(realPath)
+    sendJson(res, 200, metadata)
+  }
+
+  async function handleMediaThumb(res: http.ServerResponse, url: URL): Promise<void> {
+    const virtualPath = url.searchParams.get('path') ?? ''
+    const realPath = await sandbox.toReal(virtualPath)
+    const response = await pbthumbHandler(mediaRequest(url, realPath))
+    if (response.status === 404) {
+      // sharp could not decode this format and no nativeImage fallback exists
+      // in headless Node: stream the original bytes so the browser still shows
+      // something instead of a broken image icon.
+      const fallback = await fetchOriginalFile(realPath)
+      await sendWebResponse(res, fallback)
+      return
+    }
+    await sendWebResponse(res, response)
+  }
+
+  async function handleMediaPreview(res: http.ServerResponse, url: URL): Promise<void> {
+    const virtualPath = url.searchParams.get('path') ?? ''
+    const realPath = await sandbox.toReal(virtualPath)
+    const response = await pbprevHandler(mediaRequest(url, realPath))
+    await sendWebResponse(res, response)
+  }
+
+  async function handleMediaOriginal(res: http.ServerResponse, req: http.IncomingMessage, url: URL): Promise<void> {
+    const virtualPath = url.searchParams.get('path') ?? ''
+    const realPath = await sandbox.toReal(virtualPath)
+    const stats = await fsp.stat(realPath)
+    const etag = `"${stats.size.toString(16)}-${Math.round(stats.mtimeMs).toString(16)}"`
+    const ifNoneMatch = req.headers['if-none-match']
+    if (typeof ifNoneMatch === 'string' && ifNoneMatch === etag) {
+      res.writeHead(304, { ETag: etag })
+      res.end()
+      return
+    }
+    const response = await pbimgHandler(mediaRequest(url, realPath))
+    const extraHeaders: Record<string, string> = { etag }
+    if (url.searchParams.get('download') === '1') {
+      extraHeaders['content-disposition'] = `attachment; filename="${path.basename(realPath)}"`
+    }
+    await sendWebResponse(res, response, extraHeaders)
+  }
+
+  async function handleEvents(res: http.ServerResponse, req: http.IncomingMessage, url: URL): Promise<void> {
+    const virtualDir = url.searchParams.get('dir') ?? '/'
+    const realDir = await sandbox.toReal(virtualDir)
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    })
+    res.write('retry: 3000\n\n')
+    res.write(': connected\n\n')
+    const unsubscribe = watcherHub.subscribe(realDir, (event) => {
+      if (res.writableEnded) {
+        return
+      }
+      if (event.type === 'keepalive') {
+        res.write(': keepalive\n\n')
+        return
+      }
+      res.write(`event: change\ndata: ${JSON.stringify({ dir: virtualDir })}\n\n`)
+    })
+    req.on('close', () => {
+      unsubscribe()
+      if (!res.writableEnded) {
+        res.end()
+      }
+    })
+  }
+
+  async function serveStatic(res: http.ServerResponse, pathname: string): Promise<void> {
+    if (staticDir === undefined) {
+      sendError(res, 404, 'No static directory configured.')
+      return
+    }
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(pathname)
+    } catch {
+      sendError(res, 400, 'Malformed path.')
+      return
+    }
+    const relative = decoded.replace(/^\/+/, '')
+    const candidate = path.resolve(staticDir, relative)
+    const staticRoot = path.resolve(staticDir)
+    if (candidate !== staticRoot && !candidate.startsWith(staticRoot + path.sep)) {
+      sendError(res, 404, 'Not found.')
+      return
+    }
+    let filePath = candidate
+    try {
+      const stats = await fsp.stat(filePath)
+      if (!stats.isFile()) {
+        filePath = path.join(staticRoot, 'index.html')
+      }
+    } catch {
+      // SPA fallback: unknown routes render index.html and let the router act.
+      filePath = path.join(staticRoot, 'index.html')
+    }
+    try {
+      const stats = await fsp.stat(filePath)
+      const isAsset = filePath.startsWith(path.join(staticRoot, 'assets') + path.sep)
+      const headers: Record<string, string> = {
+        'Content-Type': STATIC_CONTENT_TYPES[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream',
+        'Content-Length': String(stats.size),
+        'Cache-Control': isAsset ? IMMUTABLE_ASSET_CACHE : 'no-cache',
+        ETag: `"${stats.size.toString(16)}-${Math.round(stats.mtimeMs).toString(16)}"`,
+      }
+      const stream = fs.createReadStream(filePath)
+      res.writeHead(200, headers)
+      stream.on('error', () => {
+        res.destroy()
+      })
+      stream.pipe(res)
+      await new Promise<void>((resolve) => {
+        stream.once('end', () => resolve())
+        stream.once('error', () => resolve())
+        res.once('close', () => resolve())
+      })
+    } catch {
+      sendError(res, 404, 'Not found.')
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Request pipeline
+  // -------------------------------------------------------------------------
+
+  async function route(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', 'http://localhost')
+    const pathname = url.pathname
+    const method = req.method ?? 'GET'
+
+    // 1. IP allowlist — rejected before touching disk or auth.
+    if (!allowlist.allows(req.socket.remoteAddress)) {
+      sendError(res, 403, 'Forbidden')
+      return
+    }
+
+    // 2. Token gate: /api/* (except /api/auth/*) and /media/* need a session;
+    //    the static SPA still loads so the unlock screen can render.
+    if (auth.authRequired && !auth.isAuthenticated(req.headers.cookie)) {
+      const isAuthRoute = pathname.startsWith('/api/auth/')
+      if ((pathname.startsWith('/api/') || pathname.startsWith('/media/')) && !isAuthRoute) {
+        sendError(res, 401, 'Unauthorized')
+        return
+      }
+    }
+
+    // 3. CSRF guard on every POST.
+    if (method === 'POST' && !isCsrfSafe(req.headers)) {
+      sendError(res, 403, 'CSRF check failed.')
+      return
+    }
+
+    if (method === 'GET') {
+      if (pathname === '/api/config') {
+        await handleConfig(res)
+        return
+      }
+      if (pathname === '/api/auth/status') {
+        await handleAuthStatus(res, req)
+        return
+      }
+      if (pathname === '/api/dirs') {
+        await handleDirs(res, url)
+        return
+      }
+      if (pathname === '/api/directory') {
+        await handleDirectory(res, url)
+        return
+      }
+      if (pathname === '/api/tags') {
+        await handleTags(res, url)
+        return
+      }
+      if (pathname === '/api/exif') {
+        await handleExif(res, url)
+        return
+      }
+      if (pathname === '/media/thumb') {
+        await handleMediaThumb(res, url)
+        return
+      }
+      if (pathname === '/media/preview') {
+        await handleMediaPreview(res, url)
+        return
+      }
+      if (pathname === '/media/original') {
+        await handleMediaOriginal(res, req, url)
+        return
+      }
+      if (pathname === '/api/events') {
+        await handleEvents(res, req, url)
+        return
+      }
+      await serveStatic(res, pathname)
+      return
+    }
+
+    if (method === 'POST') {
+      if (pathname === '/api/auth/login') {
+        await handleAuthLogin(res, req)
+        return
+      }
+      if (pathname === '/api/auth/logout') {
+        await handleAuthLogout(res)
+        return
+      }
+      if (pathname === '/api/metadata') {
+        await handleMetadata(res, req)
+        return
+      }
+      if (pathname === '/api/dimensions') {
+        await handleDimensions(res, req)
+        return
+      }
+      if (pathname === '/api/previews/warm') {
+        await handleWarmPreviews(res, req)
+        return
+      }
+      if (pathname === '/api/tags/update') {
+        await handleTagsUpdate(res, req)
+        return
+      }
+      sendError(res, 404, 'Not found.')
+      return
+    }
+
+    sendError(res, 405, 'Method not allowed.')
+  }
+
+  const server = http.createServer((req, res) => {
+    route(req, res).catch((error: unknown) => {
+      if (res.headersSent) {
+        res.destroy()
+        return
+      }
+      if (error instanceof SandboxError) {
+        sendError(res, error.status, error.message)
+        return
+      }
+      if (error instanceof BodyError) {
+        sendError(res, error.status, error.message)
+        return
+      }
+      console.error('Unhandled server error:', error)
+      sendError(res, 500, 'Internal server error.')
+    })
+  })
+
+  async function listen(port = 4173, host = '0.0.0.0'): Promise<number> {
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: Error) => {
+        server.off('listening', onListening)
+        reject(error)
+      }
+      const onListening = () => {
+        server.off('error', onError)
+        resolve()
+      }
+      server.once('error', onError)
+      server.once('listening', onListening)
+      server.listen(port, host)
+    })
+    const address = server.address()
+    return typeof address === 'object' && address !== null ? address.port : port
+  }
+
+  async function close(): Promise<void> {
+    watcherHub.closeAll()
+    server.closeAllConnections?.()
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()))
+    })
+  }
+
+  function activeWatcherCount(): number {
+    return watcherHub.activeWatcherCount()
+  }
+
+  return { server, listen, close, activeWatcherCount }
+}

@@ -1,0 +1,13 @@
+# Build context hygiene: only source, manifests, and configs belong in the
+# image. Everything below is either regenerated inside the builder or never
+# needed at runtime.
+node_modules
+release
+dist
+dist-electron
+dist-server
+bench-data
+.git
+.agents
+tests
+docs

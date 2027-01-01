@@ -1,0 +1,39 @@
+# Darkframe headless server — Synology DS1821+ Container Manager template.
+#
+# Edit the two volume paths below to match your share layout, then deploy.
+# The image is built from the repo Dockerfile (multi-stage node:22-slim);
+# electron is a devDependency, so the running image carries no Electron binary.
+services:
+  darkframe:
+    build:
+      context: .
+    image: darkframe:latest
+    container_name: darkframe
+    restart: unless-stopped
+    ports:
+      # Host port : container port. Change the left side if 4173 is taken.
+      - "4173:4173"
+    volumes:
+      # Photo root. Use :ro together with DARKFRAME_READ_ONLY=true for a
+      # write-protected library (tags & favorites become read-only).
+      - /volume1/photos:/photos:rw
+      # Local SSD cache for thumbnails, previews, and the metadata cache.
+      - /volume1/docker/darkframe-cache:/cache:rw
+    environment:
+      DARKFRAME_ROOT: /photos
+      DARKFRAME_CACHE_DIR: /cache
+      DARKFRAME_CONCURRENCY: "2"
+      DARKFRAME_CACHE_MAX_MB: "2048"
+      # Uncomment to gate the UI behind a passphrase (session-cookie auth).
+      # DARKFRAME_TOKEN: change-me
+      # Uncomment to allow any source IP (default: loopback + RFC1918 +
+      # Tailscale only).
+      # DARKFRAME_ALLOW_CIDR: any
+      # Uncomment for a read-only library (pair with the :ro mount above).
+      # DARKFRAME_READ_ONLY: "true"
+    # Guardrail: sharp's decode budget plus the Node heap stay well under this
+    # on a 64 GB NAS; raise it only if you browse huge albums concurrently.
+    mem_limit: 512m
+    # Synology permission note: the container runs as uid 1000 (node). Either
+    # chown the mounts to 1000:1000 once, or uncomment and match your share:
+    # user: "1024:1000"

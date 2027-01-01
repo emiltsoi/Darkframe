@@ -1,0 +1,39 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "outDir": "dist-server",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "types": ["node"],
+    "declaration": false,
+    "sourceMap": false,
+    "incremental": true,
+    "tsBuildInfoFile": "./dist-server/.tsbuildinfo.json"
+  },
+  // The headless server build: server/ plus exactly the PURE electron modules
+  // it imports (zero 'electron' imports anywhere in the graph, so dist-server/
+  // runs under plain Node). main/menu/preload/updater are the Electron-only
+  // shells and are excluded so they can never leak into the output tree.
+  "include": [
+    "server/**/*.ts",
+    "electron/scan.ts",
+    "electron/exif.ts",
+    "electron/tags-write.ts",
+    "electron/fs-utils.ts",
+    "electron/scheduler.ts",
+    "electron/warming.ts",
+    "electron/watcher.ts",
+    "electron/protocols.ts",
+    "electron/types.ts",
+    "electron/utils.ts",
+    "electron/disk-cache.ts",
+    "electron/cache-runtime.ts",
+    "electron/metadata-cache.ts",
+    "electron/thumbnail-cache.ts",
+    "electron/preview-cache.ts"
+  ],
+  "exclude": ["electron/main.ts", "electron/menu.ts", "electron/preload.cts", "electron/updater.ts"]
+}

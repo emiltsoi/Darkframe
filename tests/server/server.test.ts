@@ -1,0 +1,463 @@
+// @vitest-environment node
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+import sharp from 'sharp'
+import { createDarkframeServer, type DarkframeServer } from '../../server/app'
+import { configureCacheRuntime, resetCacheRuntimeForTests } from '../../electron/cache-runtime'
+import { resetMetadataCacheForTests } from '../../electron/metadata-cache'
+
+// Live HTTP integration tests: a real server on port 0 against a real temp
+// photo directory with real JPEG/PNG fixtures (generated with sharp), nested
+// subfolders, an orientation-6 JPEG, and Synology @eaDir / dot-dir decoys.
+// happy-dom would be wrong here — this is plain Node, real sockets, real disk.
+
+const tmpDirs: string[] = []
+
+function makeTmpDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  tmpDirs.push(dir)
+  return dir
+}
+
+const CSRF = { 'Content-Type': 'application/json', 'X-Darkframe-Client': '1' }
+
+let root: string
+let cacheDir: string
+let staticDir: string
+let server: DarkframeServer
+let baseUrl: string
+
+async function makeFixtures(): Promise<void> {
+  const jpeg = await sharp({ create: { width: 64, height: 48, channels: 3, background: { r: 200, g: 30, b: 30 } } })
+    .jpeg()
+    .toBuffer()
+  const png = await sharp({ create: { width: 40, height: 40, channels: 4, background: { r: 30, g: 200, b: 30 } } })
+    .png()
+    .toBuffer()
+  // Orientation 6 = rotate 90° CW to display: a 400x200 source must come back
+  // out of the thumbnail pipeline as a 200x400 (portrait) image.
+  const oriented = await sharp({ create: { width: 400, height: 200, channels: 3, background: { r: 30, g: 30, b: 200 } } })
+    .jpeg()
+    .withMetadata({ orientation: 6 })
+    .toBuffer()
+
+  fs.writeFileSync(path.join(root, 'small.jpg'), jpeg)
+  fs.writeFileSync(path.join(root, 'small.png'), png)
+  fs.writeFileSync(path.join(root, 'orient6.jpg'), oriented)
+  fs.mkdirSync(path.join(root, 'nested', '2026', 'kyoto'), { recursive: true })
+  fs.writeFileSync(path.join(root, 'nested', '2026', 'kyoto', 'DSC_0001.jpg'), jpeg)
+  // Synology DSM decoys: must never appear in listings.
+  fs.mkdirSync(path.join(root, '@eaDir'), { recursive: true })
+  fs.writeFileSync(path.join(root, '@eaDir', 'THUMB@.jpg'), jpeg)
+  fs.mkdirSync(path.join(root, '.hidden'), { recursive: true })
+  fs.writeFileSync(path.join(root, '.hidden', 'secret.jpg'), jpeg)
+  fs.mkdirSync(path.join(root, '#recycle'), { recursive: true })
+}
+
+function makeStaticDir(): string {
+  const dir = makeTmpDir('pb-server-static-')
+  fs.writeFileSync(path.join(dir, 'index.html'), '<!doctype html><title>Darkframe</title>')
+  fs.mkdirSync(path.join(dir, 'assets'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'assets', 'app.js'), 'console.log(1)')
+  return dir
+}
+
+beforeAll(async () => {
+  root = makeTmpDir('pb-server-root-')
+  await makeFixtures()
+  cacheDir = makeTmpDir('pb-server-cache-')
+  staticDir = makeStaticDir()
+  configureCacheRuntime({ getCacheRootDir: () => cacheDir })
+  server = createDarkframeServer({ root, rootLabel: 'Photos', staticDir, version: '9.9.9-test' })
+  const port = await server.listen(0, '127.0.0.1')
+  baseUrl = `http://127.0.0.1:${port}`
+})
+
+afterAll(async () => {
+  await server.close()
+  resetCacheRuntimeForTests()
+  resetMetadataCacheForTests()
+  while (tmpDirs.length) {
+    const dir = tmpDirs.pop()
+    if (dir) {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+beforeEach(() => {
+  resetMetadataCacheForTests()
+})
+
+afterEach(() => {
+  // Remove any _tags.json the tag tests wrote so later tests start clean.
+  const tagsPath = path.join(root, '_tags.json')
+  if (fs.existsSync(tagsPath)) {
+    fs.rmSync(tagsPath, { force: true })
+  }
+})
+
+async function getJson(urlPath: string): Promise<{ status: number; body: unknown; headers: Headers }> {
+  const response = await fetch(`${baseUrl}${urlPath}`)
+  const text = await response.text()
+  let body: unknown
+  try {
+    body = JSON.parse(text)
+  } catch {
+    body = text
+  }
+  return { status: response.status, body, headers: response.headers }
+}
+
+async function postJson(urlPath: string, payload: unknown, headers: Record<string, string> = CSRF): Promise<{ status: number; body: unknown }> {
+  const response = await fetch(`${baseUrl}${urlPath}`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  })
+  const text = await response.text()
+  let body: unknown
+  try {
+    body = JSON.parse(text)
+  } catch {
+    body = text
+  }
+  return { status: response.status, body }
+}
+
+describe('GET /api/config', () => {
+  it('reports version, root label, read-only flag and capabilities', async () => {
+    const { status, body } = await getJson('/api/config')
+    expect(status).toBe(200)
+    expect(body).toEqual({
+      version: '9.9.9-test',
+      rootLabel: 'Photos',
+      readOnly: false,
+      capabilities: {
+        browseSubdirs: true,
+        tags: true,
+        rename: false,
+        trash: false,
+        reveal: false,
+        dragOut: false,
+        autoUpdate: false,
+        download: true,
+      },
+    })
+  })
+})
+
+describe('GET /api/dirs', () => {
+  it('lists subdirectories, hides @eaDir and dot-dirs, sorted case-insensitively', async () => {
+    const { status, body } = await getJson('/api/dirs?path=/')
+    expect(status).toBe(200)
+    const result = body as { path: string; parent: string | null; dirs: Array<{ name: string; path: string; hasSubdirs?: boolean }> }
+    expect(result.path).toBe('/')
+    expect(result.parent).toBeNull()
+    const names = result.dirs.map((dir) => dir.name)
+    expect(names).toContain('nested')
+    expect(names).not.toContain('@eaDir')
+    expect(names).not.toContain('.hidden')
+    expect(names).not.toContain('#recycle')
+    const nested = result.dirs.find((dir) => dir.name === 'nested')
+    expect(nested?.path).toBe('/nested')
+    expect(nested?.hasSubdirs).toBe(true)
+  })
+
+  it('reports the parent for nested paths and descends correctly', async () => {
+    const { body } = await getJson('/api/dirs?path=/nested')
+    const result = body as { path: string; parent: string | null; dirs: Array<{ name: string }> }
+    expect(result.path).toBe('/nested')
+    expect(result.parent).toBe('/')
+    expect(result.dirs.map((dir) => dir.name)).toEqual(['2026'])
+  })
+
+  it('rejects DSM and hidden segments', async () => {
+    expect((await getJson('/api/dirs?path=/@eaDir')).status).toBe(403)
+    expect((await getJson('/api/dirs?path=/.hidden')).status).toBe(400)
+  })
+})
+
+describe('GET /api/directory', () => {
+  it('returns virtual paths only — zero host path leakage', async () => {
+    const { status, body } = await getJson('/api/directory?path=/')
+    expect(status).toBe(200)
+    const result = body as { ok: boolean; images: Array<{ path: string; name: string }> }
+    expect(result.ok).toBe(true)
+    const names = result.images.map((image) => image.name).sort()
+    expect(names).toEqual(['orient6.jpg', 'small.jpg', 'small.png'])
+    for (const image of result.images) {
+      expect(image.path.startsWith('/')).toBe(true)
+      expect(image.path).not.toContain(root)
+      expect(image.path).not.toContain('\\')
+    }
+    const raw = JSON.stringify(body)
+    expect(raw).not.toContain(root)
+  })
+
+  it('scans nested directories', async () => {
+    const { body } = await getJson('/api/directory?path=/nested/2026/kyoto')
+    const result = body as { ok: boolean; images: Array<{ path: string }> }
+    expect(result.ok).toBe(true)
+    expect(result.images[0]?.path).toBe('/nested/2026/kyoto/DSC_0001.jpg')
+  })
+
+  it('404s a missing directory', async () => {
+    const { status, body } = await getJson('/api/directory?path=/nowhere')
+    expect(status).toBe(404)
+    expect(body).toMatchObject({ ok: false })
+  })
+})
+
+describe('POST /api/metadata and /api/dimensions', () => {
+  it('stats files and returns virtual paths', async () => {
+    const { status, body } = await postJson('/api/metadata', { paths: ['/small.jpg', '/small.png'] })
+    expect(status).toBe(200)
+    const results = body as Array<{ path: string; size: number; modifiedTime: number; mimeType: string }>
+    expect(results).toHaveLength(2)
+    expect(results.map((result) => result.path).sort()).toEqual(['/small.jpg', '/small.png'])
+    expect(results.find((result) => result.path === '/small.jpg')?.mimeType).toBe('image/jpeg')
+    expect(results.every((result) => result.size > 0 && result.modifiedTime > 0)).toBe(true)
+  })
+
+  it('reads dimensions and caches them', async () => {
+    const { status, body } = await postJson('/api/dimensions', { paths: ['/small.jpg', '/small.png'] })
+    expect(status).toBe(200)
+    const results = body as Array<{ path: string; width: number | null; height: number | null }>
+    const jpg = results.find((result) => result.path === '/small.jpg')
+    const png = results.find((result) => result.path === '/small.png')
+    expect(jpg?.width).toBe(64)
+    expect(jpg?.height).toBe(48)
+    expect(png?.width).toBe(40)
+    expect(png?.height).toBe(40)
+  })
+
+  it('rejects oversized batches and invalid paths', async () => {
+    const tooMany = await postJson('/api/metadata', { paths: Array.from({ length: 1001 }, (_, i) => `/small.jpg#${i}`) })
+    expect(tooMany.status).toBe(400)
+    const badPath = await postJson('/api/metadata', { paths: ['/../etc'] })
+    expect(badPath.status).toBe(400)
+  })
+})
+
+describe('GET /media/*', () => {
+  it('serves an immutable-cache JPEG thumbnail', async () => {
+    const response = await fetch(`${baseUrl}/media/thumb?path=/small.jpg&v=123&sz=456`)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('image/jpeg')
+    expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    const bytes = Buffer.from(await response.arrayBuffer())
+    expect(bytes.subarray(0, 2).equals(Buffer.from([0xff, 0xd8]))).toBe(true)
+    const metadata = await sharp(bytes).metadata()
+    expect(metadata.format).toBe('jpeg')
+    expect(metadata.width).toBe(64)
+    expect(metadata.height).toBe(48)
+  })
+
+  it('auto-rotates an orientation-6 JPEG in the thumbnail pipeline', async () => {
+    const response = await fetch(`${baseUrl}/media/thumb?path=/orient6.jpg&v=1&sz=2`)
+    expect(response.status).toBe(200)
+    const bytes = Buffer.from(await response.arrayBuffer())
+    const metadata = await sharp(bytes).metadata()
+    // 400x200 source rotated 90° → 200x400, fit inside 320x240 → 120x240.
+    expect(metadata.width).toBe(120)
+    expect(metadata.height).toBe(240)
+  })
+
+  it('serves a preview JPEG', async () => {
+    const response = await fetch(`${baseUrl}/media/preview?path=/small.jpg&v=7&sz=8`)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('image/jpeg')
+    const bytes = Buffer.from(await response.arrayBuffer())
+    const metadata = await sharp(bytes).metadata()
+    expect(metadata.format).toBe('jpeg')
+  })
+
+  it('serves the original with download=1 as an attachment', async () => {
+    const response = await fetch(`${baseUrl}/media/original?path=/small.jpg&download=1`)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-disposition')).toBe('attachment; filename="small.jpg"')
+    expect(response.headers.get('content-type')).toBe('image/jpeg')
+    const bytes = Buffer.from(await response.arrayBuffer())
+    expect(bytes.length).toBe(fs.statSync(path.join(root, 'small.jpg')).size)
+  })
+
+  it('serves the original without download as inline bytes', async () => {
+    const response = await fetch(`${baseUrl}/media/original?path=/small.png`)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-disposition')).toBeNull()
+    expect(response.headers.get('content-type')).toBe('image/png')
+  })
+
+  it('404s a path outside the sandbox', async () => {
+    const response = await fetch(`${baseUrl}/media/thumb?path=/../etc/passwd`)
+    expect(response.status).toBe(400)
+  })
+})
+
+describe('tags', () => {
+  it('writes _tags.json through POST /api/tags/update and reads it back', async () => {
+    const update = await postJson('/api/tags/update', { dir: '/', names: ['small.jpg', 'small.png'], add: ['trip'] })
+    expect(update.status).toBe(200)
+    const result = update.body as { ok: boolean; index: { images: Record<string, { tags: string[] }> } }
+    expect(result.ok).toBe(true)
+    // Key resolution follows the renderer's contract: small.jpg and small.png
+    // share the extensionless 'small' entry, so both names land on one record.
+    expect(result.index.images['small']?.tags).toEqual(['trip'])
+    expect(result.index.images['small.png']).toBeUndefined()
+
+    const onDisk = JSON.parse(fs.readFileSync(path.join(root, '_tags.json'), 'utf-8')) as {
+      images: Record<string, { tags: string[] }>
+    }
+    expect(onDisk.images['small']?.tags).toEqual(['trip'])
+
+    const read = await getJson('/api/tags?dir=/')
+    expect(read.status).toBe(200)
+    expect(read.body).toMatchObject({ images: { small: { tags: ['trip'] } } })
+  })
+
+  it('marks favorites and removes tags', async () => {
+    await postJson('/api/tags/update', { dir: '/', names: ['small.jpg'], add: ['trip'], favorite: true })
+    await postJson('/api/tags/update', { dir: '/', names: ['small.jpg'], remove: ['trip'] })
+    const read = await getJson('/api/tags?dir=/')
+    const index = read.body as { images: Record<string, { tags: string[]; favorite?: boolean }> }
+    expect(index.images['small']?.favorite).toBe(true)
+    expect(index.images['small']?.tags).toEqual([])
+  })
+
+  it('requires the CSRF header', async () => {
+    const response = await postJson('/api/tags/update', { dir: '/', names: ['small.jpg'], add: ['x'] }, { 'Content-Type': 'application/json' })
+    expect(response.status).toBe(403)
+  })
+
+  it('returns 403 under readOnly', async () => {
+    const readOnlyRoot = makeTmpDir('pb-server-readonly-')
+    fs.writeFileSync(path.join(readOnlyRoot, 'a.jpg'), Buffer.from('x'))
+    const readOnlyServer = createDarkframeServer({ root: readOnlyRoot, readOnly: true })
+    const port = await readOnlyServer.listen(0, '127.0.0.1')
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/api/tags/update`, {
+        method: 'POST',
+        headers: CSRF,
+        body: JSON.stringify({ dir: '/', names: ['a.jpg'], add: ['x'] }),
+      })
+      expect(response.status).toBe(403)
+      expect(await response.json()).toMatchObject({ ok: false })
+      const config = await fetch(`http://127.0.0.1:${port}/api/config`)
+      expect((await config.json()) as { readOnly: boolean }).toMatchObject({ readOnly: true })
+    } finally {
+      await readOnlyServer.close()
+    }
+  })
+})
+
+describe('SSE /api/events', () => {
+  it('attaches a watcher on connect, suppresses self-writes, emits external changes, closes on disconnect', async () => {
+    const controller = new AbortController()
+    const response = await fetch(`${baseUrl}/api/events?dir=/`, { signal: controller.signal })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('text/event-stream; charset=utf-8')
+    const reader = response.body!.getReader()
+    const decoder = new TextDecoder()
+    let text = ''
+    const readUntil = async (predicate: (accumulated: string) => boolean, timeoutMs: number): Promise<string> => {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        const result = await reader.read()
+        if (result.done) {
+          break
+        }
+        text += decoder.decode(result.value, { stream: true })
+        if (predicate(text)) {
+          return text
+        }
+      }
+      return text
+    }
+
+    // The stream opens with a comment; the watcher attaches on first subscribe.
+    await readUntil((accumulated) => accumulated.includes(': connected'), 2000)
+    expect(server.activeWatcherCount()).toBe(1)
+
+    // An external file edit fires a debounced change event.
+    fs.writeFileSync(path.join(root, 'external-edit.jpg'), Buffer.from('x'))
+    await readUntil((accumulated) => accumulated.includes('event: change'), 3000)
+    const changesAfterExternal = (text.match(/event: change/g) ?? []).length
+    expect(changesAfterExternal).toBe(1)
+
+    // A tags/update write is suppressed: no redundant change event.
+    await postJson('/api/tags/update', { dir: '/', names: ['small.jpg'], add: ['sse'] })
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    expect((text.match(/event: change/g) ?? []).length).toBe(changesAfterExternal)
+
+    // Disconnecting closes the watcher immediately.
+    controller.abort()
+    const deadline = Date.now() + 3000
+    while (server.activeWatcherCount() > 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    expect(server.activeWatcherCount()).toBe(0)
+  })
+
+  it('ref-counts: two subscribers share one watcher, last disconnect closes it', async () => {
+    const first = new AbortController()
+    const second = new AbortController()
+    const responseA = await fetch(`${baseUrl}/api/events?dir=/nested`, { signal: first.signal })
+    const responseB = await fetch(`${baseUrl}/api/events?dir=/nested`, { signal: second.signal })
+    expect(responseA.status).toBe(200)
+    expect(responseB.status).toBe(200)
+    expect(server.activeWatcherCount()).toBe(1)
+    first.abort()
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(server.activeWatcherCount()).toBe(1)
+    second.abort()
+    const deadline = Date.now() + 3000
+    while (server.activeWatcherCount() > 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    expect(server.activeWatcherCount()).toBe(0)
+  })
+})
+
+describe('static SPA', () => {
+  it('serves index.html no-cache and /assets/* immutable', async () => {
+    const index = await fetch(`${baseUrl}/`)
+    expect(index.status).toBe(200)
+    expect(index.headers.get('content-type')).toContain('text/html')
+    expect(index.headers.get('cache-control')).toBe('no-cache')
+    expect(await index.text()).toContain('Darkframe')
+
+    const asset = await fetch(`${baseUrl}/assets/app.js`)
+    expect(asset.status).toBe(200)
+    expect(asset.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    expect(asset.headers.get('content-type')).toContain('text/javascript')
+  })
+
+  it('falls back to index.html for unknown routes', async () => {
+    const response = await fetch(`${baseUrl}/some/spa/route`)
+    expect(response.status).toBe(200)
+    expect(await response.text()).toContain('Darkframe')
+  })
+})
+
+describe('body limits', () => {
+  it('rejects JSON bodies over 512 KB', async () => {
+    const response = await fetch(`${baseUrl}/api/metadata`, {
+      method: 'POST',
+      headers: CSRF,
+      body: JSON.stringify({ paths: [], pad: 'x'.repeat(600 * 1024) }),
+    })
+    expect(response.status).toBe(413)
+  })
+
+  it('rejects malformed JSON', async () => {
+    const response = await fetch(`${baseUrl}/api/metadata`, {
+      method: 'POST',
+      headers: CSRF,
+      body: '{not json',
+    })
+    expect(response.status).toBe(400)
+  })
+})
