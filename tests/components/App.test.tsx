@@ -1065,8 +1065,9 @@ describe('App composition', () => {
 
     fireEvent.keyDown(window, { key: 'F2' })
     // The dialog opens on a state flip; give a slow CI runner room before
-    // asserting on its input (findByRole's default 1000 ms was tight).
-    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy(), { timeout: 3000 })
+    // asserting on its input (findByRole's default 1000 ms was tight, and the
+    // coverage-instrumented run on CI needs more headroom than 3 s).
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy(), { timeout: 6000 })
     const input = screen.getByRole('textbox', { name: 'New file name' })
     expect(screen.getByRole('dialog')).toBeTruthy()
 
