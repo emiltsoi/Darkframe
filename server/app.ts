@@ -291,10 +291,15 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
     const provided = typeof body.token === 'string' ? body.token : ''
     // Timing-safe comparison against the configured token.
     const expected = options.token ?? ''
+    // Compare UTF-8 BYTE lengths, not UTF-16 code units: a multi-byte
+    // character makes the buffers differ in byte length and timingSafeEqual
+    // would throw RangeError instead of returning false.
+    const providedBytes = Buffer.from(provided, 'utf8')
+    const expectedBytes = Buffer.from(expected, 'utf8')
     const ok =
-      expected.length > 0 &&
-      provided.length === expected.length &&
-      crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(expected))
+      expectedBytes.length > 0 &&
+      providedBytes.length === expectedBytes.length &&
+      crypto.timingSafeEqual(providedBytes, expectedBytes)
     if (!ok) {
       sendJson(res, 401, { ok: false, message: 'Invalid token.' })
       return
@@ -399,10 +404,13 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
       images = await scanDirectory(realDir)
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
+      // Full error server-side; the client gets a generic message so an EACCES
+      // never exposes the host path.
+      console.error('Failed to scan directory:', error)
       sendJson(res, code === 'ENOENT' ? 404 : 400, {
         ok: false,
         code: code ?? 'scan-failed',
-        message: error instanceof Error ? error.message : 'Could not scan the directory.',
+        message: 'Could not scan the directory.',
       })
       return
     }
@@ -535,6 +543,13 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
   async function handleMediaThumb(res: http.ServerResponse, url: URL): Promise<void> {
     const virtualPath = url.searchParams.get('path') ?? ''
     const realPath = await sandbox.toReal(virtualPath)
+    // Only images reach the media pipeline: _tags.json, directories, and other
+    // strays must 404 here instead of falling through to the original-bytes
+    // fallback (which would stream them or throw EISDIR).
+    if (!isImageFile(realPath)) {
+      sendError(res, 404, 'Not an image.')
+      return
+    }
     const response = await pbthumbHandler(mediaRequest(url, realPath))
     if (response.status === 404) {
       // sharp could not decode this format and no nativeImage fallback exists
@@ -550,6 +565,10 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
   async function handleMediaPreview(res: http.ServerResponse, url: URL): Promise<void> {
     const virtualPath = url.searchParams.get('path') ?? ''
     const realPath = await sandbox.toReal(virtualPath)
+    if (!isImageFile(realPath)) {
+      sendError(res, 404, 'Not an image.')
+      return
+    }
     const response = await pbprevHandler(mediaRequest(url, realPath))
     await sendWebResponse(res, response)
   }
@@ -557,6 +576,10 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
   async function handleMediaOriginal(res: http.ServerResponse, req: http.IncomingMessage, url: URL): Promise<void> {
     const virtualPath = url.searchParams.get('path') ?? ''
     const realPath = await sandbox.toReal(virtualPath)
+    if (!isImageFile(realPath)) {
+      sendError(res, 404, 'Not an image.')
+      return
+    }
     const stats = await fsp.stat(realPath)
     const etag = `"${stats.size.toString(16)}-${Math.round(stats.mtimeMs).toString(16)}"`
     const ifNoneMatch = req.headers['if-none-match']
@@ -568,7 +591,13 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
     const response = await pbimgHandler(mediaRequest(url, realPath))
     const extraHeaders: Record<string, string> = { etag }
     if (url.searchParams.get('download') === '1') {
-      extraHeaders['content-disposition'] = `attachment; filename="${path.basename(realPath)}"`
+      // RFC 5987: writeHead throws ERR_INVALID_CHAR on non-ASCII filenames and
+      // a bare quote breaks the header, so pair an ASCII fallback with the
+      // UTF-8 encoded form every modern browser prefers.
+      const base = path.basename(realPath)
+      const asciiFallback = base.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_')
+      extraHeaders['content-disposition'] =
+        `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(base)}`
     }
     await sendWebResponse(res, response, extraHeaders)
   }

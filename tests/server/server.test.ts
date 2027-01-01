@@ -278,10 +278,23 @@ describe('GET /media/*', () => {
   it('serves the original with download=1 as an attachment', async () => {
     const response = await fetch(`${baseUrl}/media/original?path=/small.jpg&download=1`)
     expect(response.status).toBe(200)
-    expect(response.headers.get('content-disposition')).toBe('attachment; filename="small.jpg"')
+    // RFC 5987: ASCII fallback plus the UTF-8 encoded form.
+    expect(response.headers.get('content-disposition')).toBe(
+      'attachment; filename="small.jpg"; filename*=UTF-8\'\'small.jpg',
+    )
     expect(response.headers.get('content-type')).toBe('image/jpeg')
     const bytes = Buffer.from(await response.arrayBuffer())
     expect(bytes.length).toBe(fs.statSync(path.join(root, 'small.jpg')).size)
+
+    // A non-ASCII name must not throw ERR_INVALID_CHAR in writeHead.
+    const unicode = path.join(root, '京都.jpg')
+    fs.writeFileSync(unicode, fs.readFileSync(path.join(root, 'small.jpg')))
+    const unicodeResponse = await fetch(`${baseUrl}/media/original?path=${encodeURIComponent('/京都.jpg')}&download=1`)
+    expect(unicodeResponse.status).toBe(200)
+    expect(unicodeResponse.headers.get('content-disposition')).toBe(
+      'attachment; filename="__.jpg"; filename*=UTF-8\'\'%E4%BA%AC%E9%83%BD.jpg',
+    )
+    fs.rmSync(unicode, { force: true })
   })
 
   it('serves the original without download as inline bytes', async () => {

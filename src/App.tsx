@@ -308,7 +308,10 @@ export default function App() {
   // Web mode: pull the server config once so the breadcrumb root label, the
   // read-only affordances, and the download button have their inputs (§4.2).
   useEffect(() => {
-    if (!isWebMode) {
+    // Wait for auth: on a --token server the config call 401s until the
+    // session cookie exists, and a swallowed 401 would leave rootLabel and
+    // readOnly stuck at their defaults forever.
+    if (!isWebMode || !isAuthReady) {
       return
     }
     let cancelled = false
@@ -322,7 +325,7 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [isWebMode, api])
+  }, [isWebMode, isAuthReady, api])
 
   // Web mode auth gate (§4.3): the initial folder load stays gated until the
   // server reports authenticated (or no token is required), so a
@@ -1403,6 +1406,15 @@ export default function App() {
       void handleToggleFavorite([image])
     }
   }, [handleToggleFavorite])
+
+  // Viewer info-bar Download original: ref-backed like the star above so the
+  // inline arrow at the call site can't break memo(Viewer).
+  const handleViewerDownloadOriginal = useCallback(() => {
+    const image = imagesListRef.current[selectedIndexRef.current]
+    if (image) {
+      handleDownloadOriginal(image)
+    }
+  }, [handleDownloadOriginal])
 
   // Viewer info-bar entry point: open the editor for the active selection —
   // the whole multi-selection when 2+ images are selected, else the viewed
@@ -2536,6 +2548,11 @@ export default function App() {
   if (isWebMode && authState === 'locked') {
     return <WebAuthGate onUnlocked={() => setAuthState('ready')} />
   }
+  // While the auth status is in flight, hold a blank backdrop instead of
+  // flashing a frame of full app chrome before the gate mounts.
+  if (isWebMode && authState === 'checking') {
+    return <div className="web-auth-gate" aria-hidden="true" />
+  }
 
   return (
     <div
@@ -2681,7 +2698,7 @@ export default function App() {
               onExit={handleExitCompare}
               onPaneContextMenu={handleComparePaneContextMenu}
               onTagClick={handleTagToggle}
-              onToggleFavorite={handleComparePaneFavorite}
+              onToggleFavorite={readOnly ? undefined : handleComparePaneFavorite}
             />
           ) : viewMode === 'grid' ? (
             <GridView
@@ -2761,7 +2778,7 @@ export default function App() {
             onOpenRecentFolder={handleOpenRecentFolder}
             onStageContextMenu={handleStageContextMenu}
             onStartFileDrag={handleStartFileDrag}
-            onDownloadOriginal={isWebMode && selectedImage ? () => handleDownloadOriginal(selectedImage) : undefined}
+            onDownloadOriginal={isWebMode && selectedImage ? handleViewerDownloadOriginal : undefined}
           />
           )}
           {viewMode === 'compare' && isExifOpen && selectedImage ? (

@@ -148,7 +148,8 @@ let eventSource: EventSource | null = null
 const directoryChangedCallbacks = new Set<() => void>()
 
 function ensureEventSource(): void {
-  if (activeDirectory === null) {
+  // No subscriber and no active folder: never open a stream nobody listens to.
+  if (activeDirectory === null || directoryChangedCallbacks.size === 0) {
     return
   }
   if (eventSource) {
@@ -156,13 +157,14 @@ function ensureEventSource(): void {
     eventSource = null
   }
   // EventSource reconnects on its own after a dropped connection; a folder
-  // change re-points the stream by closing and reopening (§4.2).
+  // change re-points the stream by closing and reopening (§4.2). The server
+  // emits a NAMED 'change' event, so onmessage (unnamed only) never fires.
   const source = new EventSource(`/api/events?dir=${encodeURIComponent(activeDirectory)}`)
-  source.onmessage = () => {
+  source.addEventListener('change', () => {
     for (const callback of directoryChangedCallbacks) {
       callback()
     }
-  }
+  })
   eventSource = source
 }
 
@@ -309,8 +311,23 @@ export function installWebBridge(): WebBridgeApi {
     api.copyImageToClipboard = async (filePath: string): Promise<boolean> => {
       try {
         const response = await apiFetch(`/media/original?path=${encodeURIComponent(filePath)}`)
-        const blob = await response.blob()
-        await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })])
+        let blob = await response.blob()
+        // Browsers' ClipboardItem rejects image/jpeg and image/webp; only
+        // image/png is universally accepted, so convert anything else.
+        if (blob.type !== 'image/png') {
+          const bitmap = await createImageBitmap(blob)
+          const canvas = document.createElement('canvas')
+          canvas.width = bitmap.width
+          canvas.height = bitmap.height
+          canvas.getContext('2d')?.drawImage(bitmap, 0, 0)
+          bitmap.close()
+          const converted = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+          if (!converted) {
+            return false
+          }
+          blob = converted
+        }
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
         return true
       } catch {
         return false
@@ -326,8 +343,8 @@ export function installWebBridge(): WebBridgeApi {
 
   window.pictureBrowserAPI = api as BaseApi
 
-  // Warm the config cache so getServerConfig()/getVersion() answer instantly.
-  void loadServerConfig().catch(() => {})
+  // No eager config fetch: on a --token server it would 401 before the unlock
+  // screen can react. App.tsx loads the config once auth is ready.
 
   return api
 }

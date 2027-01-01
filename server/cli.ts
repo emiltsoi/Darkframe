@@ -5,6 +5,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { configureCacheRuntime } from '../electron/cache-runtime.js'
 import { cleanupPreviewCache } from '../electron/preview-cache.js'
+import { flushMetadataCache, initMetadataCache } from '../electron/metadata-cache.js'
 import { createDarkframeServer } from './app.js'
 
 // CLI entry point: node:util parseArgs (zero third-party parser), the exact
@@ -210,6 +211,8 @@ export async function main(argv: string[] = process.argv.slice(2), env: NodeJS.P
     },
   })
   fs.mkdirSync(config.cacheDir, { recursive: true })
+  // Load the metadata cache so cached dimensions survive across restarts.
+  await initMetadataCache()
 
   // Preview cache LRU: enforce the cap at startup, then periodically.
   const maxBytes = config.cacheMaxMb * 1024 * 1024
@@ -253,10 +256,14 @@ export async function main(argv: string[] = process.argv.slice(2), env: NodeJS.P
     }
     shuttingDown = true
     clearInterval(cleanupTimer)
-    void app.close().then(
-      () => process.exit(0),
-      () => process.exit(1),
-    )
+    // Flush the metadata cache before the sockets close so the last session's
+    // dimensions are not lost on SIGINT/SIGTERM.
+    void flushMetadataCache().finally(() => {
+      void app.close().then(
+        () => process.exit(0),
+        () => process.exit(1),
+      )
+    })
   }
   process.on('SIGINT', shutdown)
   process.on('SIGTERM', shutdown)

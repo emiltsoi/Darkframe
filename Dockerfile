@@ -49,6 +49,6 @@ EXPOSE 4173
 # The health endpoint needs no auth and touches no disk: a 200 means the HTTP
 # stack is up and the sandbox is initialized.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:4173/api/auth/status').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+  CMD node -e "const p = process.env.DARKFRAME_PORT || 4173; fetch('http://127.0.0.1:' + p + '/api/auth/status').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
 ENTRYPOINT ["node", "dist-server/server/cli.js"]

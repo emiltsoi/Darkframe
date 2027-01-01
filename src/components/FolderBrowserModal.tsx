@@ -127,6 +127,11 @@ export default function FolderBrowserModal({
         return
       }
       if (event.key === 'Enter') {
+        // Tabbing to Cancel / the × / a breadcrumb and pressing Enter must
+        // activate that button, not open the folder.
+        if (event.target instanceof HTMLElement && event.target.closest('button:not(.folder-browser-item)')) {
+          return
+        }
         event.preventDefault()
         const highlighted = highlightedIndex >= 0 ? dirs[highlightedIndex] : undefined
         if (highlighted) {

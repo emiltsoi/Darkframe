@@ -54,8 +54,10 @@ export function createTagQueue(deps: TagQueueDeps): TagQueue {
         // Only a missing file means "start fresh". A locked share, an EBUSY, or
         // corrupt JSON must abort rather than silently replace the user's tags.
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          // Full error server-side; the client gets a generic message so an
+          // EACCES never exposes the host path (/volume1/photos/...).
           console.error('Failed to read tags index:', error)
-          return { ok: false, message: error instanceof Error ? error.message : 'Could not read the tags index.' }
+          return { ok: false, message: 'Could not read the tags index.' }
         }
       }
       try {
@@ -67,7 +69,7 @@ export function createTagQueue(deps: TagQueueDeps): TagQueue {
         return { ok: true, index }
       } catch (error) {
         console.error('Failed to write tags index:', error)
-        return { ok: false, message: error instanceof Error ? error.message : 'Could not write the tags index.' }
+        return { ok: false, message: 'Could not write the tags index.' }
       }
     })
   }
