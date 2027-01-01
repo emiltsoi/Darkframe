@@ -1152,8 +1152,36 @@ describe('App composition', () => {
   })
 
   it('deferred filename search keeps the input synchronous, converges the list, and spares Viewer/Toolbar', async () => {
+    // Gate the post-scan metadata batch (same trick as the test below) so its
+    // merge render lands before the baseline instead of racing the keystroke
+    // window and reading as a spurious extra Viewer render on a slow runner.
+    let releaseMetadata: (value: Array<{ path: string; size: number; modifiedTime: number; width: number | null; height: number | null; mimeType: string; isAnimated: boolean }>) => void = () => {}
+    api = makeApi({
+      loadMetadata: vi.fn(
+        () =>
+          new Promise<Array<{ path: string; size: number; modifiedTime: number; width: number | null; height: number | null; mimeType: string; isAnimated: boolean }>>((resolve) => {
+            releaseMetadata = resolve
+          }),
+      ),
+    })
+    window.pictureBrowserAPI = api
     render(<App />)
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+
+    // Land the metadata batch and flush its merge render before the baseline.
+    await act(async () => {
+      releaseMetadata(
+        ['/a/1.jpg', '/a/2.jpg'].map((path) => ({
+          path,
+          size: 2048,
+          modifiedTime: 1000,
+          width: 4000,
+          height: 3000,
+          mimeType: 'image/jpeg',
+          isAnimated: false,
+        })),
+      )
+    })
 
     const viewerBefore = viewerRenders.count
     const toolbarBefore = toolbarRenders.count
