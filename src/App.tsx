@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
-import { Copy, FolderOpen, Info, Link2, Pause, Pencil, Play, RotateCcw, RotateCw, Star, Tag, Trash2 } from 'lucide-react'
+import { Copy, Download, FolderOpen, Info, Link2, Pause, Pencil, Play, RotateCcw, RotateCw, Star, Tag, Trash2 } from 'lucide-react'
 import type { ExifMetadata, ImageItem, SortDirection, SortField, SlideshowConfig } from './types'
 import TitleBar from './components/TitleBar'
 import Toolbar from './components/Toolbar'
@@ -11,6 +11,8 @@ import ExifPanel from './components/ExifPanel'
 import HelpDialog from './components/HelpDialog'
 import Modal from './components/Modal'
 import SlideshowConfigDialog from './components/SlideshowConfig'
+import FolderBrowserModal from './components/FolderBrowserModal'
+import WebAuthGate from './components/WebAuthGate'
 import { TagFilter, type TagFilterMode } from './components/TagFilter'
 import TagEditor from './components/TagEditor'
 import ContextMenu, { type ContextMenuItem } from './components/ContextMenu'
@@ -32,6 +34,7 @@ import { normalizeSlideshowConfig } from './utils/slideshow'
 import { shouldIgnoreKeyEvent } from './utils/keyboard'
 import { getDisplaySelectedIndex } from './utils/image'
 import { isImageFavorite } from './utils/tags'
+import { getDownloadOriginalUrl } from './utils/urls'
 import { buildSortedOrderCache, reuseCachedSortOrder, sortImages, type SortedOrderCache } from './utils/sort'
 import {
   DEFAULT_SHARPEN_STRENGTH,
@@ -45,6 +48,7 @@ import {
   normalizeThemeId,
   type ThemeId,
 } from './utils/theme'
+import { fetchAuthStatus, type ServerConfig, type WebBridgeApi } from './api/web-bridge'
 import type { UpdateStatus } from '../electron/updater'
 
 const DEFAULT_SLIDESHOW_CONFIG: SlideshowConfig = {
@@ -146,7 +150,11 @@ type CompareViewHandle = {
 }
 
 export default function App() {
-  const api = window.pictureBrowserAPI
+  const api = window.pictureBrowserAPI as WebBridgeApi | undefined
+  // Web mode (design doc §4.4): the bridge stamps data-runtime="web" on install
+  // (src/main.tsx). Every web-only affordance below gates on this plus the
+  // presence of the relevant bridge method, so Electron is 100% unchanged.
+  const isWebMode = typeof document !== 'undefined' && document.documentElement.dataset.runtime === 'web'
   const viewerStageRef = useRef<HTMLDivElement | null>(null)
   const viewerImageRef = useRef<HTMLImageElement | null>(null)
   const sidebarSearchRef = useRef<HTMLInputElement>(null)
@@ -161,6 +169,21 @@ export default function App() {
   const appShellRef = useRef<HTMLDivElement | null>(null)
   const dropOverlayRef = useRef<HTMLDivElement | null>(null)
   const modeExitPillRef = useRef<HTMLButtonElement | null>(null)
+
+  // --- Web-mode server state (design doc §4.2/§4.3) ------------------------
+  // Server config (rootLabel, readOnly, capabilities) drives the breadcrumb
+  // root chip, the read-only affordance hiding, and the download button.
+  const [serverConfig, setServerConfig] = useState<ServerConfig | null>(null)
+  // Auth gate state: 'checking' while /api/auth/status is in flight, 'locked'
+  // when a token is required and not yet answered, 'ready' otherwise.
+  const [authState, setAuthState] = useState<'checking' | 'locked' | 'ready'>(isWebMode ? 'checking' : 'ready')
+  // Server Folder Browser modal (web mode replaces the native Open dialog).
+  const [isFolderBrowserOpen, setIsFolderBrowserOpen] = useState(false)
+  const rootLabel = serverConfig?.rootLabel
+  const readOnly = serverConfig?.readOnly ?? false
+  // The directory hook stays gated until the auth probe resolves 'ready' —
+  // 'checking' must not leak the load through (a token server would 401).
+  const isAuthReady = authState === 'ready'
 
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [isPictureMode, setIsPictureMode] = useState(false)
@@ -282,6 +305,53 @@ export default function App() {
     void api?.setTitleBarTheme?.(cfg.titleBarColor, cfg.titleBarSymbolColor)
   }, [theme, api])
 
+  // Web mode: pull the server config once so the breadcrumb root label, the
+  // read-only affordances, and the download button have their inputs (§4.2).
+  useEffect(() => {
+    if (!isWebMode) {
+      return
+    }
+    let cancelled = false
+    void api?.getServerConfig?.()
+      .then((config) => {
+        if (!cancelled) setServerConfig(config)
+      })
+      .catch(() => {
+        // Config unavailable: the defaults (no root label, writable) hold.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isWebMode, api])
+
+  // Web mode auth gate (§4.3): the initial folder load stays gated until the
+  // server reports authenticated (or no token is required), so a
+  // token-protected server never flashes a 401 error banner before unlock.
+  useEffect(() => {
+    if (!isWebMode) {
+      return
+    }
+    let cancelled = false
+    void fetchAuthStatus()
+      .then((status) => {
+        if (cancelled) return
+        setAuthState(status.authRequired && !status.authenticated ? 'locked' : 'ready')
+      })
+      .catch(() => {
+        // Status unreadable: assume ready rather than stranding on the gate.
+        if (!cancelled) setAuthState('ready')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isWebMode])
+
+  const showToast = useCallback((message: string) => {
+    setToastMessage(message)
+    window.clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = window.setTimeout(() => setToastMessage(''), 2200)
+  }, [])
+
   const {
     directoryPath,
     loadedDirectoryPath,
@@ -301,7 +371,11 @@ export default function App() {
     openImageFile,
     cancelLoad,
   } = useDirectory({
-    api,
+    // Auth gate (§4.3): the directory hook stays inert — no load, no error —
+    // until the unlock screen is answered in web mode.
+    api: isAuthReady ? api : undefined,
+    ready: isAuthReady,
+    onError: (message) => showToast(message),
     // Tag and filename filters are user intent: they survive refreshes of the
     // same folder (refreshing to pick up new files must not silently drop the
     // filter) but reset when a genuinely different folder opens.
@@ -350,12 +424,6 @@ export default function App() {
     }
   }, [])
 
-  const showToast = useCallback((message: string) => {
-    setToastMessage(message)
-    window.clearTimeout(toastTimerRef.current)
-    toastTimerRef.current = window.setTimeout(() => setToastMessage(''), 2200)
-  }, [])
-
   // The drop overlay is always mounted and shown/hidden by direct DOM write:
   // dragenter/dragleave fire per element boundary during a drag, and a root
   // state per flip re-rendered the whole tree for one overlay.
@@ -369,6 +437,18 @@ export default function App() {
   useEffect(() => {
     void api?.isFullscreen().then(setIsFullscreen)
   }, [api])
+
+  // Web mode (§6): the browser exits fullscreen natively on Esc without our
+  // handler firing, so mirror the Fullscreen API state back into React on every
+  // fullscreenchange — the F-key UI never drifts out of sync.
+  useEffect(() => {
+    if (!isWebMode) {
+      return
+    }
+    const onChange = () => setIsFullscreen(Boolean(document.fullscreenElement))
+    document.addEventListener('fullscreenchange', onChange)
+    return () => document.removeEventListener('fullscreenchange', onChange)
+  }, [isWebMode])
 
   const selectedImage = images[selectedIndex] ?? null
   const selectedPath = selectedImage?.path ?? null
@@ -790,8 +870,30 @@ export default function App() {
   }, [loadDirectory])
 
   const handleBrowse = useCallback(() => {
+    // Web mode replaces the native Open dialog with the Folder Browser modal
+    // (design doc §4.3); Electron keeps the native picker.
+    if (isWebMode && api?.listSubdirectories) {
+      setIsFolderBrowserOpen(true)
+      return
+    }
     void browseDirectory()
-  }, [browseDirectory])
+  }, [isWebMode, api, browseDirectory])
+
+  const handleFolderBrowserOpen = useCallback((path: string) => {
+    setIsFolderBrowserOpen(false)
+    void loadDirectory(path)
+  }, [loadDirectory])
+
+  const handleDownloadOriginal = useCallback((image: ImageItem) => {
+    // The server answers &download=1 with Content-Disposition: attachment; the
+    // download attribute is belt-and-suspenders for same-origin navigation.
+    const anchor = document.createElement('a')
+    anchor.href = getDownloadOriginalUrl(image.path)
+    anchor.download = image.name
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+  }, [])
 
   const handleOpenPicture = useCallback(() => {
     void openImageFile()
@@ -1345,53 +1447,72 @@ export default function App() {
   const contextMenuItems = useMemo<ContextMenuItem[]>(() => {
     if (!contextMenu) return []
     const img = contextMenu.image
-    return [
-      {
+    const items: ContextMenuItem[] = []
+    // Curate-only web mode (§4.4/§6): every desktop-only item is gated on the
+    // bridge method that implements it, so Electron renders the identical menu.
+    if (api?.copyImageToClipboard) {
+      items.push({
         id: 'copy-image',
         label: 'Copy Image',
         shortcut: 'Ctrl+C',
         icon: <Copy size={14} />,
         onSelect: () => { void handleCopyImage(img) },
-      },
-      {
+      })
+    }
+    if (api?.copyFilePath) {
+      items.push({
         id: 'copy-path',
         label: 'Copy File Path',
         icon: <Link2 size={14} />,
         onSelect: () => { void handleCopyPath(img) },
-      },
-      {
+      })
+    }
+    if (api?.revealInExplorer) {
+      items.push({
         id: 'reveal-in-explorer',
         label: 'Reveal in Explorer',
         icon: <FolderOpen size={14} />,
         onSelect: () => handleRevealInExplorer(img),
-      },
-      ...(viewMode === 'loupe'
-        ? [
-            {
-              id: 'rotate-cw',
-              label: 'Rotate 90° CW',
-              shortcut: 'R',
-              icon: <RotateCw size={14} />,
-              onSelect: () => handleRotate('cw', img.path),
-            },
-            {
-              id: 'rotate-ccw',
-              label: 'Rotate 90° CCW',
-              shortcut: 'Shift+R',
-              icon: <RotateCcw size={14} />,
-              onSelect: () => handleRotate('ccw', img.path),
-            },
-          ]
-        : []),
-      { type: 'separator' },
-      {
-        id: 'photo-info',
-        label: 'Photo Info',
-        shortcut: 'I',
-        icon: <Info size={14} />,
-        onSelect: () => setIsExifOpen((current) => !current),
-      },
-      {
+      })
+    }
+    // Download original: web mode only.
+    if (isWebMode) {
+      items.push({
+        id: 'download-original',
+        label: 'Download original',
+        icon: <Download size={14} />,
+        onSelect: () => handleDownloadOriginal(img),
+      })
+    }
+    if (viewMode === 'loupe') {
+      items.push(
+        {
+          id: 'rotate-cw',
+          label: 'Rotate 90° CW',
+          shortcut: 'R',
+          icon: <RotateCw size={14} />,
+          onSelect: () => handleRotate('cw', img.path),
+        },
+        {
+          id: 'rotate-ccw',
+          label: 'Rotate 90° CCW',
+          shortcut: 'Shift+R',
+          icon: <RotateCcw size={14} />,
+          onSelect: () => handleRotate('ccw', img.path),
+        },
+      )
+    }
+    items.push({ type: 'separator' })
+    items.push({
+      id: 'photo-info',
+      label: 'Photo Info',
+      shortcut: 'I',
+      icon: <Info size={14} />,
+      onSelect: () => setIsExifOpen((current) => !current),
+    })
+    // Edit tags… / Favorite: hidden under readOnly (§6).
+    if (!readOnly) {
+      items.push({
         id: 'edit-tags',
         label: 'Edit tags…',
         shortcut: 'T',
@@ -1408,8 +1529,8 @@ export default function App() {
             handleOpenTagEditor([img.name], `Tag · ${img.name}`)
           }
         },
-      },
-      {
+      })
+      items.push({
         id: 'toggle-favorite',
         // The label must describe what onSelect will actually do: the whole
         // multi-selection when the clicked image is part of it, otherwise the
@@ -1431,16 +1552,25 @@ export default function App() {
             void handleToggleFavorite([img])
           }
         },
-      },
-      { type: 'separator' },
-      {
+      })
+    }
+    // Rename / Trash: gated on the bridge methods (absent in web mode).
+    const canRename = Boolean(api?.renameFile)
+    const canTrash = Boolean(api?.trashFile)
+    if (canRename || canTrash) {
+      items.push({ type: 'separator' })
+    }
+    if (canRename) {
+      items.push({
         id: 'rename',
         label: 'Rename…',
         shortcut: 'F2',
         icon: <Pencil size={14} />,
         onSelect: () => setRenameTarget(img),
-      },
-      {
+      })
+    }
+    if (canTrash) {
+      items.push({
         id: 'trash',
         label: 'Move to Trash',
         shortcut: 'Del',
@@ -1449,9 +1579,10 @@ export default function App() {
         onSelect: () => {
           void (viewMode === 'compare' ? handleTrashCompareImage(img) : handleTrashImage(img))
         },
-      },
-    ]
-  }, [contextMenu, handleCopyImage, handleCopyPath, handleRevealInExplorer, handleRotate, handleTrashImage, handleTrashCompareImage, viewMode, setIsExifOpen, handleOpenTagEditor, selectedPaths, selectedImages, tagIndex, handleToggleFavorite, allSelectedFavorited])
+      })
+    }
+    return items
+  }, [contextMenu, api, isWebMode, readOnly, handleCopyImage, handleCopyPath, handleRevealInExplorer, handleDownloadOriginal, handleRotate, handleTrashImage, handleTrashCompareImage, viewMode, setIsExifOpen, handleOpenTagEditor, selectedPaths, selectedImages, tagIndex, handleToggleFavorite, allSelectedFavorited])
 
   const handleShowHelp = useCallback(() => setIsHelpOpen(true), [])
   const handleShowSlideshowConfig = useCallback(() => setIsSlideshowConfigOpen(true), [])
@@ -1574,7 +1705,22 @@ export default function App() {
         renameTarget !== null ||
         isTagEditorOpen ||
         isBatchTrashOpen ||
-        isBatchRenameOpen
+        isBatchRenameOpen ||
+        isFolderBrowserOpen
+
+      // Ctrl+O / Cmd+O: the Server Folder Browser in web mode (§4.3).
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'o'
+      ) {
+        if (isWebMode && api?.listSubdirectories && !anyModalOpen) {
+          event.preventDefault()
+          setIsFolderBrowserOpen(true)
+        }
+        return
+      }
 
       // Handle Ctrl+C / Cmd+C before shouldIgnoreKeyEvent (which filters out
       // ctrlKey/metaKey). Yield to text inputs and active text selections.
@@ -1682,13 +1828,18 @@ export default function App() {
           return
         }
         if (event.key === 'F2') {
-          if (selectedImage) {
+          // No-op without the rename bridge method (web mode, §4.4).
+          if (selectedImage && api?.renameFile) {
             event.preventDefault()
             setRenameTarget(selectedImage)
           }
           return
         }
         if (event.key === 'Delete') {
+          // No-op without the trash bridge method (web mode, §4.4).
+          if (!api?.trashFile) {
+            return
+          }
           const activeImage = compareActiveSide === 'left' ? compareLeftImage : compareRightImage
           if (activeImage) {
             event.preventDefault()
@@ -1741,11 +1892,16 @@ export default function App() {
         if (key === 't') {
           event.preventDefault()
           if (event.shiftKey) {
+            // Shift+T (tag filter) keeps working under readOnly (§6).
             if (!hasAnyTags) {
               showToast('No tags in this folder yet — press T to add tags')
             } else {
               setIsTagFilterOpen(true)
             }
+            return
+          }
+          if (readOnly) {
+            showToast('Server is in read-only mode')
             return
           }
           const activeImage = compareActiveSide === 'left' ? compareLeftImage : compareRightImage
@@ -1763,7 +1919,11 @@ export default function App() {
           event.preventDefault()
           if (event.shiftKey) {
             // Shift+F favorites the ACTIVE pane's image (design doc §3);
-            // unshifted F stays Toggle Fullscreen.
+            // unshifted F stays Toggle Fullscreen. Under readOnly it toasts.
+            if (readOnly) {
+              showToast('Server is in read-only mode')
+              return
+            }
             const activeImage = compareActiveSide === 'left' ? compareLeftImage : compareRightImage
             if (activeImage) {
               void handleToggleFavorite([activeImage])
@@ -1922,12 +2082,17 @@ export default function App() {
 
       switch (event.key) {
         case 'F2':
-          if (selectedImage) {
+          // No-op without the rename bridge method (web mode, §4.4).
+          if (selectedImage && api?.renameFile) {
             event.preventDefault()
             setRenameTarget(selectedImage)
           }
           return
         case 'Delete':
+          // No-op without the trash bridge method (web mode, §4.4).
+          if (!api?.trashFile) {
+            return
+          }
           // A multi-selection asks for confirmation in BOTH Loupe and Grid;
           // a single image moves straight to Trash as before.
           if (selectedPaths.size > 1) {
@@ -2029,6 +2194,7 @@ export default function App() {
         // shouldIgnoreKeyEvent deliberately allows Shift, so T and Shift+T
         // must be branched explicitly here.
         if (event.shiftKey) {
+          // Shift+T (tag filter) keeps working under readOnly (§6).
           event.preventDefault()
           if (!hasAnyTags) {
             // Nothing to filter yet. Opening the empty modal would leave its
@@ -2038,6 +2204,10 @@ export default function App() {
             return
           }
           setIsTagFilterOpen(true)
+        } else if (readOnly) {
+          // T (edit tags) is a write: toast under readOnly (§6).
+          event.preventDefault()
+          showToast('Server is in read-only mode')
         } else if (selectedPaths.size > 1 && selectedImages.length > 0) {
           event.preventDefault()
           handleOpenTagEditor(
@@ -2057,6 +2227,10 @@ export default function App() {
           // else the active image. Grid View lands in this same branch — its
           // typeahead ignores Shift (and 'f' owns a binding key), so nothing
           // swallows the combo before here. Unshifted F stays fullscreen.
+          if (readOnly) {
+            showToast('Server is in read-only mode')
+            return
+          }
           const paths = selectedPathsRef.current
           const targets =
             paths.size > 1
@@ -2356,6 +2530,13 @@ export default function App() {
     return null
   }, [updateStatus, dismissedUpdateVersion])
 
+  // Auth gate (§4.3): in web mode, while the server requires a passphrase and
+  // none has been answered, render ONLY the unlock card — zero app chrome or
+  // folder data leaks, and the directory hook stays inert (api gated above).
+  if (isWebMode && authState === 'locked') {
+    return <WebAuthGate onUnlocked={() => setAuthState('ready')} />
+  }
+
   return (
     <div
       ref={appShellRef}
@@ -2398,7 +2579,10 @@ export default function App() {
         void loadDirectory(target.directory, target.preferredFile, Boolean(target.preferredFile))
       }}
     >
-      <TitleBar title={windowTitle} isHidden={isFullscreen || isPictureMode} />
+      {/* Web mode has no native chrome (§4.4): the TitleBar is never rendered. */}
+      {!isWebMode ? (
+        <TitleBar title={windowTitle} isHidden={isFullscreen || isPictureMode} />
+      ) : null}
       <Toolbar
         directoryPath={directoryPath}
         onDirectoryPathChange={setDirectoryPath}
@@ -2406,7 +2590,8 @@ export default function App() {
         onNavigateToFolder={handleOpenRecentFolder}
         onOpen={handleOpen}
         onBrowse={handleBrowse}
-        onOpenPicture={handleOpenPicture}
+        onOpenPicture={api?.pickImageFile ? handleOpenPicture : undefined}
+        rootLabel={rootLabel}
         onRefresh={handleRefresh}
         sortField={sortField}
         onSortFieldChange={setSortField}
@@ -2549,11 +2734,11 @@ export default function App() {
             viewerImageRef={viewerImageRef}
             tagIndex={tagIndex}
             isFavorite={selectedImage ? favoriteNames.has(selectedImage.name) : false}
-            onToggleFavorite={handleViewerToggleFavorite}
+            onToggleFavorite={readOnly ? undefined : handleViewerToggleFavorite}
             emptyState={emptyStateReason}
             onClearFilters={handleClearFilters}
             onBrowseFolder={handleBrowse}
-            onOpenPicture={handleOpenPicture}
+            onOpenPicture={api?.pickImageFile ? handleOpenPicture : undefined}
             onNavigatePrev={goToPreviousImage}
             onNavigateNext={goToNextImage}
             canNavigatePrev={displaySelectedIndex > 0}
@@ -2563,7 +2748,7 @@ export default function App() {
             onFitScreen={handleFitScreen}
             onActualSize={handleActualSize}
             onTagClick={handleTagToggle}
-            onEditTags={handleViewerEditTags}
+            onEditTags={readOnly ? undefined : handleViewerEditTags}
             selectedTags={selectedTags}
             positionText={positionText}
             selectionCount={selectedPaths.size}
@@ -2576,6 +2761,7 @@ export default function App() {
             onOpenRecentFolder={handleOpenRecentFolder}
             onStageContextMenu={handleStageContextMenu}
             onStartFileDrag={handleStartFileDrag}
+            onDownloadOriginal={isWebMode && selectedImage ? () => handleDownloadOriginal(selectedImage) : undefined}
           />
           )}
           {viewMode === 'compare' && isExifOpen && selectedImage ? (
@@ -2634,27 +2820,37 @@ export default function App() {
               Compare
             </button>
           ) : null}
-          <button type="button" className="batch-bar-btn" onClick={handleBatchCopy}>
-            Copy
-          </button>
-          <button
-            type="button"
-            className="batch-bar-btn"
-            onClick={() => {
-              void handleToggleFavorite(selectedImages)
-            }}
-          >
-            {allSelectedFavorited ? 'Unfavorite' : 'Favorite'}
-          </button>
-          <button type="button" className="batch-bar-btn" onClick={handleBatchBarAddTags}>
-            Add tags…
-          </button>
-          <button type="button" className="batch-bar-btn" onClick={() => setIsBatchRenameOpen(true)}>
-            Rename sequence…
-          </button>
-          <button type="button" className="batch-bar-btn batch-bar-btn-danger" onClick={() => setIsBatchTrashOpen(true)}>
-            Trash
-          </button>
+          {api?.copyImageToClipboard ? (
+            <button type="button" className="batch-bar-btn" onClick={handleBatchCopy}>
+              Copy
+            </button>
+          ) : null}
+          {!readOnly ? (
+            <button
+              type="button"
+              className="batch-bar-btn"
+              onClick={() => {
+                void handleToggleFavorite(selectedImages)
+              }}
+            >
+              {allSelectedFavorited ? 'Unfavorite' : 'Favorite'}
+            </button>
+          ) : null}
+          {!readOnly ? (
+            <button type="button" className="batch-bar-btn" onClick={handleBatchBarAddTags}>
+              Add tags…
+            </button>
+          ) : null}
+          {api?.renameFile ? (
+            <button type="button" className="batch-bar-btn" onClick={() => setIsBatchRenameOpen(true)}>
+              Rename sequence…
+            </button>
+          ) : null}
+          {api?.trashFile ? (
+            <button type="button" className="batch-bar-btn batch-bar-btn-danger" onClick={() => setIsBatchTrashOpen(true)}>
+              Trash
+            </button>
+          ) : null}
           <button
             type="button"
             className="batch-bar-btn"
@@ -2710,7 +2906,7 @@ export default function App() {
             Slideshow paused
           </div>
         )}
-        {updatePill ? (
+        {updatePill && api?.checkForUpdates ? (
           <div className="update-pill" role="status">
             <span className="update-pill-text">
               {updatePill.kind === 'downloaded'
@@ -2765,7 +2961,22 @@ export default function App() {
         onSubmit={handleRenameSubmit}
         onClose={() => setRenameTarget(null)}
       />
-      <HelpDialog isOpen={isHelpOpen} onClose={() => setIsHelpOpen(false)} />
+      {isFolderBrowserOpen && api?.listSubdirectories ? (
+        <FolderBrowserModal
+          isOpen
+          rootLabel={rootLabel}
+          initialPath={loadedDirectoryPath || directoryPath || '/'}
+          onClose={() => setIsFolderBrowserOpen(false)}
+          onOpen={handleFolderBrowserOpen}
+          listSubdirectories={api.listSubdirectories}
+        />
+      ) : null}
+      <HelpDialog
+        isOpen={isHelpOpen}
+        onClose={() => setIsHelpOpen(false)}
+        isWebMode={isWebMode}
+        readOnly={readOnly}
+      />
       {isTagFilterOpen && (
         <Modal title="Tag Filter" onClose={() => setIsTagFilterOpen(false)}>
           <TagFilter

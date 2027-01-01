@@ -3,7 +3,13 @@ import type { ImageItem, TagIndex } from '../types'
 import { getSelectedImageIndex } from '../utils/image'
 import { getParentDirectory } from '../utils/path'
 
-type Api = NonNullable<typeof window.pictureBrowserAPI>
+// The hook accepts either runtime's bridge: the Electron preload (pickImageFile
+// present) or the web bridge (pickImageFile omitted, web-only methods added).
+// pickImageFile is optional here so both fit and the web-mode guards below are
+// type-honest.
+type Api = Omit<NonNullable<typeof window.pictureBrowserAPI>, 'pickImageFile'> & {
+  pickImageFile?: (defaultPath?: string) => Promise<string | null>
+}
 
 type IsCurrent = { current: number }
 
@@ -131,11 +137,57 @@ async function fillDimensions(
 
 interface UseDirectoryOptions {
   api: Api | undefined
+  // Auth gate (design doc §4.3): while false the hook stays inert — no initial
+  // load, no "bridge unavailable" error — so a token-protected server never
+  // flashes a 401 banner before the unlock screen is answered. Defaults true.
+  ready?: boolean
+  // Fired with the message whenever a load fails, so the caller can toast it
+  // alongside the persistent error banner (web-mode ?dir fallback narration).
+  onError?: (message: string) => void
   // Extra cleanup the caller wants when a directory (re)loads, e.g. clearing
   // tag selections. `info.hasPreferredFile` marks a load triggered by opening a
   // specific file (initial association, File → Open Image, dropped image);
   // `info.isSameFolder` marks a reload of the folder already on screen.
   onLoaded?: (loadedPath: string, info: { hasPreferredFile: boolean; isSameFolder: boolean }) => void
+}
+
+// Web mode is signalled by the bridge's dataset stamp (src/api/web-bridge.ts);
+// read per decision rather than cached so tests can flip it between cases.
+function isWebRuntime(): boolean {
+  return typeof document !== 'undefined' && document.documentElement.dataset.runtime === 'web'
+}
+
+// Startup folder precedence in web mode (design doc §6): URL ?dir= →
+// localStorage lastFolder (only when it is a valid virtual path starting with
+// '/') → '/'. A stale Windows C:\... path is ignored, never loaded.
+function readWebStartupFolder(): string | null {
+  try {
+    const dirParam = new URLSearchParams(window.location.search).get('dir')
+    if (dirParam && dirParam.startsWith('/')) {
+      return dirParam
+    }
+  } catch {
+    // location.search unavailable: fall through to localStorage.
+  }
+  try {
+    const lastFolder = localStorage.getItem('pictureBrowser.lastFolder')
+    if (lastFolder && lastFolder.startsWith('/')) {
+      return lastFolder
+    }
+  } catch {
+    // Best-effort preference.
+  }
+  return null
+}
+
+// Deep-link sync: keep the browser URL pointing at the loaded folder so a
+// refresh or a shared Tailscale link restores the exact folder (§4.4).
+function syncWebUrl(folder: string): void {
+  try {
+    window.history.replaceState(null, '', `?dir=${encodeURIComponent(folder)}`)
+  } catch {
+    // history API unavailable: deep-linking is best-effort.
+  }
 }
 
 // Metadata (stats + cached dims) streams in large chunks after the skeleton
@@ -144,8 +196,9 @@ interface UseDirectoryOptions {
 const METADATA_BATCH = 500
 const DIMENSIONS_BATCH = 200
 
-export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
+export function useDirectory({ api, ready = true, onError, onLoaded }: UseDirectoryOptions) {
   const onLoadedRef = useRef(onLoaded)
+  const onErrorRef = useRef(onError)
 
   const [directoryPath, setDirectoryPath] = useState('')
   const [images, setImages] = useState<ImageItem[]>([])
@@ -179,6 +232,7 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
   const selectedIndexRef = useRef(selectedIndex)
   useEffect(() => {
     onLoadedRef.current = onLoaded
+    onErrorRef.current = onError
     loadedDirectoryPathRef.current = loadedDirectoryPath
     directoryPathRef.current = directoryPath
     imagesRef.current = images
@@ -206,17 +260,21 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
     // association, File → Open Image, dropped image) rather than by a folder
     // action or a same-folder reload. Feeds onLoaded's hasPreferredFile.
     fileTrigger = false,
-  ) => {
+  ): Promise<boolean> => {
+    // Auth gate: inert until the unlock screen is answered (§4.3).
+    if (ready === false) {
+      return false
+    }
     if (!api) {
       setError('Desktop bridge is unavailable.')
-      return
+      return false
     }
 
     const pathToLoad = (nextPath ?? directoryPathRef.current).trim()
 
     if (!pathToLoad) {
       setError('Enter or choose a folder path.')
-      return
+      return false
     }
 
     const requestId = ++loadRequestIdRef.current
@@ -250,7 +308,7 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
 
       // A newer load superseded this request — drop the stale result.
       if (requestId !== loadRequestIdRef.current) {
-        return
+        return false
       }
 
       if (!load.ok) {
@@ -261,7 +319,8 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
         // flag, so reset it here or warming stays blocked for the session.
         setMetadataStreaming(false)
         setError(load.message)
-        return
+        onErrorRef.current?.(load.message)
+        return false
       }
       const loadedImages = load.images
 
@@ -279,6 +338,10 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
       onLoadedRef.current?.(pathToLoad, { hasPreferredFile: fileTrigger, isSameFolder })
       lastLoadedPathRef.current = pathToLoad
       setSelectedIndex(preferredFilePath ? getSelectedImageIndex(loadedImages, preferredFilePath) : 0)
+      // Web deep-link sync (§4.4): the URL always points at the loaded folder.
+      if (isWebRuntime()) {
+        syncWebUrl(pathToLoad)
+      }
 
       setMetadataStreaming(true)
       void fillMetadata(api, loadedImages, requestId, loadRequestIdRef, setImages).finally(() => {
@@ -288,13 +351,17 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
           setMetadataStreaming(false)
         }
       })
+      return true
     } catch (loadError) {
       if (requestId !== loadRequestIdRef.current) {
-        return
+        return false
       }
       // Same principle as the null-result path above: report, don't destroy.
       setMetadataStreaming(false)
-      setError(loadError instanceof Error ? loadError.message : 'Failed to load the directory.')
+      const message = loadError instanceof Error ? loadError.message : 'Failed to load the directory.'
+      setError(message)
+      onErrorRef.current?.(message)
+      return false
     } finally {
       activeLoadIdsRef.current.delete(requestId)
       if (requestId === loadRequestIdRef.current) {
@@ -316,11 +383,14 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
         }
       }
     }
-  }, [api])
+  }, [api, ready])
 
   const browseDirectory = useCallback(async () => {
-    if (!api) {
-      setError('Desktop bridge is unavailable.')
+    if (ready === false) {
+      return
+    }
+    if (!api?.pickDirectory) {
+      // Web mode routes Browse through the Folder Browser modal instead.
       return
     }
 
@@ -329,7 +399,7 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
       setDirectoryPath(pickedPath)
       await loadDirectory(pickedPath)
     }
-  }, [api, loadDirectory])
+  }, [api, ready, loadDirectory])
 
   // Supersede the in-flight load: every completion path checks the request
   // id, so bumping it here detaches the stale result without touching the
@@ -345,8 +415,11 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
   }, [])
 
   const openImageFile = useCallback(async () => {
-    if (!api) {
-      setError('Desktop bridge is unavailable.')
+    if (ready === false) {
+      return
+    }
+    if (!api?.pickImageFile) {
+      // Web mode has no native file picker.
       return
     }
 
@@ -358,10 +431,15 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
     const parentDirectory = getParentDirectory(pickedFile)
     setDirectoryPath(parentDirectory)
     await loadDirectory(parentDirectory, pickedFile, true)
-  }, [api, loadDirectory])
+  }, [api, ready, loadDirectory])
 
   // Initial file (launched via file association) + files opened while running.
   useEffect(() => {
+    // Auth gate (§4.3): inert until the unlock screen is answered — no error
+    // banner, no load — so a token-protected server never flashes a 401.
+    if (ready === false) {
+      return
+    }
     if (!api) {
       setError('The desktop bridge failed to initialize. Try restarting the app.')
       return
@@ -371,6 +449,22 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
       if (initialPath) {
         const parentDirectory = getParentDirectory(initialPath)
         void loadDirectory(parentDirectory, initialPath, true)
+        return
+      }
+      if (isWebRuntime()) {
+        // Web precedence (§6): ?dir= → localStorage lastFolder (only when it
+        // starts with '/') → '/'. A failed startup load toasts and falls back
+        // to the server root instead of stranding on the empty state.
+        const startup = readWebStartupFolder()
+        if (startup === null) {
+          void loadDirectory('/')
+          return
+        }
+        void loadDirectory(startup).then((ok) => {
+          if (!ok && startup !== '/') {
+            void loadDirectory('/')
+          }
+        })
         return
       }
       // No file opened via association: pick up where the user left off.
@@ -388,7 +482,7 @@ export function useDirectory({ api, onLoaded }: UseDirectoryOptions) {
       const parentDirectory = getParentDirectory(filePath)
       void loadDirectory(parentDirectory, filePath, true)
     })
-  }, [api, loadDirectory])
+  }, [api, ready, loadDirectory])
 
   // File watching: the main process pushes one debounced event when the
   // loaded folder changes on disk. The reload preserves the session —

@@ -50,7 +50,7 @@ interface ToolbarProps {
   onNavigateToFolder?: (path: string) => void
   onOpen: () => void
   onBrowse: () => void
-  onOpenPicture: () => void
+  onOpenPicture?: () => void
   onRefresh: () => void
   sortField: SortField
   onSortFieldChange: (field: SortField) => void
@@ -88,6 +88,9 @@ interface ToolbarProps {
   onPreviewSharpenStrength?: (strength: number) => void
   recentFolders?: string[]
   onOpenRecentFolder?: (dir: string) => void
+  /** Web-mode root label (design doc §4.4): the clickable '/' breadcrumb chip
+   *  so the root is never blank and one click always returns there. */
+  rootLabel?: string
   /** Contact-sheet mode. Optional so existing compositions keep typechecking;
    *  App passes it once Grid View lands. */
   viewMode?: 'loupe' | 'grid' | 'compare'
@@ -121,8 +124,10 @@ function isRootDirectory(dirPath: string): boolean {
 }
 
 // Clickable prefix segments of the loaded folder, drive-root included on
-// Windows so "C:" and "C:/work" are distinct targets.
-function breadcrumbSegments(dirPath: string): Array<{ path: string; label: string }> {
+// Windows so "C:" and "C:/work" are distinct targets. In web mode the virtual
+// root '/' is labelled with rootLabel and always rendered, so the breadcrumb is
+// never blank at the server root and one click returns there (§4.4).
+function breadcrumbSegments(dirPath: string, rootLabel?: string): Array<{ path: string; label: string }> {
   if (dirPath.startsWith('\\\\') || dirPath.startsWith('//')) {
     // UNC paths keep the // prefix on every segment so clicking one resolves.
     // The first segment is the share root (\\server\share): a bare hostname
@@ -146,6 +151,10 @@ function breadcrumbSegments(dirPath: string): Array<{ path: string; label: strin
   const parts = normalized.split('/').filter(Boolean)
   const segments: Array<{ path: string; label: string }> = []
   const isWindows = /^[A-Za-z]:/.test(normalized)
+  // Web virtual root: prepend the rootLabel chip so '/' is never blank.
+  if (!isWindows && rootLabel) {
+    segments.push({ path: '/', label: rootLabel })
+  }
   let current = isWindows ? `${parts[0]}/` : '/'
   if (isWindows) {
     segments.push({ path: current, label: parts[0] })
@@ -217,6 +226,7 @@ function Toolbar({
   onPreviewSharpenStrength = () => {},
   recentFolders,
   onOpenRecentFolder,
+  rootLabel,
   viewMode = 'loupe',
   onToggleViewMode = () => {},
   canCompare = false,
@@ -527,7 +537,7 @@ function Toolbar({
             >
               <CornerUpLeft size={14} strokeWidth={1.75} aria-hidden="true" />
             </button>
-            {breadcrumbSegments(loadedDirectoryPath).map((segment) => (
+            {breadcrumbSegments(loadedDirectoryPath, rootLabel).map((segment) => (
               <button
                 key={segment.path}
                 type="button"
@@ -638,15 +648,17 @@ function Toolbar({
           >
             <FolderOpen size={15} strokeWidth={1.75} aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            className="toolbar-path-btn"
-            onClick={onOpenPicture}
-            aria-label="Open picture"
-            title="Open image file…"
-          >
-            <ImageIcon size={15} strokeWidth={1.75} aria-hidden="true" />
-          </button>
+          {onOpenPicture ? (
+            <button
+              type="button"
+              className="toolbar-path-btn"
+              onClick={onOpenPicture}
+              aria-label="Open picture"
+              title="Open image file…"
+            >
+              <ImageIcon size={15} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          ) : null}
           <button
             type="button"
             className="toolbar-path-btn"

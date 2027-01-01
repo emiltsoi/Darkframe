@@ -4,6 +4,10 @@ import Modal from './Modal'
 interface HelpDialogProps {
   isOpen: boolean
   onClose: () => void
+  // Web mode (design doc §4.4): hide the desktop-only Rename (F2) and Trash
+  // (Del) rows. readOnly additionally hides the tag/favorite write rows.
+  isWebMode?: boolean
+  readOnly?: boolean
 }
 
 interface ShortcutRow {
@@ -242,7 +246,7 @@ function ShortcutSection({ title, rows }: { title: string; rows: ShortcutRow[] }
   )
 }
 
-export default function HelpDialog({ isOpen, onClose }: HelpDialogProps) {
+export default function HelpDialog({ isOpen, onClose, isWebMode = false, readOnly = false }: HelpDialogProps) {
   const [version, setVersion] = useState('')
 
   useEffect(() => {
@@ -255,10 +259,23 @@ export default function HelpDialog({ isOpen, onClose }: HelpDialogProps) {
     return null
   }
 
+  // Web-mode filtering (§4.4): drop the desktop-only file-management rows and,
+  // under readOnly, the tag/favorite write rows.
+  const hiddenLabels = new Set<string>()
+  if (isWebMode) {
+    hiddenLabels.add('Rename image')
+    hiddenLabels.add('Move to Trash')
+  }
+  if (readOnly) {
+    hiddenLabels.add('Edit tags')
+    hiddenLabels.add('Toggle favorite')
+  }
+  const keyboardRows = keyboardShortcuts.filter((row) => !hiddenLabels.has(row.label))
+
   return (
     <Modal title="Controls" onClose={onClose}>
       <div className="help-grid">
-        <ShortcutSection title="Keyboard" rows={keyboardShortcuts} />
+        <ShortcutSection title="Keyboard" rows={keyboardRows} />
         <ShortcutSection title="Mouse & Touch" rows={pointerShortcuts} />
         <ShortcutSection title="Opening files" rows={fileShortcuts} />
       </div>

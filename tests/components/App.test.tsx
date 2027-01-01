@@ -2793,3 +2793,260 @@ describe('App update pill, manual-check toasts, and rotation', () => {
     })
   })
 })
+
+// --- Web mode composition (design doc §4.3/§4.4) ----------------------------
+
+// A minimal Response stand-in for the bridge's fetch calls under happy-dom.
+function mockResponse(body: unknown, ok = true): Response {
+  return {
+    ok,
+    status: ok ? 200 : 500,
+    statusText: ok ? 'OK' : 'Error',
+    json: async () => body,
+  } as unknown as Response
+}
+
+type WebApi = Omit<NonNullable<typeof window.pictureBrowserAPI>, 'pickImageFile'> & {
+  pickImageFile?: (defaultPath?: string) => Promise<string | null>
+  listSubdirectories?: (path: string) => Promise<{ path: string; parent: string | null; dirs: Array<{ name: string; path: string }> }>
+  getServerConfig?: () => Promise<{ version: string; rootLabel: string; readOnly: boolean; capabilities: Record<string, boolean> }>
+}
+
+// The web bridge shape: no desktop-only file management (pickImageFile,
+// trashFile, renameFile, revealInExplorer, copyFilePath, copyImageToClipboard),
+// plus the two web-only methods. initialFilePath seeds getInitialFilePath so a
+// test can boot into Loupe (a folder launch with no file lands in Grid);
+// getServerConfig and the rest are overridable per test.
+function makeWebApi(initialFilePath: string | null = '/a/1.jpg', overrides: Partial<WebApi> = {}): WebApi {
+  const base: WebApi = {
+    pickDirectory: vi.fn(async () => null),
+    loadDirectory: vi.fn(async () => ({ ok: true as const, images: [makeImage('/a/1.jpg'), makeImage('/a/2.jpg')] })),
+    loadMetadata: vi.fn(async (paths: string[]) =>
+      paths.map((path) => ({ path, size: 2048, modifiedTime: 1000, width: 4000, height: 3000, mimeType: 'image/jpeg', isAnimated: false })),
+    ),
+    loadDimensions: vi.fn(async (paths: string[]) => paths.map((path) => ({ path, width: 4000, height: 3000 }))),
+    warmPreviews: vi.fn(async () => {}),
+    toggleFullscreen: vi.fn(async () => false),
+    isFullscreen: vi.fn(async () => false),
+    getInitialFilePath: vi.fn(async () => initialFilePath),
+    getVersion: vi.fn(async () => '2.4.0-web'),
+    getPathForFile: vi.fn(() => ''),
+    readTagIndex: vi.fn(async () => null),
+    updateTags: vi.fn(async () => ({ ok: true as const, index: makeTagIndex({}) })),
+    readExif: vi.fn(async () => null),
+    onFileOpenedFromAssociation: vi.fn(() => () => {}),
+    onDirectoryChanged: vi.fn(() => () => {}),
+    onMenuAction: vi.fn(() => () => {}),
+    listSubdirectories: vi.fn(async (path: string) => ({ path, parent: null, dirs: [] })),
+    getServerConfig: vi.fn(async () => ({
+      version: '2.4.0-web',
+      rootLabel: 'Photos',
+      readOnly: false,
+      capabilities: { browseSubdirs: true, tags: true, rename: false, trash: false, reveal: false, dragOut: false, autoUpdate: false, download: true },
+    })),
+  }
+  return { ...base, ...overrides }
+}
+
+// Puts the app into web mode: stamps data-runtime, installs the web api, and
+// mocks fetch for the auth-status probe. authStatus is overridable per test.
+function enterWebMode(api: WebApi, authStatus = { authRequired: false, authenticated: true }): void {
+  document.documentElement.dataset.runtime = 'web'
+  window.pictureBrowserAPI = api as NonNullable<typeof window.pictureBrowserAPI>
+  global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/api/auth/status')) return mockResponse(authStatus)
+    if (url.includes('/api/auth/login')) return mockResponse({ ok: true })
+    return mockResponse({})
+  })
+}
+
+function exitWebMode(): void {
+  delete window.pictureBrowserAPI
+  delete document.documentElement.dataset.runtime
+  delete (globalThis as { fetch?: unknown }).fetch
+  delete (window as unknown as { matchMedia?: unknown }).matchMedia
+}
+
+describe('App web mode', () => {
+  let api: WebApi
+
+  beforeEach(() => {
+    localStorage.clear()
+    localStorage.setItem('pictureBrowser.lastFolder', '/a')
+    api = makeWebApi()
+    enterWebMode(api)
+    document.title = 'Darkframe'
+  })
+
+  afterEach(() => {
+    exitWebMode()
+  })
+
+  // Boots into Loupe (the default api seeds an initial file) and waits for the
+  // viewer's position label.
+  async function renderWebLoupe(): Promise<void> {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+  }
+
+  it('hides the TitleBar and desktop-only context-menu items, and shows Download original + Browse', async () => {
+    await renderWebLoupe()
+    // No native chrome in web mode.
+    expect(document.querySelector('.titlebar')).toBeNull()
+    // The Toolbar Browse button is present (it opens the Folder Browser).
+    expect(screen.getByRole('button', { name: 'Browse folder' })).toBeInTheDocument()
+    // The viewer info-bar carries the quiet Download button.
+    expect(screen.getByRole('button', { name: 'Download original' })).toBeInTheDocument()
+
+    // Right-click the stage: the curate-only menu.
+    const stage = document.querySelector('.viewer-stage') as HTMLElement
+    fireEvent.contextMenu(stage, { clientX: 120, clientY: 160 })
+    await waitFor(() => expect(screen.getByRole('menu')).toBeTruthy())
+    expect(screen.getByRole('menuitem', { name: 'Download original' })).toBeInTheDocument()
+    // Desktop-only items are absent (bridge methods omitted).
+    expect(screen.queryByRole('menuitem', { name: 'Rename…' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Move to Trash' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Reveal in Explorer' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Copy File Path' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Copy Image' })).toBeNull()
+  })
+
+  it('shows the rootLabel breadcrumb at the virtual root and never blanks it', async () => {
+    // No initial file → the folder launch lands in Grid, where the toolbar
+    // breadcrumb still renders. Drive the root through ?dir= so the assertion
+    // is deterministic regardless of what prior tests wrote to localStorage.
+    api = makeWebApi(null)
+    enterWebMode(api)
+    window.history.replaceState(null, '', '?dir=/')
+    render(<App />)
+    // Generous timeout: under full-suite parallel load the auth probe →
+    // startup-load chain can land well past the 5 s default.
+    await waitFor(() => expect(api.loadDirectory).toHaveBeenCalledWith('/'), { timeout: 15000 })
+    // The '/' chip is labelled with rootLabel, not blank.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Photos' })).toBeInTheDocument(), { timeout: 15000 })
+    // Up is disabled at the root.
+    expect(screen.getByRole('button', { name: 'Up one level' })).toBeDisabled()
+    window.history.replaceState(null, '', '/')
+  })
+
+  it('opens the Folder Browser modal from the Toolbar Browse button', async () => {
+    await renderWebLoupe()
+    fireEvent.click(screen.getByRole('button', { name: 'Browse folder' }))
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Open folder' })).toBeInTheDocument())
+    expect(api.listSubdirectories).toHaveBeenCalled()
+  })
+
+  it('omits Open Picture and the update pill in web mode', async () => {
+    await renderWebLoupe()
+    // No native file picker → no Open Picture button.
+    expect(screen.queryByRole('button', { name: 'Open picture' })).toBeNull()
+    // No updater bridge → no update pill even if a status were emitted.
+    expect(document.querySelector('.update-pill')).toBeNull()
+  })
+
+  it('F2 and Delete are silent no-ops without the rename/trash bridge methods', async () => {
+    await renderWebLoupe()
+    fireEvent.keyDown(window, { key: 'F2' })
+    fireEvent.keyDown(window, { key: 'Delete' })
+    // No dialog opened, nothing thrown.
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2')
+  })
+
+  describe('readOnly', () => {
+    beforeEach(() => {
+      api = makeWebApi('/a/1.jpg', {
+        readTagIndex: vi.fn(async () =>
+          makeTagIndex({
+            '1.jpg': { tags: ['landscape'], ext: '.jpg', sizeKb: 2, favorite: true },
+            '2.jpg': { tags: [], ext: '.jpg', sizeKb: 2 },
+          }),
+        ),
+        getServerConfig: vi.fn(async () => ({
+          version: '2.4.0-web',
+          rootLabel: 'Photos',
+          readOnly: true,
+          capabilities: { browseSubdirs: true, tags: false, rename: false, trash: false, reveal: false, dragOut: false, autoUpdate: false, download: true },
+        })),
+      })
+      enterWebMode(api)
+    })
+
+    it('hides Edit tags… and Favorite from the context menu', async () => {
+      await renderWebLoupe()
+      const stage = document.querySelector('.viewer-stage') as HTMLElement
+      fireEvent.contextMenu(stage, { clientX: 120, clientY: 160 })
+      await waitFor(() => expect(screen.getByRole('menu')).toBeTruthy())
+      expect(screen.queryByRole('menuitem', { name: /Edit tags/ })).toBeNull()
+      expect(screen.queryByRole('menuitem', { name: /Favorite/ })).toBeNull()
+      // Read-only still offers Download original.
+      expect(screen.getByRole('menuitem', { name: 'Download original' })).toBeInTheDocument()
+    })
+
+    it('hides Favorite and Add tags… from the Batch Bar', async () => {
+      await renderWebLoupe()
+      await waitForThumbnails()
+      fireEvent.click(document.getElementById('thumbnail-option-0') as HTMLElement)
+      fireEvent.click(document.getElementById('thumbnail-option-1') as HTMLElement, { ctrlKey: true })
+      await waitFor(() => expect(screen.getByRole('toolbar', { name: 'Batch actions' })).toBeInTheDocument())
+      const bar = screen.getByRole('toolbar', { name: 'Batch actions' })
+      expect(within(bar).queryByRole('button', { name: 'Favorite' })).toBeNull()
+      expect(within(bar).queryByRole('button', { name: 'Add tags…' })).toBeNull()
+      // Copy is also absent (no clipboard bridge in web mode).
+      expect(within(bar).queryByRole('button', { name: 'Copy' })).toBeNull()
+    })
+
+    it('T toasts read-only mode while Shift+T still opens the tag filter', async () => {
+      await renderWebLoupe()
+      fireEvent.keyDown(window, { key: 't' })
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Server is in read-only mode'))
+      // Shift+T (tag filter) keeps working for reading the existing index.
+      fireEvent.keyDown(window, { key: 'T', shiftKey: true })
+      await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument())
+    })
+
+    it('the favorites filter still works under readOnly', async () => {
+      // The star filter lives in the compact More menu unless the desktop
+      // toolbar layout is pinned (same trick the other favorites tests use).
+      pinDesktopToolbar()
+      await renderWebLoupe()
+      // 1.jpg is favorited → the star filter button is present.
+      const star = await screen.findByRole('button', { name: /filter favorites/i })
+      fireEvent.click(star)
+      // Only the favorited photo remains.
+      await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 1'))
+    })
+  })
+
+  describe('auth gate', () => {
+    it('blocks the folder load until login succeeds — no 401 banner flash', async () => {
+      api = makeWebApi()
+      enterWebMode(api, { authRequired: true, authenticated: false })
+      render(<App />)
+
+      // The unlock card is the whole surface; no app chrome, no error banner.
+      await waitFor(() => expect(screen.getByLabelText('Passphrase')).toBeInTheDocument())
+      expect(document.querySelector('.toolbar')).toBeNull()
+      expect(document.querySelector('.error-banner')).toBeNull()
+      // The initial folder load has NOT fired while locked.
+      expect(api.loadDirectory).not.toHaveBeenCalled()
+
+      // Answer the passphrase: the gate clears and the folder loads cleanly.
+      fireEvent.change(screen.getByLabelText('Passphrase'), { target: { value: 'secret' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Unlock' }))
+      await waitFor(() => expect(api.loadDirectory).toHaveBeenCalledWith('/a'))
+      await waitFor(() => expect(screen.queryByLabelText('Passphrase')).toBeNull())
+      await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+      expect(document.querySelector('.error-banner')).toBeNull()
+    })
+
+    it('renders the app directly when no token is required', async () => {
+      api = makeWebApi()
+      enterWebMode(api, { authRequired: false, authenticated: false })
+      render(<App />)
+      await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+      expect(screen.queryByLabelText('Passphrase')).toBeNull()
+    })
+  })
+})

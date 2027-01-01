@@ -1,5 +1,11 @@
-import { describe, it, expect } from 'vitest'
-import { getImageFileUrl, getPreviewUrl, getThumbnailUrl } from '../../src/utils/urls'
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import {
+  getImageFileUrl,
+  getPreviewUrl,
+  getThumbnailUrl,
+  getDownloadOriginalUrl,
+  isElectronRuntime,
+} from '../../src/utils/urls'
 import type { ImageItem } from '../../src/types'
 
 const image: ImageItem = {
@@ -13,6 +19,27 @@ const image: ImageItem = {
   mimeType: 'image/jpeg',
   isAnimated: false,
 }
+
+// Runtime signal helpers: Electron is signalled by the preload-injected
+// window.pictureBrowserAPI; web mode by the bridge's data-runtime="web" stamp.
+function setElectronRuntime(): void {
+  document.documentElement.dataset.runtime = ''
+  window.pictureBrowserAPI = {} as NonNullable<typeof window.pictureBrowserAPI>
+}
+
+function setWebRuntime(): void {
+  document.documentElement.dataset.runtime = 'web'
+  delete window.pictureBrowserAPI
+}
+
+beforeEach(() => {
+  setElectronRuntime()
+})
+
+afterEach(() => {
+  delete window.pictureBrowserAPI
+  delete document.documentElement.dataset.runtime
+})
 
 describe('urls', () => {
   describe('getImageFileUrl', () => {
@@ -64,6 +91,66 @@ describe('urls', () => {
     it('undefined identity omits versioning', () => {
       expect(getImageFileUrl('/a/1.jpg')).not.toContain('&v=')
       expect(getImageFileUrl('/a/1.jpg')).not.toContain('&sz=')
+    })
+  })
+
+  // --- Web mode (design doc §4.1): same content identity, /media/* routes ----
+
+  describe('web mode', () => {
+    beforeEach(() => {
+      setWebRuntime()
+    })
+
+    it('detects the web runtime', () => {
+      expect(isElectronRuntime()).toBe(false)
+    })
+
+    it('emits /media/original for the original image', () => {
+      const url = getImageFileUrl(image.path, image.modifiedTime, image.size)
+      expect(url.startsWith('/media/original?path=')).toBe(true)
+      expect(url).toContain(`&v=${image.modifiedTime}`)
+      expect(url).toContain(`&sz=${image.size}`)
+      expect(decodeURIComponent(url.split('?path=')[1].split('&')[0])).toBe(image.path)
+    })
+
+    it('emits /media/thumb for thumbnails with content version, no dimensions', () => {
+      const url = getThumbnailUrl(image)
+      expect(url.startsWith('/media/thumb?path=')).toBe(true)
+      expect(url).toContain(`&v=${image.modifiedTime}`)
+      expect(url).toContain(`&sz=${image.size}`)
+      expect(url).not.toContain('&w=')
+      expect(url).not.toContain('&h=')
+    })
+
+    it('emits /media/preview for previews', () => {
+      const url = getPreviewUrl(image.path, image.modifiedTime, image.size)
+      expect(url.startsWith('/media/preview?path=')).toBe(true)
+      expect(url).toContain(`&v=${image.modifiedTime}`)
+      expect(url).toContain(`&sz=${image.size}`)
+    })
+
+    it('omits versioning when identity is undefined', () => {
+      expect(getImageFileUrl('/a/1.jpg')).not.toContain('&v=')
+      expect(getPreviewUrl('/a/1.jpg')).not.toContain('&sz=')
+    })
+
+    it('builds the download-original URL with download=1', () => {
+      const url = getDownloadOriginalUrl('/2026/kyoto/DSC_0001.jpg')
+      expect(url).toBe('/media/original?path=' + encodeURIComponent('/2026/kyoto/DSC_0001.jpg') + '&download=1')
+    })
+  })
+
+  // --- Electron mode keeps the custom protocols -----------------------------
+
+  describe('electron mode', () => {
+    it('detects the electron runtime', () => {
+      expect(isElectronRuntime()).toBe(true)
+    })
+
+    it('emits pb* custom protocols', () => {
+      expect(getImageFileUrl('/a/1.jpg').startsWith('pbimg://local/?path=')).toBe(true)
+      expect(getThumbnailUrl(image).startsWith('pbthumb://local/?path=')).toBe(true)
+      expect(getPreviewUrl('/a/1.jpg').startsWith('pbprev://local/?path=')).toBe(true)
     })
   })
 })

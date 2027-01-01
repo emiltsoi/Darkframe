@@ -2,6 +2,7 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
 import { ErrorBoundary } from './ErrorBoundary'
+import { installWebBridge } from './api/web-bridge'
 import './styles.css'
 
 // Platform hint for platform-conditional chrome (the Windows title bar
@@ -14,6 +15,13 @@ document.documentElement.dataset.platform = platform.includes('win')
   : platform.includes('mac')
     ? 'macos'
     : 'linux'
+
+// Web bridge (design doc §4.2): installed ONLY when Electron's preload has not
+// already injected window.pictureBrowserAPI. In a regular browser this swaps in
+// the fetch transport over the headless server and stamps data-runtime="web".
+if (typeof window !== 'undefined' && window.pictureBrowserAPI === undefined) {
+  installWebBridge()
+}
 
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>

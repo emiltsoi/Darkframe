@@ -1,5 +1,20 @@
 import type { ImageItem } from '../types'
 
+// Runtime detection (design doc §4.1). The web bridge (src/api/web-bridge.ts)
+// installs itself in main.tsx ONLY when Electron's preload has not injected
+// window.pictureBrowserAPI, and stamps document.documentElement.dataset.runtime
+// = 'web'. That stamp is the single authoritative discriminator: web mode is
+// in effect if and only if the flag is present. Electron (preload global, no
+// stamp) and bare Vitest environments (neither signal) both resolve to the
+// custom pb* protocols, so the existing desktop URL tests stay byte-identical.
+//
+// Detection runs per call (a single property read) rather than being cached at
+// module load: the bridge installs after this module is evaluated, and tests
+// flip the runtime signal between cases within one module registry.
+export function isElectronRuntime(): boolean {
+  return !(typeof document !== 'undefined' && document.documentElement.dataset.runtime === 'web')
+}
+
 // Custom protocol URLs served by the Electron main process (see
 // electron/main.ts). The path rides in a `?path=` query param because standard
 // URL parsing would resolve `..`/`.` segments out of a pathname.
@@ -14,7 +29,10 @@ export function getImageFileUrl(filePath: string, modifiedTime?: number, size?: 
   // and reopen the stale-bytes risk for exactly those files.
   const version = modifiedTime != null ? `&v=${modifiedTime}` : ''
   const sizeParam = size != null ? `&sz=${size}` : ''
-  return `pbimg://local/?path=${encodeURIComponent(filePath)}${version}${sizeParam}`
+  if (isElectronRuntime()) {
+    return `pbimg://local/?path=${encodeURIComponent(filePath)}${version}${sizeParam}`
+  }
+  return `/media/original?path=${encodeURIComponent(filePath)}${version}${sizeParam}`
 }
 
 // Thumbnails are canonical-sized server-side (see electron/thumbnail-cache.ts),
@@ -28,7 +46,11 @@ export function getImageFileUrl(filePath: string, modifiedTime?: number, size?: 
 // roundtrips per image, which is the difference between instant and laggy
 // browsing on high-latency network drives.
 export function getThumbnailUrl(image: ImageItem): string {
-  return `pbthumb://local/?path=${encodeURIComponent(image.path)}&v=${image.modifiedTime}&sz=${image.size}`
+  const identity = `&v=${image.modifiedTime}&sz=${image.size}`
+  if (isElectronRuntime()) {
+    return `pbthumb://local/?path=${encodeURIComponent(image.path)}${identity}`
+  }
+  return `/media/thumb?path=${encodeURIComponent(image.path)}${identity}`
 }
 
 // Screen-size preview served by the main process (see electron/preview-cache.ts).
@@ -36,5 +58,15 @@ export function getThumbnailUrl(image: ImageItem): string {
 export function getPreviewUrl(filePath: string, modifiedTime?: number, size?: number): string {
   const version = modifiedTime != null ? `&v=${modifiedTime}` : ''
   const sizeParam = size != null ? `&sz=${size}` : ''
-  return `pbprev://local/?path=${encodeURIComponent(filePath)}${version}${sizeParam}`
+  if (isElectronRuntime()) {
+    return `pbprev://local/?path=${encodeURIComponent(filePath)}${version}${sizeParam}`
+  }
+  return `/media/preview?path=${encodeURIComponent(filePath)}${version}${sizeParam}`
+}
+
+// Download-original URL (design doc §4.1): the same /media/original route with
+// &download=1, which makes the server answer Content-Disposition: attachment.
+// Electron has no download affordance, so this is web-mode only.
+export function getDownloadOriginalUrl(filePath: string): string {
+  return `/media/original?path=${encodeURIComponent(filePath)}&download=1`
 }

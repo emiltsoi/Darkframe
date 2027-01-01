@@ -4,6 +4,7 @@ import { memo, useState, useEffect, useMemo, useRef } from 'react'
 import {
   ChevronLeft,
   ChevronRight,
+  Download,
   FilterX,
   FolderOpen,
   Grid2x2,
@@ -85,6 +86,9 @@ interface ViewerProps {
   // the selected image; App owns the state and the Shift+F handler.
   isFavorite?: boolean
   onToggleFavorite?: () => void
+  // Web mode (design doc §4.4): a quiet Download icon button next to the
+  // favorite/tag/rotate/info controls. Absent in Electron.
+  onDownloadOriginal?: () => void
 }
 
 function getFolderName(dirPath: string): string {
@@ -167,6 +171,7 @@ function Viewer({
   onRotate,
   isFavorite = false,
   onToggleFavorite,
+  onDownloadOriginal,
 }: ViewerProps) {
   // Track the stage size via ResizeObserver so render-time style computation
   // never has to read layout off a DOM ref mid-render.
@@ -819,6 +824,17 @@ function Viewer({
             onClick={onToggleExif}
           >
             <Info size={14} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        ) : null}
+        {onDownloadOriginal ? (
+          <button
+            type="button"
+            className="viewer-info-btn"
+            aria-label="Download original"
+            title="Download original"
+            onClick={onDownloadOriginal}
+          >
+            <Download size={14} strokeWidth={1.75} aria-hidden="true" />
           </button>
         ) : null}
       </div>

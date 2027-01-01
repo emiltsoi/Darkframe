@@ -278,8 +278,8 @@ describe('useDirectory', () => {
     })
     const { result } = renderHook(() => useDirectory({ api }))
 
-    let staleCall: Promise<void>
-    let freshCall: Promise<void>
+    let staleCall: Promise<boolean>
+    let freshCall: Promise<boolean>
     act(() => {
       staleCall = result.current.loadDirectory('/old')
       freshCall = result.current.loadDirectory('/new')
@@ -569,7 +569,7 @@ describe('useDirectory', () => {
       expect(loadMock.mock.calls.length).toBe(1)
 
       // Start a reload that hangs in flight.
-      let inflight: Promise<void> = Promise.resolve()
+      let inflight: Promise<boolean> = Promise.resolve(true)
       act(() => {
         inflight = result.current.loadDirectory('/a')
       })
@@ -659,7 +659,7 @@ describe('useDirectory', () => {
         await result.current.loadDirectory('/a')
       })
 
-      let inflight: Promise<void> = Promise.resolve()
+      let inflight: Promise<boolean> = Promise.resolve(true)
       act(() => {
         inflight = result.current.loadDirectory('/b')
       })

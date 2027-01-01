@@ -266,8 +266,10 @@ button {
 }
 
 /* The Windows caption overlay owns the right edge; other platforms keep the
-   full width. data-platform is set in main.tsx from userAgentData. */
-html[data-platform="windows"] .titlebar {
+   full width. data-platform is set in main.tsx from userAgentData. Web mode
+   never renders the TitleBar (§4.4), so the caption padding is suppressed
+   there too — otherwise a Windows browser would reserve phantom space. */
+html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
   padding-right: 140px;
 }
 
@@ -4669,4 +4671,301 @@ button.tag-editor-chip-label {
     width: 100%;
     flex-wrap: wrap;
   }
+}
+
+/* ==========================================================================
+   Web Mode (design doc §4.3/§4.4) — one contiguous block. The unlock card and
+   the Server Folder Browser modal reuse the existing Darkroom tokens; nothing
+   here touches the Electron desktop layout.
+   ========================================================================== */
+
+/* Auth unlock gate: a centered Darkroom card over the canvas, zero app chrome
+   behind it until the passphrase is answered. */
+.web-auth-gate {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: var(--color-bg-canvas);
+  z-index: var(--z-modal);
+}
+
+.web-auth-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  width: min(360px, calc(100% - 16px));
+  padding: 28px 24px;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-surface);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+  animation: modal-in 180ms ease-out;
+}
+
+.web-auth-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  margin: 0 auto 4px;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.web-auth-title {
+  margin: 0;
+  text-align: center;
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+}
+
+.web-auth-subtitle {
+  margin: 0 0 4px;
+  text-align: center;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+
+.web-auth-input {
+  height: 38px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-inset);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-base);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.web-auth-input:hover {
+  border-color: var(--color-border-strong);
+}
+
+.web-auth-input:focus-visible {
+  outline: none;
+  border-color: var(--color-accent-border);
+  box-shadow: 0 0 0 2px var(--color-accent-soft);
+}
+
+.web-auth-input[aria-invalid='true'] {
+  border-color: var(--color-error);
+}
+
+.web-auth-error {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-error);
+}
+
+.web-auth-submit {
+  height: 38px;
+  border: 1px solid var(--color-accent-border);
+  border-radius: var(--radius-md);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.web-auth-submit:hover:not(:disabled) {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-bg-canvas);
+}
+
+.web-auth-submit:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+
+.web-auth-submit:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* Server Folder Browser modal: rides the shared .help-overlay/.help-dialog
+   tokens; these are the browser-specific chrome (breadcrumb, list, actions). */
+.folder-browser-dialog {
+  width: min(520px, calc(100% - 16px));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.folder-browser-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.folder-browser-up {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  padding: 0;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-default);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.folder-browser-up:hover:not(:disabled) {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.folder-browser-up:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.folder-browser-up:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.folder-browser-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.folder-browser-breadcrumb::-webkit-scrollbar {
+  display: none;
+}
+
+.folder-browser-crumb-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.folder-browser-crumb-sep {
+  color: var(--color-text-muted);
+  flex-shrink: 0;
+}
+
+.folder-browser-crumb {
+  padding: 3px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.folder-browser-crumb:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.folder-browser-crumb-active {
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-medium);
+}
+
+.folder-browser-crumb:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+
+.folder-browser-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 320px;
+  overflow-y: auto;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-canvas);
+  padding: 6px;
+}
+
+.folder-browser-list:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+
+.folder-browser-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.folder-browser-item svg {
+  color: var(--color-text-muted);
+  flex-shrink: 0;
+}
+
+.folder-browser-item:hover {
+  background: var(--color-bg-hover);
+}
+
+.folder-browser-item-active {
+  background: var(--color-accent-soft);
+}
+
+.folder-browser-item-active svg {
+  color: var(--color-accent);
+}
+
+.folder-browser-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-sm);
+}
+
+.folder-browser-status {
+  padding: 16px 10px;
+  text-align: center;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.folder-browser-error {
+  color: var(--color-error);
+}
+
+.folder-browser-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.folder-browser-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
