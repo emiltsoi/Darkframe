@@ -200,7 +200,10 @@ function resolveDefaultStaticDir(): string | undefined {
 }
 
 export function createDarkframeServer(options: DarkframeServerOptions): DarkframeServer {
-  const root = options.root
+  // Resolve once, exactly like the CLI: the sandbox compares every realpath
+  // against this root, so an unresolved root (a symlinked tmpdir on some CI
+  // runners) would make every inside-root path look like an escape.
+  const root = fs.realpathSync(options.root)
   const rootLabel = options.rootLabel ?? path.basename(root)
   const readOnly = options.readOnly === true
   const concurrency = options.concurrency ?? 2
