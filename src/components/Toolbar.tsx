@@ -3,6 +3,7 @@ import {
   ArrowDownWideNarrow,
   ArrowRight,
   ArrowUpNarrowWide,
+  Columns2,
   Contrast,
   CornerUpLeft,
   FolderOpen,
@@ -88,8 +89,12 @@ interface ToolbarProps {
   onOpenRecentFolder?: (dir: string) => void
   /** Contact-sheet mode. Optional so existing compositions keep typechecking;
    *  App passes it once Grid View lands. */
-  viewMode?: 'loupe' | 'grid'
+  viewMode?: 'loupe' | 'grid' | 'compare'
   onToggleViewMode?: () => void
+  /** Whether Compare is available (at least two filtered images). The Compare
+   *  button is disabled without it. */
+  canCompare?: boolean
+  onToggleCompare?: () => void
 }
 
 function getFolderName(dirPath: string): string {
@@ -208,6 +213,8 @@ function Toolbar({
   onOpenRecentFolder,
   viewMode = 'loupe',
   onToggleViewMode = () => {},
+  canCompare = false,
+  onToggleCompare = () => {},
 }: ToolbarProps) {
   const [isRecentOpen, setIsRecentOpen] = useState(false)
   const pathBarRef = useRef<HTMLDivElement>(null)
@@ -775,6 +782,17 @@ function Toolbar({
         </button>
         <button
           type="button"
+          className={`toolbar-button toolbar-button-secondary toolbar-icon-button${viewMode === 'compare' ? ' toolbar-button-active' : ''}`}
+          onClick={onToggleCompare}
+          aria-label="Compare"
+          title="Compare side by side (C)"
+          aria-pressed={viewMode === 'compare'}
+          disabled={!canCompare}
+        >
+          <Columns2 size={16} strokeWidth={1.75} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
           className={`toolbar-button toolbar-button-secondary toolbar-icon-button${isFullscreen ? ' toolbar-button-active' : ''}`}
           onClick={onToggleFullscreen}
           aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
@@ -927,6 +945,21 @@ function Toolbar({
                   }}
                 >
                   Grid view
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-label="Compare"
+                  aria-pressed={viewMode === 'compare'}
+                  title="Compare side by side (C)"
+                  disabled={!canCompare}
+                  className={viewMode === 'compare' ? 'toolbar-button-active' : undefined}
+                  onClick={() => {
+                    setIsMoreOpen(false)
+                    onToggleCompare()
+                  }}
+                >
+                  Compare
                 </button>
                 <button
                   type="button"

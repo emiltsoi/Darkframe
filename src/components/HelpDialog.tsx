@@ -37,6 +37,22 @@ const keyboardShortcuts: ShortcutRow[] = [
     keys: <Kbd>G</Kbd>,
   },
   {
+    label: 'Compare side by side',
+    keys: <Kbd>C</Kbd>,
+  },
+  {
+    label: 'Switch active pane (in compare)',
+    keys: <Kbd>Tab</Kbd>,
+  },
+  {
+    label: 'Swap left & right (in compare)',
+    keys: <Kbd>X</Kbd>,
+  },
+  {
+    label: 'Toggle sync zoom & pan (in compare)',
+    keys: <Kbd>L</Kbd>,
+  },
+  {
     label: 'Open image in viewer (in grid)',
     keys: <Kbd>Enter</Kbd>,
   },

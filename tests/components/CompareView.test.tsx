@@ -1,0 +1,363 @@
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { type ComponentProps } from 'react'
+import { render, screen, fireEvent, act, within } from '@testing-library/react'
+import CompareView from '../../src/components/CompareView'
+import type { CompareViewHandle } from '../../src/components/CompareView'
+import type { ImageItem, TagIndex } from '../../src/types'
+
+type CompareViewProps = ComponentProps<typeof CompareView>
+
+// Both images exceed PREVIEW_LONG_EDGE (2560) so fit-screen serves the pbprev
+// preview and zooming to actual hot-swaps to the pbimg original.
+function makeImage(name: string, path: string): ImageItem {
+  return {
+    path,
+    name,
+    size: 8_400_000,
+    modifiedTime: 1704067200000,
+    width: 6000,
+    height: 4000,
+    resolution: 24_000_000,
+    mimeType: 'image/jpeg',
+    isAnimated: false,
+  }
+}
+
+const leftImage = makeImage('left.jpg', '/test/left.jpg')
+const rightImage = makeImage('right.jpg', '/test/right.jpg')
+
+const tagIndex: TagIndex = {
+  version: 1,
+  totalImages: 2,
+  curatedTags: ['nature', 'travel'],
+  images: {
+    'left.jpg': { tags: ['nature'], ext: '.jpg', sizeKb: 8200 },
+    'right.jpg': { tags: ['travel', 'nature'], ext: '.jpg', sizeKb: 8200 },
+  },
+}
+
+function defaultProps(overrides: Partial<CompareViewProps> = {}): CompareViewProps {
+  return {
+    leftImage,
+    rightImage,
+    leftPosition: '14 / 120',
+    rightPosition: '15 / 120',
+    activeSide: 'right',
+    isSynced: true,
+    isSharpened: false,
+    tagIndex,
+    selectedTags: new Set<string>(),
+    onToggleSync: vi.fn(),
+    onSwap: vi.fn(),
+    onFocusSide: vi.fn(),
+    onExit: vi.fn(),
+    onPaneContextMenu: vi.fn(),
+    onTagClick: vi.fn(),
+    ...overrides,
+  }
+}
+
+// happy-dom has no layout: give each pane stage a real viewport and give the
+// image a real rect so the anchor math and clamping have something to read.
+function stubPaneGeometry(container: HTMLElement) {
+  const panes = container.querySelectorAll('.compare-pane')
+  const stages = container.querySelectorAll('.compare-pane-stage')
+  const imgs = container.querySelectorAll('.compare-pane-image')
+  const rects = [
+    { left: 0, top: 0, width: 400, height: 300 },
+    { left: 400, top: 0, width: 400, height: 300 },
+  ]
+  panes.forEach((_, index) => {
+    const rect = rects[index] ?? rects[0]
+    Object.defineProperty(stages[index], 'clientWidth', { value: rect.width, configurable: true })
+    Object.defineProperty(stages[index], 'clientHeight', { value: rect.height, configurable: true })
+    Object.defineProperty(stages[index], 'getBoundingClientRect', {
+      value: () => ({ ...rect, right: rect.left + rect.width, bottom: rect.top + rect.height, x: rect.left, y: rect.top, toJSON: () => ({}) }),
+      configurable: true,
+    })
+    Object.defineProperty(imgs[index], 'getBoundingClientRect', {
+      value: () => ({ ...rect, right: rect.left + rect.width, bottom: rect.top + rect.height, x: rect.left, y: rect.top, toJSON: () => ({}) }),
+      configurable: true,
+    })
+  })
+  return { panes, stages, imgs }
+}
+
+function mockImageConstructor() {
+  const created: Array<{ src: string; onload: (() => void) | null; onerror: (() => void) | null }> = []
+  class FakeImage {
+    src = ''
+    onload: (() => void) | null = null
+    onerror: (() => void) | null = null
+    constructor() {
+      created.push(this)
+    }
+  }
+  vi.stubGlobal('Image', FakeImage)
+  return created
+}
+
+function stubRaf() {
+  const callbacks: FrameRequestCallback[] = []
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    callbacks.push(cb)
+    return callbacks.length
+  })
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  return callbacks
+}
+
+function pointer(event: Record<string, unknown>) {
+  return {
+    pointerId: 1,
+    button: 0,
+    clientX: 0,
+    clientY: 0,
+    pointerType: 'mouse',
+    preventDefault: vi.fn(),
+    ...event,
+  } as unknown as React.PointerEvent<HTMLDivElement>
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('CompareView', () => {
+  it('renders both panes with filename, resolution, size, position, and tag chips', () => {
+    const { container } = render(<CompareView {...defaultProps()} />)
+    const panes = container.querySelectorAll('.compare-pane')
+    expect(panes).toHaveLength(2)
+
+    const leftBar = within(panes[0] as HTMLElement).getByRole('strong')
+    expect(leftBar.textContent).toBe('left.jpg')
+    expect(leftBar).toHaveAttribute('title', 'left.jpg')
+    expect((panes[0] as HTMLElement).querySelector('.compare-pane-pos')?.textContent).toBe('14 / 120')
+    expect((panes[0] as HTMLElement).querySelector('.compare-pane-res')?.textContent).toBe('6000 × 4000')
+    expect((panes[0] as HTMLElement).querySelector('.compare-pane-size')?.textContent).toBe('8.0 MB')
+    const leftTags = (panes[0] as HTMLElement).querySelectorAll('.compare-pane-tags .viewer-tag')
+    expect(leftTags).toHaveLength(1)
+    expect(leftTags[0].textContent).toBe('nature')
+
+    const rightBar = within(panes[1] as HTMLElement).getByRole('strong')
+    expect(rightBar.textContent).toBe('right.jpg')
+    expect((panes[1] as HTMLElement).querySelector('.compare-pane-pos')?.textContent).toBe('15 / 120')
+    const rightTags = (panes[1] as HTMLElement).querySelectorAll('.compare-pane-tags .viewer-tag')
+    expect(rightTags).toHaveLength(2)
+    expect(rightTags[1].textContent).toBe('nature')
+
+    // Corner badges: A on Left, B on Right.
+    expect((panes[0] as HTMLElement).querySelector('.compare-pane-badge')?.textContent).toBe('A')
+    expect((panes[1] as HTMLElement).querySelector('.compare-pane-badge')?.textContent).toBe('B')
+  })
+
+  it('marks the active pane and its badge as active', () => {
+    const { container } = render(<CompareView {...defaultProps({ activeSide: 'left' })} />)
+    const panes = container.querySelectorAll('.compare-pane')
+    expect(panes[0]).toHaveClass('compare-pane-active')
+    expect(panes[1]).not.toHaveClass('compare-pane-active')
+  })
+
+  it('shows the Synced pill by default and flips to Independent on click', () => {
+    const onToggleSync = vi.fn()
+    const { container, rerender } = render(<CompareView {...defaultProps({ onToggleSync })} />)
+    const pill = container.querySelector('.compare-sync-pill') as HTMLElement
+    expect(pill).toHaveAttribute('aria-pressed', 'true')
+    expect(pill).toHaveTextContent('Synced')
+    expect(pill).toHaveClass('compare-sync-pill-synced')
+
+    fireEvent.click(pill)
+    expect(onToggleSync).toHaveBeenCalledTimes(1)
+
+    rerender(<CompareView {...defaultProps({ isSynced: false, onToggleSync })} />)
+    const unlocked = container.querySelector('.compare-sync-pill') as HTMLElement
+    expect(unlocked).toHaveAttribute('aria-pressed', 'false')
+    expect(unlocked).toHaveTextContent('Independent')
+    expect(unlocked).toHaveClass('compare-sync-pill-independent')
+  })
+
+  it('clicking a pane focuses that side; tag chips call onTagClick without focusing', () => {
+    const onFocusSide = vi.fn()
+    const onTagClick = vi.fn()
+    const { container } = render(<CompareView {...defaultProps({ onFocusSide, onTagClick })} />)
+    const panes = container.querySelectorAll('.compare-pane')
+    fireEvent.click(panes[0] as HTMLElement)
+    expect(onFocusSide).toHaveBeenLastCalledWith('left')
+    fireEvent.click(panes[1] as HTMLElement)
+    expect(onFocusSide).toHaveBeenLastCalledWith('right')
+
+    const chip = (panes[1] as HTMLElement).querySelector('.compare-pane-tags .viewer-tag') as HTMLElement
+    fireEvent.click(chip)
+    expect(onTagClick).toHaveBeenCalledWith('travel')
+    // The chip click must not also bubble into the pane focus handler.
+    expect(onFocusSide).toHaveBeenCalledTimes(2)
+  })
+
+  it('Swap and Done buttons invoke their callbacks', () => {
+    const onSwap = vi.fn()
+    const onExit = vi.fn()
+    render(<CompareView {...defaultProps({ onSwap, onExit })} />)
+    fireEvent.click(screen.getByTitle('Swap left & right (X)'))
+    expect(onSwap).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(onExit).toHaveBeenCalledTimes(1)
+  })
+
+  it('right-click on a pane invokes onPaneContextMenu with that pane’s image', () => {
+    const onPaneContextMenu = vi.fn()
+    const { container } = render(<CompareView {...defaultProps({ onPaneContextMenu })} />)
+    const panes = container.querySelectorAll('.compare-pane')
+    fireEvent.contextMenu(panes[1] as HTMLElement)
+    expect(onPaneContextMenu).toHaveBeenCalledTimes(1)
+    expect(onPaneContextMenu.mock.calls[0][0]).toEqual(rightImage)
+  })
+
+  it('applies the shared sharpened filter to both panes when isSharpened', () => {
+    const { container } = render(<CompareView {...defaultProps({ isSharpened: true })} />)
+    const imgs = container.querySelectorAll('.compare-pane-image')
+    expect(imgs).toHaveLength(2)
+    imgs.forEach((img) => expect(img).toHaveClass('viewer-image-sharpened'))
+  })
+
+  it('synced double-click zooms both panes to 100% and hot-swaps to pbimg://', async () => {
+    const created = mockImageConstructor()
+    const { container } = render(<CompareView {...defaultProps()} />)
+    stubPaneGeometry(container)
+    const imgs = container.querySelectorAll('.compare-pane-image')
+    // fit-screen serves the preview.
+    expect(imgs[0].getAttribute('src')).toContain('pbprev:')
+    expect(imgs[1].getAttribute('src')).toContain('pbprev:')
+
+    const panes = container.querySelectorAll('.compare-pane')
+    // Double-click the centre of the left pane.
+    fireEvent.doubleClick(panes[0] as HTMLElement, { clientX: 200, clientY: 150 })
+
+    // Both panes are now at actual size; the original preloads but the preview
+    // stays on screen until it decodes.
+    expect(created).toHaveLength(2)
+    expect(created[0].src).toContain('pbimg:')
+    expect(created[1].src).toContain('pbimg:')
+    expect(imgs[0].getAttribute('src')).toContain('pbprev:')
+    expect(imgs[1].getAttribute('src')).toContain('pbprev:')
+
+    await act(async () => {
+      created[0].onload?.()
+      created[1].onload?.()
+    })
+    expect(imgs[0].getAttribute('src')).toContain('pbimg:')
+    expect(imgs[1].getAttribute('src')).toContain('pbimg:')
+    vi.unstubAllGlobals()
+  })
+
+  it('a second synced double-click resets both panes to fit', () => {
+    mockImageConstructor()
+    const { container } = render(<CompareView {...defaultProps()} />)
+    stubPaneGeometry(container)
+    const panes = container.querySelectorAll('.compare-pane')
+    const imgs = container.querySelectorAll('.compare-pane-image')
+
+    // First double-click zooms both panes to actual size.
+    fireEvent.doubleClick(panes[0] as HTMLElement, { clientX: 200, clientY: 150 })
+    expect(imgs[0]).toHaveClass('compare-pane-image-zoomed')
+    expect(imgs[1]).toHaveClass('compare-pane-image-zoomed')
+
+    // Double-click again while zoomed: both panes snap back to fit-screen.
+    fireEvent.doubleClick(panes[0] as HTMLElement, { clientX: 200, clientY: 150 })
+    expect(imgs[0]).not.toHaveClass('compare-pane-image-zoomed')
+    expect(imgs[1]).not.toHaveClass('compare-pane-image-zoomed')
+    expect(imgs[0].getAttribute('src')).toContain('pbprev:')
+    expect(imgs[1].getAttribute('src')).toContain('pbprev:')
+    vi.unstubAllGlobals()
+  })
+
+  it('independent double-click zooms only the clicked pane', () => {
+    const created = mockImageConstructor()
+    const { container } = render(<CompareView {...defaultProps({ isSynced: false })} />)
+    stubPaneGeometry(container)
+    const panes = container.querySelectorAll('.compare-pane')
+    const imgs = container.querySelectorAll('.compare-pane-image')
+
+    fireEvent.doubleClick(panes[0] as HTMLElement, { clientX: 200, clientY: 150 })
+    // Only the left pane upgraded; its original preloads while the right stays
+    // on the preview and un-zoomed.
+    expect(created).toHaveLength(1)
+    expect(created[0].src).toContain('pbimg:')
+    expect(imgs[0].getAttribute('src')).toContain('pbprev:')
+    expect(imgs[1].getAttribute('src')).toContain('pbprev:')
+    expect(imgs[0]).toHaveClass('compare-pane-image-zoomed')
+    expect(imgs[1]).not.toHaveClass('compare-pane-image-zoomed')
+    vi.unstubAllGlobals()
+  })
+
+  it('synced drag updates both panes’ style.transform via rAF, preserving relative offsets', () => {
+    const callbacks = stubRaf()
+    const { container, rerender } = render(<CompareView {...defaultProps({ isSynced: false })} />)
+    stubPaneGeometry(container)
+    const panes = container.querySelectorAll('.compare-pane')
+    const imgs = container.querySelectorAll<HTMLImageElement>('.compare-pane-image')
+
+    // Zoom both panes independently first so they are pannable.
+    fireEvent.doubleClick(panes[0] as HTMLElement, { clientX: 200, clientY: 150 })
+    fireEvent.doubleClick(panes[1] as HTMLElement, { clientX: 600, clientY: 150 })
+    act(() => {
+      for (const cb of callbacks.splice(0)) cb(16)
+    })
+
+    // Drag the left pane +100 on x while independent: only it moves.
+    fireEvent.pointerDown(panes[0] as HTMLElement, pointer({ clientX: 100, clientY: 100 }))
+    fireEvent.pointerMove(panes[0] as HTMLElement, pointer({ clientX: 200, clientY: 100 }))
+    act(() => {
+      for (const cb of callbacks.splice(0)) cb(16)
+    })
+    expect(imgs[0].style.transform).toBe('translate(100px, 0px)')
+    expect(imgs[1].style.transform).toBe('translate(0px, 0px)')
+    fireEvent.pointerUp(panes[0] as HTMLElement, pointer({ clientX: 200, clientY: 100 }))
+
+    // Drag the right pane -50 on x while independent: only it moves.
+    fireEvent.pointerDown(panes[1] as HTMLElement, pointer({ clientX: 500, clientY: 100 }))
+    fireEvent.pointerMove(panes[1] as HTMLElement, pointer({ clientX: 450, clientY: 100 }))
+    act(() => {
+      for (const cb of callbacks.splice(0)) cb(16)
+    })
+    expect(imgs[1].style.transform).toBe('translate(-50px, 0px)')
+    fireEvent.pointerUp(panes[1] as HTMLElement, pointer({ clientX: 450, clientY: 100 }))
+
+    // Re-lock and drag the left pane +30: both panes move together, keeping the
+    // 150px relative offset created while unlocked.
+    rerender(<CompareView {...defaultProps({ isSynced: true })} />)
+    fireEvent.pointerDown(panes[0] as HTMLElement, pointer({ clientX: 100, clientY: 100 }))
+    fireEvent.pointerMove(panes[0] as HTMLElement, pointer({ clientX: 130, clientY: 100 }))
+    act(() => {
+      for (const cb of callbacks.splice(0)) cb(16)
+    })
+    expect(imgs[0].style.transform).toBe('translate(130px, 0px)')
+    expect(imgs[1].style.transform).toBe('translate(-20px, 0px)')
+    fireEvent.pointerUp(panes[0] as HTMLElement, pointer({ clientX: 130, clientY: 100 }))
+  })
+
+  it('the imperative handle drives zoom, sync, and swap', () => {
+    const onToggleSync = vi.fn()
+    const onSwap = vi.fn()
+    const ref = { current: null as CompareViewHandle | null }
+    render(
+      <CompareView
+        {...defaultProps({ onToggleSync, onSwap })}
+        ref={ref}
+      />,
+    )
+    expect(ref.current).not.toBeNull()
+    // applyZoom('actual') on both panes (synced) marks them zoomed.
+    act(() => {
+      ref.current?.applyZoom('actual')
+    })
+    const imgs = document.querySelectorAll('.compare-pane-image')
+    expect(imgs[0]).toHaveClass('compare-pane-image-zoomed')
+    expect(imgs[1]).toHaveClass('compare-pane-image-zoomed')
+    act(() => {
+      ref.current?.toggleSync()
+      ref.current?.swap()
+    })
+    expect(onToggleSync).toHaveBeenCalledTimes(1)
+    expect(onSwap).toHaveBeenCalledTimes(1)
+  })
+})

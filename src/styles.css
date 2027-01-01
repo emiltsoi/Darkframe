@@ -1387,6 +1387,362 @@ html[data-platform="windows"] .titlebar {
   outline-offset: 1px;
 }
 
+/* Compare Mode (docs/COMPARE-MODE-DESIGN.md section 5) — slim 36px header
+   matching .grid-header, a 50/50 split stage with a crisp 1px center divider,
+   and a compact ~28px per-pane info strip. All colors come from the theme
+   tokens; the Independent sync pill uses a fixed warm amber because no theme
+   shares an amber token (obsidian/midgray accents are blue, darkroom's is the
+   amber this pill echoes) — it still clears WCAG AA on every chrome bg. */
+.compare-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--color-bg-canvas);
+}
+
+.compare-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+  height: 36px;
+  padding: 0 var(--spacing-md);
+  border-bottom: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-chrome);
+  flex-shrink: 0;
+}
+
+.compare-header-left,
+.compare-header-center,
+.compare-header-right {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  min-width: 0;
+}
+
+.compare-header-center {
+  flex: 1;
+  justify-content: center;
+}
+
+.compare-title {
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+/* Sync Lock pill: accent-tinted when locked, warm-amber when independent. */
+.compare-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.compare-sync-pill:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.compare-sync-pill:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.compare-sync-pill-synced {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent-border);
+  color: var(--color-accent);
+}
+
+.compare-sync-pill-synced:hover {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.compare-sync-pill-independent {
+  background: rgba(224, 164, 88, 0.10);
+  border-color: rgba(224, 164, 88, 0.55);
+  color: #e0a458;
+}
+
+.compare-sync-pill-independent:hover {
+  background: rgba(224, 164, 88, 0.16);
+  color: #eab573;
+}
+
+.compare-swap-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.compare-swap-btn:hover {
+  background: var(--color-bg-hover);
+  border-color: var(--color-border-strong);
+  color: var(--color-text-primary);
+}
+
+.compare-swap-btn:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.compare-zoom-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-secondary);
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.compare-zoom-btn:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.compare-zoom-btn:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.compare-zoom-readout {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  min-width: 46px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  transition: background-color var(--transition-fast);
+}
+
+.compare-zoom-readout:hover {
+  background: var(--color-bg-hover);
+}
+
+.compare-zoom-readout:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.compare-zoom-readout-text {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+  letter-spacing: 0.01em;
+}
+
+.compare-done-btn {
+  height: 22px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.compare-done-btn:hover {
+  background: var(--color-bg-hover);
+  border-color: var(--color-border-strong);
+  color: var(--color-text-primary);
+}
+
+.compare-done-btn:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+/* Split stage: two equal columns split by a crisp 1px center divider. */
+.compare-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+.compare-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--color-bg-canvas);
+}
+
+.compare-pane:first-child {
+  border-right: 1px solid var(--color-border-subtle);
+}
+
+/* Active pane affordance: a subtle 2px accent top bar that never shifts layout. */
+.compare-pane-active {
+  box-shadow: inset 0 2px 0 0 var(--color-accent);
+}
+
+.compare-pane-zoomed {
+  cursor: grab;
+}
+
+.compare-pane-zoomed:active {
+  cursor: grabbing;
+}
+
+.compare-pane-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: var(--color-bg-canvas);
+}
+
+.compare-pane-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-drag: none;
+  pointer-events: none;
+}
+
+.compare-pane-image-zoomed {
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  object-fit: fill;
+}
+
+/* Corner badge: A on Left, B on Right — muted when inactive, accent when the
+   pane is the active target for ←/→/T/Del/I. */
+.compare-pane-badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-hud-bg);
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 1;
+  pointer-events: none;
+  z-index: var(--z-sticky);
+}
+
+.compare-pane-active .compare-pane-badge {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent-border);
+  color: var(--color-accent);
+}
+
+/* Compact per-pane info strip. */
+.compare-pane-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  height: 28px;
+  padding: 0 var(--spacing-sm);
+  border-top: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-chrome);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  flex-shrink: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.compare-pane-pos {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.compare-pane-name {
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.compare-pane-res,
+.compare-pane-size {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.compare-pane-tags {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  flex-shrink: 1;
+}
+
+/* Narrow panes drop the least critical metadata instead of clipping it. */
+@container (max-width: 420px) {
+  .compare-pane-res,
+  .compare-pane-size {
+    display: none;
+  }
+}
+
 /* Viewer Panel & Stage */
 .viewer-panel {
   position: relative;

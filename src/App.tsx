@@ -6,6 +6,8 @@ import Toolbar from './components/Toolbar'
 import Sidebar from './components/Sidebar'
 import Viewer from './components/Viewer'
 import GridView from './components/GridView'
+import CompareView from './components/CompareView'
+import ExifPanel from './components/ExifPanel'
 import HelpDialog from './components/HelpDialog'
 import Modal from './components/Modal'
 import SlideshowConfigDialog from './components/SlideshowConfig'
@@ -22,6 +24,7 @@ import { usePreviewWarmer } from './hooks/usePreviewWarmer'
 import { useSlideshow } from './hooks/useSlideshow'
 import { useViewerTransform } from './hooks/useViewerTransform'
 import { classifyDroppedPath } from './utils/drop'
+import { resolveComparePairAfterRemoval, stepCompareIndex, type CompareSide } from './utils/compare'
 import { getEscapeAction } from './utils/escape'
 import type { GridDensity } from './utils/grid'
 import { normalizeSlideshowConfig } from './utils/slideshow'
@@ -55,7 +58,7 @@ const EMPTY_TAGS: string[] = []
 // Printable characters that own a keyboard binding and must therefore NOT be
 // swallowed by the Grid View typeahead (they toggle/activate instead of jumping
 // to a matching filename).
-const TYPEAHEAD_BINDING_KEYS = new Set(['g', 't', 'p', 's', 'i', 'f', '/'])
+const TYPEAHEAD_BINDING_KEYS = new Set(['g', 't', 'p', 's', 'i', 'f', 'c', '/'])
 
 function normalizeGridDensity(raw: unknown): GridDensity {
   return raw === 'small' || raw === 'medium' || raw === 'large' ? raw : 'medium'
@@ -121,6 +124,15 @@ function isFileDragEvent(event: { dataTransfer?: DataTransfer | null }): boolean
   return Array.from(types).includes('Files')
 }
 
+// Imperative handle CompareView exposes to App (contract: applyZoom /
+// toggleSync / swap). Declared here structurally so App does not depend on
+// CompareView's internal export names.
+type CompareViewHandle = {
+  applyZoom: (mode: 'fit' | 'actual' | 'in' | 'out') => void
+  toggleSync: () => void
+  swap: () => void
+}
+
 export default function App() {
   const api = window.pictureBrowserAPI
   const viewerStageRef = useRef<HTMLDivElement | null>(null)
@@ -140,11 +152,21 @@ export default function App() {
 
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [isPictureMode, setIsPictureMode] = useState(false)
-  // 'loupe' = the full-screen Viewer; 'grid' = the virtualized contact sheet.
-  // Initialized to 'loupe' and then set by the first folder/file load (see the
-  // onLoaded rule below): file launch -> loupe, folder launch -> grid,
-  // same-folder reload -> preserve.
-  const [viewMode, setViewMode] = useState<'loupe' | 'grid'>('loupe')
+  // 'loupe' = the full-screen Viewer; 'grid' = the virtualized contact sheet;
+  // 'compare' = the side-by-side compare stage. Initialized to 'loupe' and then
+  // set by the first folder/file load (see the onLoaded rule below): file
+  // launch -> loupe, folder launch -> grid, same-folder reload -> preserve.
+  const [viewMode, setViewMode] = useState<'loupe' | 'grid' | 'compare'>('loupe')
+  // Compare mode tracks its two photos by PATH, not array index, so re-sorts,
+  // metadata fills, watcher refreshes, and filtering never point a pane at the
+  // wrong photo. compareActiveSide defaults to 'right' on entry.
+  const [compareLeftPath, setCompareLeftPath] = useState<string | null>(null)
+  const [compareRightPath, setCompareRightPath] = useState<string | null>(null)
+  const [compareActiveSide, setCompareActiveSide] = useState<'left' | 'right'>('right')
+  const [compareSynced, setCompareSynced] = useState(true)
+  // The mode Compare was entered from; C/Esc return there.
+  const returnViewModeRef = useRef<'loupe' | 'grid'>('loupe')
+  const compareViewRef = useRef<CompareViewHandle | null>(null)
   const [isHelpOpen, setIsHelpOpen] = useState(false)
   const [isExifOpen, setIsExifOpen] = usePersistedState<boolean>('pictureBrowser.exifOpen', false)
   const [isSharpened, setIsSharpened] = usePersistedState<boolean>('pictureBrowser.sharpen', false)
@@ -464,6 +486,71 @@ export default function App() {
     [filteredImages, selectedImage],
   )
 
+  // Compare mode: derive the pane indices and images from the filtered list by
+  // path (design doc §2.2).
+  const compareLeftIndex = useMemo(
+    () => (compareLeftPath ? filteredImages.findIndex((img) => img.path === compareLeftPath) : -1),
+    [filteredImages, compareLeftPath],
+  )
+  const compareRightIndex = useMemo(
+    () => (compareRightPath ? filteredImages.findIndex((img) => img.path === compareRightPath) : -1),
+    [filteredImages, compareRightPath],
+  )
+  const compareLeftImage = compareLeftIndex >= 0 ? filteredImages[compareLeftIndex] : null
+  const compareRightImage = compareRightIndex >= 0 ? filteredImages[compareRightIndex] : null
+
+  // Last-known-good pane indices: when a pane's path vanishes from the filtered
+  // list its derived index drops to -1, but resolveComparePairAfterRemoval
+  // needs the removed image's previous index to pick the nearest survivor.
+  const compareLeftIndexRef = useRef(0)
+  const compareRightIndexRef = useRef(1)
+  useEffect(() => {
+    if (compareLeftIndex >= 0) compareLeftIndexRef.current = compareLeftIndex
+    if (compareRightIndex >= 0) compareRightIndexRef.current = compareRightIndex
+  })
+
+  // Keep selectedIndex on the ACTIVE pane's photo while in Compare (design doc
+  // §2.2): this wires the window title, the EXIF drawer (I), T, Ctrl+C, F2,
+  // and the clean-exit selection automatically.
+  useEffect(() => {
+    if (viewMode !== 'compare') return
+    const activePath = compareActiveSide === 'left' ? compareLeftPath : compareRightPath
+    if (!activePath) return
+    const absoluteIndex = images.findIndex((img) => img.path === activePath)
+    if (absoluteIndex >= 0 && absoluteIndex !== selectedIndex) {
+      setSelectedIndex(absoluteIndex)
+    }
+  }, [viewMode, compareActiveSide, compareLeftPath, compareRightPath, images, selectedIndex, setSelectedIndex])
+
+  // Reconciliation (design doc §2.3): a filter/watcher change while in Compare.
+  // Fewer than two images left exits cleanly; one pane's path gone is replaced
+  // by the nearest distinct survivor.
+  useEffect(() => {
+    if (viewMode !== 'compare') return
+    if (filteredImages.length < 2) {
+      setViewMode(returnViewModeRef.current)
+      return
+    }
+    const leftMissing = compareLeftPath !== null && !filteredImages.some((img) => img.path === compareLeftPath)
+    const rightMissing = compareRightPath !== null && !filteredImages.some((img) => img.path === compareRightPath)
+    if (!leftMissing && !rightMissing) return
+    const preferredSide: CompareSide = leftMissing ? 'left' : 'right'
+    const previousIndex = leftMissing ? compareLeftIndexRef.current : compareRightIndexRef.current
+    const resolved = resolveComparePairAfterRemoval(
+      filteredImages.map((img) => img.path),
+      compareLeftPath,
+      compareRightPath,
+      preferredSide,
+      previousIndex,
+    )
+    if (!resolved) {
+      setViewMode(returnViewModeRef.current)
+      return
+    }
+    setCompareLeftPath(resolved.leftPath)
+    setCompareRightPath(resolved.rightPath)
+  }, [viewMode, filteredImages, compareLeftPath, compareRightPath, returnViewModeRef])
+
   // When the tag filter excludes the current selection, fall back to the first
   // displayed image so the sidebar and viewer agree.
   useEffect(() => {
@@ -524,8 +611,9 @@ export default function App() {
     viewerStageRef,
     loadedDirectoryPath,
     // Grid View unmounts the Viewer, so prefetching display-size neighbours
-    // would be wasted work while the contact sheet is on screen.
-    viewMode !== 'grid',
+    // and Compare unmount the Viewer, so prefetching display-size neighbours
+    // would be wasted work while they are on screen.
+    viewMode === 'loupe',
   )
 
   const positionText = filteredImages.length > 0
@@ -569,7 +657,7 @@ export default function App() {
     onStop: () => setIsSlideshowPlaying(false),
   })
 
-  usePreviewWarmer(filteredImages, displaySelectedIndex, metadataStreaming, viewMode !== 'grid')
+  usePreviewWarmer(filteredImages, displaySelectedIndex, metadataStreaming, viewMode === 'loupe')
 
   const directoryPathRef = useRef(directoryPath)
   const selectedImagePathRef = useRef(selectedImage?.path)
@@ -656,12 +744,166 @@ export default function App() {
     setViewMode((current) => (current === 'grid' ? 'loupe' : 'grid'))
   }, [])
 
+  // ---- Compare mode (design doc §2.3 / §6) ------------------------------
+  // Enter: C, the Toolbar compare button, or the Batch Bar Compare button.
+  // Two+ selected images seed Left/Right from the selection; otherwise the
+  // active image and its neighbour (previous when the active is last).
+  const handleEnterCompare = useCallback((leftPath?: string, rightPath?: string) => {
+    const list = filteredImagesRef.current
+    if (list.length < 2) {
+      showToast('Need at least 2 images to compare')
+      return
+    }
+    const selected = selectedImagesRef.current
+    let left: string
+    let right: string
+    if (leftPath && rightPath) {
+      left = leftPath
+      right = rightPath
+    } else if (selected.length >= 2) {
+      left = selected[0].path
+      right = selected[1].path
+    } else {
+      const activeIndex = getDisplaySelectedIndex(list, imagesListRef.current[selectedIndexRef.current]?.path)
+      const active = list[activeIndex]
+      if (!active) return
+      left = active.path
+      const nextIndex = activeIndex + 1 < list.length ? activeIndex + 1 : activeIndex - 1
+      right = list[nextIndex].path
+    }
+    setCompareLeftPath(left)
+    setCompareRightPath(right)
+    setCompareActiveSide('right')
+    setCompareSynced(true)
+    // Collapse the multi-selection to the active (right) pane.
+    setSelectedPaths(new Set([right]))
+    setAnchorPath(right)
+    const rightAbsolute = imagesListRef.current.findIndex((img) => img.path === right)
+    if (rightAbsolute >= 0) setSelectedIndex(rightAbsolute)
+    if (viewModeRef.current !== 'compare') {
+      returnViewModeRef.current = viewModeRef.current
+    }
+    setViewMode('compare')
+  }, [setSelectedIndex, showToast])
+
+  const handleExitCompare = useCallback((targetMode?: 'loupe' | 'grid') => {
+    // selectedIndex already tracks the active pane, so the exit lands on it.
+    setViewMode(targetMode ?? returnViewModeRef.current)
+  }, [])
+
+  const handleToggleCompare = useCallback(() => {
+    if (viewModeRef.current === 'compare') {
+      handleExitCompare()
+    } else {
+      handleEnterCompare()
+    }
+  }, [handleEnterCompare, handleExitCompare])
+
+  const handleBatchCompare = useCallback(() => {
+    handleEnterCompare()
+  }, [handleEnterCompare])
+
+  const handleFocusCompareSide = useCallback((side: 'left' | 'right') => {
+    setCompareActiveSide(side)
+  }, [])
+
+  // Swap the two pane paths. App owns the paths, so this flips them directly;
+  // CompareView's header Swap button and the X key both funnel here (its
+  // imperative swap() simply calls this back through onSwap).
+  const handleCompareSwap = useCallback(() => {
+    const left = compareLeftPathRef.current
+    const right = compareRightPathRef.current
+    setCompareLeftPath(right)
+    setCompareRightPath(left)
+  }, [])
+
+  const handleToggleCompareSync = useCallback(() => {
+    setCompareSynced((prev) => {
+      const next = !prev
+      showToast(next ? 'Zoom & pan synced' : 'Zoom & pan independent')
+      return next
+    })
+  }, [showToast])
+
+  const handleComparePaneContextMenu = useCallback((image: ImageItem, event: ReactMouseEvent<Element>) => {
+    event.preventDefault()
+    setContextMenu({ x: event.clientX, y: event.clientY, image })
+  }, [])
+
+  const handleCloseExif = useCallback(() => {
+    setIsExifOpen(false)
+  }, [setIsExifOpen])
+
+  // Step the ACTIVE pane by delta, skipping the opposite pane's image.
+  const stepComparePane = (delta: 1 | -1) => {
+    const list = filteredImagesRef.current
+    if (list.length < 2) return
+    const side = compareActiveSide
+    const currentIndex = side === 'left' ? compareLeftIndex : compareRightIndex
+    const otherIndex = side === 'left' ? compareRightIndex : compareLeftIndex
+    if (currentIndex < 0) return
+    const nextIndex = stepCompareIndex(currentIndex, otherIndex, list.length, delta)
+    if (nextIndex === currentIndex) return
+    const nextImage = list[nextIndex]
+    if (!nextImage) return
+    if (side === 'left') setCompareLeftPath(nextImage.path)
+    else setCompareRightPath(nextImage.path)
+  }
+
+  // Trash the ACTIVE pane's image, advance that pane to the next surviving
+  // distinct image (previous when at the end), and reload the folder — the
+  // same-folder reload preserves 'compare'. Fewer than two images left is
+  // handled by the reconciliation effect, which exits Compare cleanly.
+  const handleTrashCompareImage = useCallback(async (image: ImageItem) => {
+    const list = filteredImagesRef.current
+    const side = compareActiveSideRef.current
+    const oppositePath = side === 'left' ? compareRightPathRef.current : compareLeftPathRef.current
+    const idx = list.findIndex((item) => item.path === image.path)
+    let nextPath: string | undefined
+    for (let i = idx + 1; i < list.length; i += 1) {
+      if (list[i].path !== oppositePath) {
+        nextPath = list[i].path
+        break
+      }
+    }
+    if (!nextPath) {
+      for (let i = idx - 1; i >= 0; i -= 1) {
+        if (list[i].path !== oppositePath) {
+          nextPath = list[i].path
+          break
+        }
+      }
+    }
+    const result = await api?.trashFile?.(image.path)
+    if (!result?.ok) {
+      setError(result?.message ?? 'Could not move file to Trash.')
+      return
+    }
+    showToast(`Moved ${image.name} to Trash`)
+    if (nextPath) {
+      if (side === 'left') setCompareLeftPath(nextPath)
+      else setCompareRightPath(nextPath)
+    }
+    if (loadedDirectoryPath) {
+      void loadDirectory(loadedDirectoryPath, nextPath)
+    }
+  }, [api, loadedDirectoryPath, loadDirectory, setError, showToast])
+
   const handleRenameSubmit = useCallback(async (nextName: string): Promise<string | null> => {
     if (!renameTarget) return null
     const result = await api?.renameFile?.(renameTarget.path, nextName)
     if (!result) return 'Desktop bridge is unavailable.'
     if (!result.ok) return result.message
     showToast(`Renamed to ${result.newName}`)
+    // In Compare, keep the renamed photo in its pane: repoint the pane path
+    // before the reload so the same-folder rescan finds it under the new name.
+    if (viewModeRef.current === 'compare') {
+      if (compareLeftPathRef.current === renameTarget.path) {
+        setCompareLeftPath(result.newPath)
+      } else if (compareRightPathRef.current === renameTarget.path) {
+        setCompareRightPath(result.newPath)
+      }
+    }
     if (loadedDirectoryPath) {
       void loadDirectory(loadedDirectoryPath, result.newPath)
     }
@@ -695,12 +937,22 @@ export default function App() {
   const selectedPathsRef = useRef(selectedPaths)
   const selectedIndexRef = useRef(selectedIndex)
   const selectionIntentRef = useRef(false)
+  const viewModeRef = useRef(viewMode)
+  const selectedImagesRef = useRef<ImageItem[]>([])
+  const compareActiveSideRef = useRef(compareActiveSide)
+  const compareLeftPathRef = useRef(compareLeftPath)
+  const compareRightPathRef = useRef(compareRightPath)
   useEffect(() => {
     filteredImagesRef.current = filteredImages
     imagesListRef.current = images
     anchorPathRef.current = anchorPath
     selectedPathsRef.current = selectedPaths
     selectedIndexRef.current = selectedIndex
+    viewModeRef.current = viewMode
+    selectedImagesRef.current = selectedImages
+    compareActiveSideRef.current = compareActiveSide
+    compareLeftPathRef.current = compareLeftPath
+    compareRightPathRef.current = compareRightPath
   })
   const handleSelectImage = useCallback(
     // Accepts either a DOM mouse event (Sidebar) or the plain modifier object
@@ -1152,6 +1404,146 @@ export default function App() {
         return
       }
 
+      // Compare mode owns the keyboard (design doc §6): pane focus, stepping,
+      // swap, sync, zoom, shared sharpen, and tag/EXIF/rename/trash/copy on the
+      // ACTIVE pane. Modals already returned above, so this is the no-modal
+      // compare branch.
+      if (viewMode === 'compare') {
+        const activeElement = document.activeElement
+        const focusIsControl =
+          activeElement instanceof HTMLElement &&
+          (activeElement.tagName === 'BUTTON' || activeElement.tagName === 'SELECT')
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          handleExitCompare()
+          return
+        }
+        if ((event.key === 'c' || event.key === 'C') && !event.shiftKey) {
+          event.preventDefault()
+          handleExitCompare()
+          return
+        }
+        if (event.key === 'Enter') {
+          // Buttons and selects own Enter (mirroring the Grid View guard).
+          if (focusIsControl) return
+          event.preventDefault()
+          setViewMode('loupe')
+          return
+        }
+        if ((event.key === 'g' || event.key === 'G') && !event.shiftKey) {
+          event.preventDefault()
+          setViewMode('grid')
+          return
+        }
+        if (event.key === 'Tab') {
+          event.preventDefault()
+          setCompareActiveSide((current) => (current === 'left' ? 'right' : 'left'))
+          return
+        }
+        if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
+          event.preventDefault()
+          stepComparePane(-1)
+          return
+        }
+        if (event.key === 'ArrowRight' || event.key === 'PageDown') {
+          event.preventDefault()
+          stepComparePane(1)
+          return
+        }
+        if (event.key === 'F2') {
+          if (selectedImage) {
+            event.preventDefault()
+            setRenameTarget(selectedImage)
+          }
+          return
+        }
+        if (event.key === 'Delete') {
+          const activeImage = compareActiveSide === 'left' ? compareLeftImage : compareRightImage
+          if (activeImage) {
+            event.preventDefault()
+            void handleTrashCompareImage(activeImage)
+          }
+          return
+        }
+        if (event.key === 'F1' || event.key === '?') {
+          event.preventDefault()
+          setIsHelpOpen(true)
+          return
+        }
+        if (event.key === ' ') {
+          if (focusIsControl) return
+          event.preventDefault()
+          setViewMode('loupe')
+          setIsSlideshowPlaying(true)
+          return
+        }
+        const key = event.key.toLowerCase()
+        if (key === 'x') {
+          event.preventDefault()
+          compareViewRef.current?.swap()
+          return
+        }
+        if (key === 'l') {
+          event.preventDefault()
+          compareViewRef.current?.toggleSync()
+          return
+        }
+        if (event.key === '1') {
+          event.preventDefault()
+          compareViewRef.current?.applyZoom('actual')
+          return
+        }
+        if (event.key === '4') {
+          event.preventDefault()
+          compareViewRef.current?.applyZoom('fit')
+          return
+        }
+        if (key === 's') {
+          event.preventDefault()
+          const next = !isSharpened
+          setIsSharpened(next)
+          if (isFullscreen || isPictureMode) {
+            showToast(next ? `Sharpen on (${sharpenStrength}%)` : 'Sharpen off')
+          }
+          return
+        }
+        if (key === 't') {
+          event.preventDefault()
+          if (event.shiftKey) {
+            if (tagIndex === null) {
+              showToast('No tags in this folder yet — press T to add tags')
+            } else {
+              setIsTagFilterOpen(true)
+            }
+            return
+          }
+          const activeImage = compareActiveSide === 'left' ? compareLeftImage : compareRightImage
+          if (activeImage) {
+            handleOpenTagEditor([activeImage.name], `Tag · ${activeImage.name}`)
+          }
+          return
+        }
+        if (key === 'i') {
+          event.preventDefault()
+          setIsExifOpen((current) => !current)
+          return
+        }
+        if (key === 'f') {
+          event.preventDefault()
+          void handleToggleFullscreen()
+          return
+        }
+        if (key === 'p') {
+          event.preventDefault()
+          setViewMode('loupe')
+          void handleTogglePictureMode()
+          return
+        }
+        // Everything else is swallowed: Compare has no typeahead, and Home/End
+        // must not fight the pane sync.
+        return
+      }
+
       // G toggles Loupe <-> Grid in both modes, keeping the selection intact.
       if ((event.key === 'g' || event.key === 'G') && !event.shiftKey) {
         event.preventDefault()
@@ -1421,6 +1813,10 @@ export default function App() {
       if (key === 'f') {
         event.preventDefault()
         void handleToggleFullscreen()
+      } else if (key === 'c') {
+        // C enters Compare from Loupe or Grid (Compare itself owns C as exit).
+        event.preventDefault()
+        handleEnterCompare()
       } else if (key === 'p') {
         event.preventDefault()
         // P in Grid View switches to Loupe AND activates Picture Mode.
@@ -1583,6 +1979,9 @@ export default function App() {
   // The title bar should answer "what am I looking at": current file when
   // one is open, otherwise the folder, otherwise just the app name.
   const windowTitle = useMemo(() => {
+    if (viewMode === 'compare' && compareLeftImage && compareRightImage) {
+      return `Compare: ${compareLeftImage.name} vs ${compareRightImage.name}`
+    }
     if (selectedImage) {
       return selectedImage.name
     }
@@ -1590,7 +1989,7 @@ export default function App() {
       return directoryPath.split(/[\\/]/).filter(Boolean).pop() ?? directoryPath
     }
     return 'Darkframe'
-  }, [selectedImage, directoryPath])
+  }, [viewMode, compareLeftImage, compareRightImage, selectedImage, directoryPath])
 
   useEffect(() => {
     const base = 'Darkframe'
@@ -1688,6 +2087,8 @@ export default function App() {
         onToggleSidebar={handleToggleSidebar}
         viewMode={viewMode}
         onToggleViewMode={handleToggleViewMode}
+        canCompare={filteredImages.length >= 2}
+        onToggleCompare={handleToggleCompare}
         isExifOpen={isExifOpen}
         onToggleExif={handleToggleExif}
         isSharpened={isSharpened}
@@ -1699,7 +2100,7 @@ export default function App() {
         onOpenRecentFolder={handleOpenRecentFolder}
       />
 
-      <main className={`content-grid${isPictureMode ? ' content-grid-picture-mode' : ''}${(isSidebarCollapsed || viewMode === 'grid') && !isPictureMode ? ' content-grid-sidebar-collapsed' : ''}`}>
+      <main className={`content-grid${isPictureMode ? ' content-grid-picture-mode' : ''}${(isSidebarCollapsed || viewMode !== 'loupe') && !isPictureMode ? ' content-grid-sidebar-collapsed' : ''}`}>
         <Sidebar
           images={filteredImages}
           selectedIndex={displaySelectedIndex}
@@ -1709,7 +2110,7 @@ export default function App() {
           isLoading={isLoading}
           contentStale={contentStale}
           onCancelLoad={cancelLoad}
-          isHidden={isPictureMode || isSidebarCollapsed || viewMode === 'grid'}
+          isHidden={isPictureMode || isSidebarCollapsed || viewMode !== 'loupe'}
           tagIndex={tagIndex}
           searchQuery={filenameQuery}
           onSearchQueryChange={setFilenameQuery}
@@ -1721,7 +2122,26 @@ export default function App() {
           onItemDragStart={handleSidebarItemDragStart}
         />
         <section className="viewer-panel">
-          {viewMode === 'grid' ? (
+          {viewMode === 'compare' ? (
+            <CompareView
+              ref={compareViewRef}
+              leftImage={compareLeftImage}
+              rightImage={compareRightImage}
+              leftPosition={compareLeftIndex >= 0 ? `${compareLeftIndex + 1} / ${filteredImages.length}` : ''}
+              rightPosition={compareRightIndex >= 0 ? `${compareRightIndex + 1} / ${filteredImages.length}` : ''}
+              activeSide={compareActiveSide}
+              isSynced={compareSynced}
+              isSharpened={isSharpened}
+              tagIndex={tagIndex}
+              selectedTags={selectedTags}
+              onToggleSync={handleToggleCompareSync}
+              onSwap={handleCompareSwap}
+              onFocusSide={handleFocusCompareSide}
+              onExit={handleExitCompare}
+              onPaneContextMenu={handleComparePaneContextMenu}
+              onTagClick={handleTagToggle}
+            />
+          ) : viewMode === 'grid' ? (
             <GridView
               images={filteredImages}
               selectedIndex={displaySelectedIndex}
@@ -1796,6 +2216,15 @@ export default function App() {
             onStartFileDrag={handleStartFileDrag}
           />
           )}
+          {viewMode === 'compare' && isExifOpen && selectedImage ? (
+            <ExifPanel
+              image={selectedImage}
+              exif={exifData}
+              isLoading={isExifLoading}
+              isOpen
+              onClose={handleCloseExif}
+            />
+          ) : null}
           {viewMode === 'grid' && gridTypeaheadText ? (
             <div
               className="grid-typeahead-pill"
@@ -1838,6 +2267,11 @@ export default function App() {
       {selectedPaths.size > 1 ? (
         <div className="batch-bar" role="toolbar" aria-label="Batch actions">
           <span className="batch-bar-count">{selectedPaths.size} selected</span>
+          {selectedImages.length >= 2 ? (
+            <button type="button" className="batch-bar-btn" onClick={handleBatchCompare}>
+              Compare
+            </button>
+          ) : null}
           <button type="button" className="batch-bar-btn" onClick={handleBatchCopy}>
             Copy
           </button>

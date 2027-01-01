@@ -208,6 +208,55 @@ function readGridColumns(): number {
   return match ? Number(match[1]) : 1
 }
 
+// --- Compare mode helpers ----------------------------------------------------
+
+// Compare renders a `.compare-split` stage holding two `.compare-pane` columns
+// (left first, right second); the active pane carries `.compare-pane-active`
+// and each pane footer is a `.compare-pane-bar`. The corner badge is the
+// element whose text is exactly the side letter ('A' left, 'B' right).
+function isCompareView(): boolean {
+  return document.querySelector('.compare-split') !== null
+}
+
+function getComparePanes(): HTMLElement[] {
+  return Array.from(document.querySelectorAll('.compare-pane')) as HTMLElement[]
+}
+
+function getActivePaneIndex(): number {
+  return getComparePanes().findIndex((pane) => pane.classList.contains('compare-pane-active'))
+}
+
+function paneBarText(index: number): string {
+  const pane = getComparePanes()[index]
+  return (pane?.querySelector('.compare-pane-bar') as HTMLElement | null)?.textContent ?? ''
+}
+
+function paneBadge(index: number): string {
+  const pane = getComparePanes()[index]
+  if (!pane) return ''
+  const badge = Array.from(pane.querySelectorAll('span, div')).find(
+    (element) => element.textContent?.trim() === 'A' || element.textContent?.trim() === 'B',
+  )
+  return badge?.textContent?.trim() ?? ''
+}
+
+// Press C and wait for the split stage to mount.
+async function enterCompare(): Promise<void> {
+  fireEvent.keyDown(window, { key: 'c' })
+  await waitFor(() => expect(isCompareView()).toBe(true))
+}
+
+// A three-image folder: the default two-image mock leaves no room to observe
+// stepping, skipping, or advancing past a trashed pane.
+function makeThreeImageApi(): ApiType {
+  return makeApi({
+    loadDirectory: vi.fn(async () => ({
+      ok: true as const,
+      images: [makeImage('/a/1.jpg'), makeImage('/a/2.jpg'), makeImage('/a/3.jpg')],
+    })),
+  })
+}
+
 // The sharpen popover lives inside the Toolbar; pin the desktop layout for
 // the slider tests so the compact More-menu branch can't swallow the
 // trigger, and restore the native matchMedia afterwards (see afterEach).
@@ -1095,10 +1144,11 @@ describe('App composition', () => {
     // The deferred filter chain converges to the filtered list.
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 1'))
 
-    // Toolbar consumes nothing the filter chain touches: it never re-rendered.
-    expect(toolbarRenders.count).toBe(toolbarBefore)
-    // Viewer re-rendered exactly once — for the deferred list itself, not for
-    // the keystroke's high-priority pass.
+    // The Toolbar's only filtered-view input is canCompare (filteredImages.length
+    // >= 2); typing '1.jpg' drops the folder from two to one image, flipping it
+    // and re-rendering the Toolbar exactly once. The keystroke itself costs the
+    // Viewer exactly one render — for the deferred list, not a high-priority pass.
+    expect(toolbarRenders.count).toBe(toolbarBefore + 1)
     expect(viewerRenders.count).toBe(viewerBefore + 1)
   })
 
@@ -1709,5 +1759,322 @@ describe('App composition', () => {
       await new Promise((resolve) => setTimeout(resolve, 400))
     })
     expect(warmPreviews).not.toHaveBeenCalled()
+  })
+
+  // --- Compare mode composition (doc section 7.3) ----------------------------
+
+  it('C from Loupe opens Compare with the current and next image', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    await enterCompare()
+    const panes = getComparePanes()
+    expect(panes.length).toBe(2)
+    expect(paneBarText(0)).toContain('1.jpg')
+    expect(paneBarText(1)).toContain('2.jpg')
+  })
+
+  it('C from Grid opens Compare with the current and next image', async () => {
+    api = makeApi({ getInitialFilePath: vi.fn(async () => null) })
+    window.pictureBrowserAPI = api
+    localStorage.setItem('pictureBrowser.lastFolder', '/a')
+    render(<App />)
+    await waitFor(() => expect(isGridView()).toBe(true))
+    await waitForGridTiles()
+    await enterCompare()
+    expect(paneBarText(0)).toContain('1.jpg')
+    expect(paneBarText(1)).toContain('2.jpg')
+  })
+
+  it('C toasts and stays put when the folder has fewer than 2 images', async () => {
+    api = makeApi({
+      loadDirectory: vi.fn(async () => ({ ok: true as const, images: [makeImage('/a/1.jpg')] })),
+    })
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 1'))
+    fireEvent.keyDown(window, { key: 'c' })
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('Need at least 2 images to compare'),
+    )
+    expect(isCompareView()).toBe(false)
+  })
+
+  it('C with a multi-selection opens Compare on the first two selected images', async () => {
+    api = makeThreeImageApi()
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 3'))
+    await waitForThumbnails(3)
+    fireEvent.click(document.getElementById('thumbnail-option-0') as HTMLElement)
+    fireEvent.click(document.getElementById('thumbnail-option-2') as HTMLElement, { ctrlKey: true })
+    await waitFor(() => expect(screen.getByRole('toolbar', { name: 'Batch actions' })).toBeInTheDocument())
+    fireEvent.keyDown(window, { key: 'c' })
+    await waitFor(() => expect(isCompareView()).toBe(true))
+    // selectedImages follows filtered order: 1.jpg then 3.jpg.
+    expect(paneBarText(0)).toContain('1.jpg')
+    expect(paneBarText(1)).toContain('3.jpg')
+  })
+
+  it('the Batch Bar Compare button opens Compare on the first two selected images', async () => {
+    api = makeThreeImageApi()
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 3'))
+    await waitForThumbnails(3)
+    fireEvent.click(document.getElementById('thumbnail-option-1') as HTMLElement)
+    fireEvent.click(document.getElementById('thumbnail-option-2') as HTMLElement, { ctrlKey: true })
+    const batchBar = await screen.findByRole('toolbar', { name: 'Batch actions' })
+    fireEvent.click(within(batchBar).getByRole('button', { name: 'Compare' }))
+    await waitFor(() => expect(isCompareView()).toBe(true))
+    expect(paneBarText(0)).toContain('2.jpg')
+    expect(paneBarText(1)).toContain('3.jpg')
+  })
+
+  it('Tab switches the active pane and flips the corner badge', async () => {
+    api = makeThreeImageApi()
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 3'))
+    await enterCompare()
+    // The right pane is the active target on entry (doc 2.2).
+    expect(getActivePaneIndex()).toBe(1)
+    expect(paneBadge(1)).toBe('B')
+    fireEvent.keyDown(window, { key: 'Tab' })
+    await waitFor(() => expect(getActivePaneIndex()).toBe(0))
+    expect(paneBadge(0)).toBe('A')
+  })
+
+  it('ArrowRight steps only the active pane and skips the opposite pane', async () => {
+    api = makeThreeImageApi()
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 3'))
+    await enterCompare()
+    // Active is the right pane (2.jpg); stepping forward skips the left pane.
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    await waitFor(() => expect(paneBarText(1)).toContain('3.jpg'))
+    expect(paneBarText(0)).toContain('1.jpg')
+    expect(getActivePaneIndex()).toBe(1)
+    // Stepping back from 3.jpg lands on 2.jpg, never collapsing onto 1.jpg.
+    fireEvent.keyDown(window, { key: 'ArrowLeft' })
+    await waitFor(() => expect(paneBarText(1)).toContain('2.jpg'))
+    expect(paneBarText(0)).toContain('1.jpg')
+  })
+
+  it('X swaps the left and right panes', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    await enterCompare()
+    fireEvent.keyDown(window, { key: 'x' })
+    await waitFor(() => {
+      expect(paneBarText(0)).toContain('2.jpg')
+      expect(paneBarText(1)).toContain('1.jpg')
+    })
+  })
+
+  it('L toggles the Sync Lock and toasts the new state', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    await enterCompare()
+    const pill = () => screen.getByRole('button', { name: /synced|independent/i })
+    expect(pill()).toHaveTextContent('Synced')
+    expect(pill()).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.keyDown(window, { key: 'l' })
+    await waitFor(() => expect(pill()).toHaveTextContent('Independent'))
+    expect(pill()).toHaveAttribute('aria-pressed', 'false')
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Zoom & pan independent'))
+    fireEvent.keyDown(window, { key: 'l' })
+    await waitFor(() => expect(pill()).toHaveTextContent('Synced'))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Zoom & pan synced'))
+  })
+
+  it('Enter exits Compare to Loupe on the active pane', async () => {
+    api = makeThreeImageApi()
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 3'))
+    await enterCompare()
+    // The active pane is the right one (2.jpg).
+    fireEvent.keyDown(window, { key: 'Enter' })
+    await waitFor(() => expect(isCompareView()).toBe(false))
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('2 / 3'))
+  })
+
+  it('Esc and C return to Loupe when Compare was entered from Loupe', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    await enterCompare()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(isCompareView()).toBe(false))
+    expect(screen.getByLabelText('Image position')).toBeTruthy()
+    await enterCompare()
+    fireEvent.keyDown(window, { key: 'c' })
+    await waitFor(() => expect(isCompareView()).toBe(false))
+    expect(screen.getByLabelText('Image position')).toBeTruthy()
+  })
+
+  it('Esc and C return to Grid when Compare was entered from Grid', async () => {
+    api = makeApi({ getInitialFilePath: vi.fn(async () => null) })
+    window.pictureBrowserAPI = api
+    localStorage.setItem('pictureBrowser.lastFolder', '/a')
+    render(<App />)
+    await waitFor(() => expect(isGridView()).toBe(true))
+    await enterCompare()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    await enterCompare()
+    fireEvent.keyDown(window, { key: 'c' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+  })
+
+  it('G goes to Grid on the active pane', async () => {
+    api = makeThreeImageApi()
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 3'))
+    await enterCompare()
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    // The virtualizer only mounts visible tiles; two suffice to reach the
+    // asserted selection without waiting on an off-screen third.
+    await waitForGridTiles(2)
+    // The active pane was the right one (2.jpg, filtered index 1).
+    await waitFor(() => expect(document.querySelector('.grid-tile-selected')?.id).toBe('grid-tile-1'))
+  })
+
+  it('I tracks the active pane in the Photo Info drawer', async () => {
+    const readExif = vi.fn(async () => ({
+      make: 'SONY',
+      model: 'ILCE-7M4',
+      lens: 'FE 35mm F1.4 GM',
+      focalLength: 35,
+      focalLength35mm: null,
+      aperture: 2.8,
+      shutterSpeed: 0.002,
+      iso: 400,
+      exposureBias: 0,
+      dateTaken: '2024-05-10T14:30:00Z',
+      colorSpace: 'sP3C',
+      orientation: 1,
+    }))
+    api = makeApi({ readExif })
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    await enterCompare()
+    fireEvent.keyDown(window, { key: 'i' })
+    await waitFor(() => expect(screen.getByRole('complementary', { name: 'Photo information' })).toBeTruthy())
+    await waitFor(() => expect(readExif).toHaveBeenCalledWith('/a/2.jpg'))
+    // Tab flips the active pane; the open drawer follows it.
+    fireEvent.keyDown(window, { key: 'Tab' })
+    await waitFor(() => expect(readExif).toHaveBeenCalledWith('/a/1.jpg'))
+  })
+
+  it('T tags the active pane', async () => {
+    const { api: taggingApi, updateTags } = makeTaggingApi(
+      makeTagIndex({ '2.jpg': { tags: ['landscape'], ext: '.jpg', sizeKb: 2 } }),
+    )
+    api = taggingApi
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    await enterCompare()
+    // The active pane is the right one (2.jpg).
+    fireEvent.keyDown(window, { key: 't' })
+    await waitFor(() => expect(screen.getByText('Tag · 2.jpg')).toBeInTheDocument(), { timeout: 3000 })
+    const editorInput = await waitForTagEditorInput()
+    fireEvent.change(editorInput, { target: { value: 'portrait' } })
+    fireEvent.keyDown(editorInput, { key: 'Enter' })
+    await waitFor(() =>
+      expect(updateTags).toHaveBeenCalledWith('/a', { names: ['2.jpg'], add: ['portrait'] }),
+    )
+  })
+
+  it('F2 renames the active pane and keeps it in place', async () => {
+    const loadDirectory = vi.fn()
+      .mockResolvedValueOnce({ ok: true as const, images: [makeImage('/a/1.jpg'), makeImage('/a/2.jpg'), makeImage('/a/3.jpg')] })
+      .mockResolvedValueOnce({ ok: true as const, images: [makeImage('/a/1.jpg'), makeImage('/a/renamed.jpg'), makeImage('/a/3.jpg')] })
+    const renameFile = vi.fn(async () => ({ ok: true as const, newPath: '/a/renamed.jpg', newName: 'renamed.jpg' }))
+    api = makeApi({ loadDirectory, renameFile })
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 3'))
+    await enterCompare()
+    fireEvent.keyDown(window, { key: 'F2' })
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy(), { timeout: 3000 })
+    const input = screen.getByRole('textbox', { name: 'New file name' })
+    fireEvent.change(input, { target: { value: 'renamed.jpg' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    await waitFor(() => expect(renameFile).toHaveBeenCalledWith('/a/2.jpg', 'renamed.jpg'))
+    // Still in Compare; the renamed photo holds the right pane.
+    await waitFor(() => expect(isCompareView()).toBe(true))
+    await waitFor(() => expect(paneBarText(0)).toContain('1.jpg'))
+    await waitFor(() => expect(paneBarText(1)).toContain('renamed.jpg'))
+  })
+
+  it('Del trashes the active pane and advances it', async () => {
+    const loadDirectory = vi.fn()
+      .mockResolvedValueOnce({ ok: true as const, images: [makeImage('/a/1.jpg'), makeImage('/a/2.jpg'), makeImage('/a/3.jpg')] })
+      .mockResolvedValueOnce({ ok: true as const, images: [makeImage('/a/1.jpg'), makeImage('/a/3.jpg')] })
+    const trashFile = vi.fn(async () => ({ ok: true as const }))
+    api = makeApi({ loadDirectory, trashFile })
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 3'))
+    await enterCompare()
+    // The active pane is the right one (2.jpg).
+    fireEvent.keyDown(window, { key: 'Delete' })
+    await waitFor(() => expect(trashFile).toHaveBeenCalledWith('/a/2.jpg'))
+    await waitFor(() => expect(isCompareView()).toBe(true))
+    await waitFor(() => expect(paneBarText(0)).toContain('1.jpg'))
+    await waitFor(() => expect(paneBarText(1)).toContain('3.jpg'))
+  })
+
+  it('Del exits Compare when fewer than 2 images remain', async () => {
+    const loadDirectory = vi.fn()
+      .mockResolvedValueOnce({ ok: true as const, images: [makeImage('/a/1.jpg'), makeImage('/a/2.jpg')] })
+      .mockResolvedValueOnce({ ok: true as const, images: [makeImage('/a/1.jpg')] })
+    const trashFile = vi.fn(async () => ({ ok: true as const }))
+    api = makeApi({ loadDirectory, trashFile })
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    await enterCompare()
+    fireEvent.keyDown(window, { key: 'Delete' })
+    await waitFor(() => expect(trashFile).toHaveBeenCalledWith('/a/2.jpg'))
+    await waitFor(() => expect(isCompareView()).toBe(false))
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 1'))
+  })
+
+  it('Compare spans the full window width with the sidebar hidden', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    await enterCompare()
+    const main = document.querySelector('.content-grid') as HTMLElement
+    expect(main.classList.contains('content-grid-sidebar-collapsed')).toBe(true)
+    expect(screen.queryByRole('complementary', { name: 'Image thumbnail list' })).toBeNull()
+  })
+
+  it('the Toolbar Compare button enters and exits Compare', async () => {
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))
+    const button = screen.getByRole('button', { name: 'Compare' })
+    expect(button).toBeEnabled()
+    expect(button).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(button)
+    await waitFor(() => expect(isCompareView()).toBe(true))
+    expect(screen.getByRole('button', { name: 'Compare' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Compare' }))
+    await waitFor(() => expect(isCompareView()).toBe(false))
+  })
+
+  it('the Toolbar Compare button is disabled when the folder has fewer than 2 images', async () => {
+    api = makeApi({
+      loadDirectory: vi.fn(async () => ({ ok: true as const, images: [makeImage('/a/1.jpg')] })),
+    })
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 1'))
+    expect(screen.getByRole('button', { name: 'Compare' })).toBeDisabled()
   })
 })

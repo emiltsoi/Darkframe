@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 import { formatFileSize, formatResolution, formatDate } from '../utils/format'
 import { getRenderedImageSize } from '../utils/zoom'
-import { getDisplayUrl, isPreviewToOriginalUpgrade } from '../utils/display'
+import { getDisplayUrl, isPreviewToOriginalUpgrade, isSamePreviewMetadataHydration } from '../utils/display'
 import { getTagEntry } from '../utils/tags'
 import ExifPanel, { type ExifData } from './ExifPanel'
 import SlideshowTransition from './SlideshowTransition'
@@ -98,55 +98,9 @@ function getViewerClassName(fitMode: FitMode) {
   }
 }
 
-// Phase A streams images with placeholder v=0&sz=0 before Phase B metadata
-// arrives with the real mtime/size. Keep the existing pbprev: URL when only
-// those placeholders hydrate so Chromium does not re-fetch/re-decode the exact
-// same preview. Genuine modifications (where neither v nor sz is 0) still swap.
-//
-// The params are compared by string slicing, not `new URL()`: this runs on
-// every render of the viewer (twice per render for the hot-swap checks), and
-// constructing two URL objects per call was the most expensive thing in the
-// render path. The pbprev URL shape is fixed (`?path=<encoded>&v=<n>&sz=<n>`),
-// the path value is percent-encoded so it can never contain a raw `?`/`&`/`=`,
-// and comparing the encoded path strings is equivalent to comparing their
-// decoded forms.
-function getPbPrevParams(url: string): { path: string | null; v: string | null; sz: string | null } | null {
-  if (!url.startsWith('pbprev:')) {
-    return null
-  }
-  const queryStart = url.indexOf('?')
-  if (queryStart < 0) {
-    return null
-  }
-  let path: string | null = null
-  let v: string | null = null
-  let sz: string | null = null
-  for (const part of url.slice(queryStart + 1).split('&')) {
-    const eq = part.indexOf('=')
-    const key = eq >= 0 ? part.slice(0, eq) : part
-    const value = eq >= 0 ? part.slice(eq + 1) : ''
-    if (key === 'path') {
-      path = value
-    } else if (key === 'v') {
-      v = value
-    } else if (key === 'sz') {
-      sz = value
-    }
-  }
-  return { path, v, sz }
-}
-
-function isSamePreviewMetadataHydration(currentUrl: string, nextUrl: string): boolean {
-  const current = getPbPrevParams(currentUrl)
-  if (!current || !current.path) {
-    return false
-  }
-  const next = getPbPrevParams(nextUrl)
-  if (!next || next.path !== current.path) {
-    return false
-  }
-  return current.v === '0' && current.sz === '0'
-}
+// Phase A streaming and the preview→original hot-swap both lean on
+// isSamePreviewMetadataHydration, which lives in utils/display so the compare
+// panes share the exact same guard.
 
 function Viewer({
   selectedImage,
