@@ -189,7 +189,7 @@ describe('token auth primitives', () => {
     expect(attributes).toContain('HttpOnly')
     expect(attributes).toContain('SameSite=Strict')
     expect(attributes).toContain('Path=/')
-    expect(attributes).toContain('Max-Age=2592000')
+    expect(attributes).toContain('Max-Age=31536000')
     expect(attributes).not.toContain('Secure')
   })
 
@@ -270,7 +270,7 @@ describe('live server: token gate', () => {
     expect(setCookie).toContain('HttpOnly')
     expect(setCookie).toContain('SameSite=Strict')
     expect(setCookie).toContain('Path=/')
-    expect(setCookie).toContain('Max-Age=2592000')
+    expect(setCookie).toContain('Max-Age=31536000')
     expect(setCookie).not.toContain('Secure')
 
     const cookie = setCookie.split(';')[0]
