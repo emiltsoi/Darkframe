@@ -1,4 +1,4 @@
-import { promises as fs, realpathSync } from 'node:fs'
+import { realpathSync } from 'node:fs'
 import path from 'node:path'
 
 // Virtual-path sandbox: the single gate between browser-supplied POSIX paths
