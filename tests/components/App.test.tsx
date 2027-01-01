@@ -2250,6 +2250,11 @@ describe('Favorites composition', () => {
     await waitFor(() =>
       expect(updateTags).toHaveBeenNthCalledWith(1, '/a', { names: ['1.jpg', '2.jpg'], favorite: true }),
     )
+    // Wait for the first write to land in state before toggling again: the
+    // Batch Bar label flips to Unfavorite only once every target is
+    // favorited, so the second press can't read a stale favoriteNames and
+    // re-send favorite: true on a slow runner.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Unfavorite' })).toBeTruthy(), { timeout: 3000 })
     // Now every target is favorited: the next toggle clears BOTH.
     fireEvent.keyDown(window, { key: 'F', shiftKey: true })
     await waitFor(() =>
