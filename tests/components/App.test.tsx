@@ -514,9 +514,10 @@ describe('App composition', () => {
     const loadCallsBefore = loadMock.mock.calls.length
 
     fireEvent.keyDown(window, { key: 't' })
-    // The editor-open waits get the same slack the F2 dialog test uses: under
-    // parallel worker load the 1000 ms default was occasionally tight.
-    await waitFor(() => expect(screen.getByText('Tag · 1.jpg')).toBeInTheDocument(), { timeout: 3000 })
+    // The editor-open waits get generous slack: under parallel worker load the
+    // 1000 ms default was occasionally tight, and even 3000 ms missed once on
+    // the slowest coverage-instrumented runners.
+    await waitFor(() => expect(screen.getByText('Tag · 1.jpg')).toBeInTheDocument(), { timeout: 6000 })
 
     const editorInput = await waitForTagEditorInput()
     fireEvent.change(editorInput, { target: { value: 'portrait' } })
