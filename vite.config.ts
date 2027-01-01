@@ -20,6 +20,10 @@ export default defineConfig({
     environment: 'happy-dom',
     include: ['tests/**/*.{test,spec}.{ts,tsx}'],
     setupFiles: ['./tests/setup.ts'],
+    // The coverage-instrumented CI runners are slow enough that multi-step
+    // keyboard tests (compare-pane swaps, sync-lock toggles) can brush the 5 s
+    // default; 15 s is headroom, not a delay — fast runs finish in milliseconds.
+    testTimeout: 15000,
     coverage: {
       // Measurement, not enforcement: the value is seeing what the suite
       // actually exercises — gatekeeping thresholds come later or never.
