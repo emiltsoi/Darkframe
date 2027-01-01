@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, type Mock } from 'vitest'
+import { describe, it, expect, vi, afterEach, type Mock } from 'vitest'
 import { createRef, type ComponentProps } from 'react'
 import { render, screen, fireEvent, act, within } from '@testing-library/react'
 import GridView from '../../src/components/GridView'
@@ -365,5 +365,148 @@ describe('GridView favorite badges', () => {
     expect(tiles[0].querySelector('.grid-tile-check')).not.toBeNull()
     expect(tiles[1].querySelector('.grid-tile-favorite')).toBeNull()
     expect(tiles[1].querySelector('.grid-tile-check')).not.toBeNull()
+  })
+})
+
+// --- Touch & mobile density (docs/MOBILE-SAFARI-DESIGN.md §5.6) -------------
+
+// happy-dom ships no ResizeObserver, so the grid never measures its container
+// and every layout test would read columns = 1. This stub reports a fixed box
+// the moment observe() lands, which is all the metrics memo needs.
+function stubResizeObserver(width: number, height: number): void {
+  class StubResizeObserver {
+    private callback: ResizeObserverCallback
+    constructor(callback: ResizeObserverCallback) {
+      this.callback = callback
+    }
+    observe(): void {
+      this.callback(
+        [{ contentRect: { width, height, top: 0, left: 0, bottom: height, right: width } }] as ResizeObserverEntry[],
+        this as unknown as ResizeObserver,
+      )
+    }
+    unobserve(): void {}
+    disconnect(): void {}
+  }
+  Object.defineProperty(window, 'ResizeObserver', {
+    value: StubResizeObserver,
+    configurable: true,
+    writable: true,
+  })
+}
+
+function restoreResizeObserver(): void {
+  delete (window as unknown as { ResizeObserver?: unknown }).ResizeObserver
+}
+
+function readColumnCount(container: HTMLElement): number {
+  const gridWindow = container.querySelector('.grid-window') as HTMLElement | null
+  const match = /repeat\((\d+)/.exec(gridWindow?.style.gridTemplateColumns ?? '')
+  return match ? Number(match[1]) : 0
+}
+
+describe('GridView touch behaviour', () => {
+  afterEach(() => {
+    restoreResizeObserver()
+  })
+
+  it('opens the Loupe on a single tap when isTouch and Select mode is off', () => {
+    const props = defaultProps({ isTouch: true })
+    const { container } = render(<GridView {...props} />)
+    const tile = container.querySelectorAll('.grid-tile')[1] as HTMLElement
+    fireEvent.click(tile)
+    expect(props.onOpenImage).toHaveBeenCalledWith(1)
+    // The tap opened the photo; it never also ran the select handler.
+    expect(props.onSelectImage).not.toHaveBeenCalled()
+  })
+
+  it('keeps single-click-select and double-click-open on a fine pointer', () => {
+    const props = defaultProps()
+    const { container } = render(<GridView {...props} />)
+    const tile = container.querySelectorAll('.grid-tile')[0] as HTMLElement
+    fireEvent.click(tile)
+    expect(props.onSelectImage).toHaveBeenCalledWith(0, { ctrlKey: false, metaKey: false, shiftKey: false })
+    expect(props.onOpenImage).not.toHaveBeenCalled()
+    fireEvent.doubleClick(tile)
+    expect(props.onOpenImage).toHaveBeenCalledWith(0)
+  })
+
+  it('renders the Select toggle only on touch and only when writable', () => {
+    const onToggleTouchSelectMode = vi.fn()
+    const { unmount } = render(<GridView {...defaultProps()} />)
+    expect(screen.queryByRole('button', { name: 'Select images' })).toBeNull()
+    unmount()
+
+    const { rerender } = render(
+      <GridView {...defaultProps({ isTouch: true, onToggleTouchSelectMode })} />,
+    )
+    expect(screen.getByRole('button', { name: 'Select images' })).toBeInTheDocument()
+    rerender(
+      <GridView {...defaultProps({ isTouch: true, readOnly: true, onToggleTouchSelectMode })} />,
+    )
+    expect(screen.queryByRole('button', { name: 'Select images' })).toBeNull()
+  })
+
+  it('flips the Select button to Done and reports the toggle', () => {
+    const onToggleTouchSelectMode = vi.fn()
+    const { rerender } = render(
+      <GridView {...defaultProps({ isTouch: true, onToggleTouchSelectMode })} />,
+    )
+    const button = screen.getByRole('button', { name: 'Select images' })
+    expect(button).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(button)
+    expect(onToggleTouchSelectMode).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <GridView
+        {...defaultProps({ isTouch: true, isTouchSelectMode: true, onToggleTouchSelectMode })}
+      />,
+    )
+    const done = screen.getByRole('button', { name: 'Done selecting' })
+    expect(done).toHaveAttribute('aria-pressed', 'true')
+    expect(done).toHaveClass('grid-select-btn-active')
+  })
+
+  it('toggles selection instead of opening the Loupe while Select mode is active', () => {
+    const props = defaultProps({ isTouch: true, isTouchSelectMode: true })
+    const { container } = render(<GridView {...props} />)
+    const tile = container.querySelectorAll('.grid-tile')[1] as HTMLElement
+    fireEvent.click(tile)
+    // Routed through the ctrl-click toggle path so the anchor rules stay shared.
+    expect(props.onSelectImage).toHaveBeenCalledWith(1, { ctrlKey: true, metaKey: false, shiftKey: false })
+    expect(props.onOpenImage).not.toHaveBeenCalled()
+  })
+})
+
+describe('GridView mobile density', () => {
+  afterEach(() => {
+    restoreResizeObserver()
+  })
+
+  it('fits 3-up at a 380px folded cover screen on small tiles', () => {
+    stubResizeObserver(380, 700)
+    const { container } = render(
+      <GridView {...defaultProps({ isMobile: true, density: 'small', images: images.slice(0, 30) })} />,
+    )
+    expect(readColumnCount(container)).toBe(3)
+  })
+
+  it('fits 2-up on medium tiles and 1-up on large tiles at the same width', () => {
+    stubResizeObserver(380, 700)
+    const { container, rerender } = render(
+      <GridView {...defaultProps({ isMobile: true, density: 'medium', images: images.slice(0, 30) })} />,
+    )
+    expect(readColumnCount(container)).toBe(2)
+    rerender(
+      <GridView {...defaultProps({ isMobile: true, density: 'large', images: images.slice(0, 30) })} />,
+    )
+    expect(readColumnCount(container)).toBe(1)
+  })
+
+  it('leaves the desktop geometry untouched when isMobile is false', () => {
+    stubResizeObserver(1400, 900)
+    const { container } = render(<GridView {...defaultProps({ density: 'medium' })} />)
+    // Desktop medium: minTile 190 + gap 8 → floor(1408 / 198) = 7 columns.
+    expect(readColumnCount(container)).toBe(7)
   })
 })

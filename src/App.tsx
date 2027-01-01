@@ -7,6 +7,7 @@ import Sidebar from './components/Sidebar'
 import Viewer from './components/Viewer'
 import GridView from './components/GridView'
 import CompareView from './components/CompareView'
+import MobileActionBar from './components/MobileActionBar'
 import ExifPanel from './components/ExifPanel'
 import HelpDialog from './components/HelpDialog'
 import Modal from './components/Modal'
@@ -25,6 +26,7 @@ import { useImageNavigation } from './hooks/useImageNavigation'
 import { usePreviewWarmer } from './hooks/usePreviewWarmer'
 import { useSlideshow } from './hooks/useSlideshow'
 import { useViewerTransform } from './hooks/useViewerTransform'
+import { useViewport } from './hooks/useViewport'
 import { classifyDroppedPath } from './utils/drop'
 import { resolveComparePairAfterRemoval, stepCompareIndex, type CompareSide } from './utils/compare'
 import { getEscapeAction } from './utils/escape'
@@ -33,7 +35,7 @@ import { rotateClockwise, rotateCounterClockwise, type RotationDegrees } from '.
 import { normalizeSlideshowConfig } from './utils/slideshow'
 import { shouldIgnoreKeyEvent } from './utils/keyboard'
 import { getDisplaySelectedIndex } from './utils/image'
-import { isImageFavorite } from './utils/tags'
+import { getTagEntry, isImageFavorite } from './utils/tags'
 import { getDownloadOriginalUrl } from './utils/urls'
 import { buildSortedOrderCache, reuseCachedSortOrder, sortImages, type SortedOrderCache } from './utils/sort'
 import {
@@ -155,6 +157,10 @@ export default function App() {
   // (src/main.tsx). Every web-only affordance below gates on this plus the
   // presence of the relevant bridge method, so Electron is 100% unchanged.
   const isWebMode = typeof document !== 'undefined' && document.documentElement.dataset.runtime === 'web'
+  // Viewport posture (docs/MOBILE-SAFARI-DESIGN.md §3.1): matchMedia-backed and
+  // false/false/false wherever matchMedia is unavailable, so Electron and the
+  // happy-dom suite never activate a mobile branch by accident.
+  const { isMobile, isTouch } = useViewport()
   const viewerStageRef = useRef<HTMLDivElement | null>(null)
   const viewerImageRef = useRef<HTMLImageElement | null>(null)
   const sidebarSearchRef = useRef<HTMLInputElement>(null)
@@ -202,6 +208,18 @@ export default function App() {
   // The mode Compare was entered from; C/Esc return there.
   const returnViewModeRef = useRef<'loupe' | 'grid'>('loupe')
   const compareViewRef = useRef<CompareViewHandle | null>(null)
+  // Latest-value mirror of viewMode for the referentially-stable callbacks
+  // (the stage-tap gate, compare stepping) that must not re-create — and so
+  // must not re-attach listeners — on a mode flip.
+  const viewModeRef = useRef(viewMode)
+  // Immersive chrome hide (§5.1): a single tap on the photo in touch Loupe
+  // fades out the Toolbar, the viewer info bar, the zoom HUD, and the Mobile
+  // ActionBar. Reset whenever Loupe, touch, or web mode goes away, or when a
+  // modal opens over it.
+  const [isMobileChromeHidden, setIsMobileChromeHidden] = useState(false)
+  // Touch multi-select mode in Grid (§5.6): taps toggle selectedPaths instead
+  // of opening the Loupe. Leaving Grid or tapping Done clears it.
+  const [isTouchSelectMode, setIsTouchSelectMode] = useState(false)
   const [isHelpOpen, setIsHelpOpen] = useState(false)
   const [isExifOpen, setIsExifOpen] = usePersistedState<boolean>('pictureBrowser.exifOpen', false)
   const [isSharpened, setIsSharpened] = usePersistedState<boolean>('pictureBrowser.sharpen', false)
@@ -303,6 +321,17 @@ export default function App() {
     applyTheme(theme)
     const cfg = getThemeConfig(theme)
     void api?.setTitleBarTheme?.(cfg.titleBarColor, cfg.titleBarSymbolColor)
+    // Safari chrome blends into the theme (§2.2): mirror titleBarColor into
+    // the theme-color meta so the Dynamic Island and Home Indicator match all
+    // three themes instead of staying pinned to the obsidian canvas. Created
+    // on demand so the sync also works before index.html's tag is parsed.
+    let meta = document.querySelector('meta[name="theme-color"]')
+    if (!meta) {
+      meta = document.createElement('meta')
+      meta.setAttribute('name', 'theme-color')
+      document.head.appendChild(meta)
+    }
+    meta.setAttribute('content', cfg.titleBarColor)
   }, [theme, api])
 
   // Web mode: pull the server config once so the breadcrumb root label, the
@@ -403,6 +432,13 @@ export default function App() {
         setViewMode('loupe')
       } else if (!info.isSameFolder) {
         setViewMode('grid')
+        // Mobile web landing (§3.2): a folder launch on a phone/folded Duo
+        // starts in Grid with the sidebar collapsed — the 280px drawer would
+        // otherwise swallow most of the folded cover screen. Desktop Electron
+        // and wide browsers keep their exact existing defaults.
+        if (isWebMode && isMobile) {
+          setIsSidebarCollapsed(true)
+        }
       }
     },
   })
@@ -459,6 +495,26 @@ export default function App() {
   // Design doc 2.2: rotation is derived per selected image; rotating back to
   // 0 deletes the entry so the map never accumulates dead keys.
   const rotation: RotationDegrees = selectedImage ? rotations.get(selectedImage.path) ?? 0 : 0
+
+  // Mobile Loupe gate (§5.1/§5.2): web + touch + Loupe is the only surface
+  // that gets the immersive tap, the compact info bar, and the action bar.
+  const isMobileTouchLoupe = isWebMode && isTouch && viewMode === 'loupe'
+  // iPhone Safari has no Element.requestFullscreen() on a <div> (§6), so the
+  // Toolbar's Fullscreen button would be a dead button there — hide it.
+  const supportsWebFullscreen =
+    typeof document !== 'undefined' &&
+    typeof document.documentElement.requestFullscreen === 'function'
+
+  // Immersive chrome tap (§5.1): useViewerTransform owns the 260 ms
+  // single-tap timer, the drag/pinch cancellation, and the interactive-target
+  // exclusion; App only flips the flag. Gated on the live viewModeRef so the
+  // callback never re-creates — and never re-attaches the hook's listeners —
+  // across a view-mode flip.
+  const handleStageTap = useCallback(() => {
+    if (!isWebMode || !isTouch) return
+    if (viewModeRef.current !== 'loupe') return
+    setIsMobileChromeHidden((prev) => !prev)
+  }, [isWebMode, isTouch])
 
   const applyRotationToPath = useCallback((path: string, next: RotationDegrees) => {
     setRotations((prev) => {
@@ -800,6 +856,7 @@ export default function App() {
     renderedWidthRef,
     onNavigateNext: goToNextImage,
     onNavigatePrev: goToPreviousImage,
+    onStageTap: handleStageTap,
   })
 
   // Neighbor warming needs the fit/zoom state above — prefetching the wrong
@@ -1058,13 +1115,15 @@ export default function App() {
     setIsExifOpen(false)
   }, [setIsExifOpen])
 
-  // Step the ACTIVE pane by delta, skipping the opposite pane's image.
-  const stepComparePane = (delta: 1 | -1) => {
+  // Step the ACTIVE pane by delta, skipping the opposite pane's image. Ref-
+  // backed and useCallback-wrapped so the touch Compare bar's Prev/Next step
+  // buttons (§5.4) and the ←/→ keys both drive one stable handler.
+  const stepComparePane = useCallback((delta: 1 | -1) => {
     const list = filteredImagesRef.current
     if (list.length < 2) return
-    const side = compareActiveSide
-    const currentIndex = side === 'left' ? compareLeftIndex : compareRightIndex
-    const otherIndex = side === 'left' ? compareRightIndex : compareLeftIndex
+    const side = compareActiveSideRef.current
+    const currentIndex = side === 'left' ? compareLeftIndexRef.current : compareRightIndexRef.current
+    const otherIndex = side === 'left' ? compareRightIndexRef.current : compareLeftIndexRef.current
     if (currentIndex < 0) return
     const nextIndex = stepCompareIndex(currentIndex, otherIndex, list.length, delta)
     if (nextIndex === currentIndex) return
@@ -1072,7 +1131,7 @@ export default function App() {
     if (!nextImage) return
     if (side === 'left') setCompareLeftPath(nextImage.path)
     else setCompareRightPath(nextImage.path)
-  }
+  }, [])
 
   // Trash the ACTIVE pane's image, advance that pane to the next surviving
   // distinct image (previous when at the end), and reload the folder — the
@@ -1163,7 +1222,6 @@ export default function App() {
   const selectedPathsRef = useRef(selectedPaths)
   const selectedIndexRef = useRef(selectedIndex)
   const selectionIntentRef = useRef(false)
-  const viewModeRef = useRef(viewMode)
   const selectedImagesRef = useRef<ImageItem[]>([])
   const compareActiveSideRef = useRef(compareActiveSide)
   const compareLeftPathRef = useRef(compareLeftPath)
@@ -1416,6 +1474,12 @@ export default function App() {
     }
   }, [handleDownloadOriginal])
 
+  // MobileActionBar Rotate: 90° CW on the selected image (§5.2). Wrapped so
+  // the bar's memo never sees a fresh arrow per render.
+  const handleMobileRotate = useCallback(() => {
+    handleRotate('cw')
+  }, [handleRotate])
+
   // Viewer info-bar entry point: open the editor for the active selection —
   // the whole multi-selection when 2+ images are selected, else the viewed
   // image. Ref-backed so the callback stays stable for memo(Viewer).
@@ -1612,6 +1676,74 @@ export default function App() {
     setIsSidebarCollapsed((prev) => !prev)
   }, [viewMode, setIsSidebarCollapsed])
   const handleToggleExif = useCallback(() => setIsExifOpen((current) => !current), [setIsExifOpen])
+
+  // --- Mobile chrome & posture effects (docs/MOBILE-SAFARI-DESIGN.md §3.2/§5.1) ---
+  // Any modal open over the Loupe restores the chrome: a hidden Toolbar under
+  // a dialog is chrome the user can never reach again.
+  const anyModalOpen =
+    isHelpOpen ||
+    isSlideshowConfigOpen ||
+    isTagFilterOpen ||
+    renameTarget !== null ||
+    isTagEditorOpen ||
+    isBatchTrashOpen ||
+    isBatchRenameOpen ||
+    isFolderBrowserOpen
+  useEffect(() => {
+    if (anyModalOpen) {
+      setIsMobileChromeHidden(false)
+    }
+  }, [anyModalOpen])
+
+  // Leaving Loupe, losing touch, or losing web mode all restore the chrome.
+  useEffect(() => {
+    if (!isMobileTouchLoupe) {
+      setIsMobileChromeHidden(false)
+    }
+  }, [isMobileTouchLoupe])
+
+  // Fold ↔ unfold (§3.2): never touch viewMode, the selection, the Compare
+  // pair, or the filters — only collapse the sidebar when the device folds
+  // down into a mobile Loupe, where 280px would swallow the cover screen.
+  const prevIsMobileRef = useRef(isMobile)
+  useEffect(() => {
+    const wasMobile = prevIsMobileRef.current
+    prevIsMobileRef.current = isMobile
+    if (wasMobile === isMobile) return
+    if (isMobile && viewMode === 'loupe') {
+      setIsSidebarCollapsed(true)
+    }
+  }, [isMobile, viewMode, setIsSidebarCollapsed])
+
+  // Touch Select mode (§5.6): leaving Grid or tapping Done exits the mode and
+  // collapses the multi-selection back to the viewed image.
+  useEffect(() => {
+    if (isTouchSelectMode && viewMode === 'grid') return
+    setIsTouchSelectMode(false)
+    const activePath = selectedImagePathRef.current
+    setSelectedPaths((prev) => {
+      if (prev.size <= 1) return prev
+      return activePath ? new Set([activePath]) : new Set()
+    })
+  }, [isTouchSelectMode, viewMode])
+
+  // Entering Select mode starts from an empty set: the first tap should pick
+  // the first photo, not un-pick the one the Loupe was already sitting on. The
+  // navigation-collapse effect would immediately re-fill an empty set with the
+  // viewed image, so the intent flag consumes that one pass.
+  useEffect(() => {
+    if (!isTouchSelectMode) return
+    selectionIntentRef.current = true
+    setSelectedPaths(new Set())
+    setAnchorPath(null)
+  }, [isTouchSelectMode])
+
+  // Grid header "Select" / "Done" toggle (§5.6). The cleanup effect above owns
+  // what leaving the mode does, so this only flips the flag.
+  const handleToggleTouchSelectMode = useCallback(() => {
+    setIsTouchSelectMode((prev) => !prev)
+  }, [])
+
   const handleSetSharpened = useCallback((enabled: boolean) => {
     setIsSharpened(enabled)
   }, [setIsSharpened])
@@ -1710,16 +1842,6 @@ export default function App() {
       // toggled the slideshow and arrows flipped images invisibly behind
       // open modals, and Escape both closed the dialog AND exited picture
       // mode in one press.)
-      const anyModalOpen =
-        isHelpOpen ||
-        isSlideshowConfigOpen ||
-        isTagFilterOpen ||
-        renameTarget !== null ||
-        isTagEditorOpen ||
-        isBatchTrashOpen ||
-        isBatchRenameOpen ||
-        isFolderBrowserOpen
-
       // Ctrl+O / Cmd+O: the Server Folder Browser in web mode (§4.3).
       if (
         (event.ctrlKey || event.metaKey) &&
@@ -2557,7 +2679,7 @@ export default function App() {
   return (
     <div
       ref={appShellRef}
-      className={`app-shell${isPictureMode ? ' app-shell-picture-mode' : ''}`}
+      className={`app-shell${isPictureMode ? ' app-shell-picture-mode' : ''}${isMobileChromeHidden && isMobileTouchLoupe ? ' app-shell-mobile-chrome-hidden' : ''}`}
       onDragEnter={(event) => {
         event.preventDefault()
         if (!isFileDragEvent(event)) {
@@ -2653,6 +2775,7 @@ export default function App() {
         onPreviewSharpenStrength={handlePreviewSharpenStrength}
         recentFolders={recentFolders}
         onOpenRecentFolder={handleOpenRecentFolder}
+        supportsFullscreen={isWebMode ? supportsWebFullscreen : true}
       />
 
       <main className={`content-grid${isPictureMode ? ' content-grid-picture-mode' : ''}${(isSidebarCollapsed || viewMode !== 'loupe') && !isPictureMode ? ' content-grid-sidebar-collapsed' : ''}`}>
@@ -2699,6 +2822,8 @@ export default function App() {
               onPaneContextMenu={handleComparePaneContextMenu}
               onTagClick={handleTagToggle}
               onToggleFavorite={readOnly ? undefined : handleComparePaneFavorite}
+              onStepActivePane={stepComparePane}
+              readOnly={readOnly}
             />
           ) : viewMode === 'grid' ? (
             <GridView
@@ -2723,6 +2848,11 @@ export default function App() {
               onCancelLoad={cancelLoad}
               totalImageCount={images.length}
               hasActiveFilters={Boolean(filenameQuery.trim() || selectedTags.size > 0 || tagFilterMode === 'untagged' || favoritesOnly)}
+              isTouch={isTouch}
+              isMobile={isMobile}
+              readOnly={readOnly}
+              isTouchSelectMode={isTouchSelectMode}
+              onToggleTouchSelectMode={handleToggleTouchSelectMode}
             />
           ) : (
           <Viewer
@@ -2779,8 +2909,26 @@ export default function App() {
             onStageContextMenu={handleStageContextMenu}
             onStartFileDrag={handleStartFileDrag}
             onDownloadOriginal={isWebMode && selectedImage ? handleViewerDownloadOriginal : undefined}
+            onStageTap={isMobileTouchLoupe ? handleStageTap : undefined}
+            compactInfoBar={isWebMode && isTouch}
           />
           )}
+          {isMobileTouchLoupe && selectedImage && !isMobileChromeHidden ? (
+            <MobileActionBar
+              imageName={selectedImage.name}
+              isFavorite={favoriteNames.has(selectedImage.name)}
+              tagCount={getTagEntry(tagIndex?.images, selectedImage.name)?.tags.length ?? 0}
+              canCompare={filteredImages.length >= 2}
+              isExifOpen={isExifOpen}
+              readOnly={readOnly}
+              onToggleFavorite={handleViewerToggleFavorite}
+              onEditTags={handleViewerEditTags}
+              onCompare={handleToggleCompare}
+              onToggleInfo={handleToggleExif}
+              onRotate={handleMobileRotate}
+              onDownload={handleViewerDownloadOriginal}
+            />
+          ) : null}
           {viewMode === 'compare' && isExifOpen && selectedImage ? (
             <ExifPanel
               image={selectedImage}
@@ -2802,6 +2950,11 @@ export default function App() {
           ) : null}
         </section>
       </main>
+      {/* Mobile slide-over sidebar backdrop (§5.7): tap outside to close the
+          drawer instead of crushing the Loupe stage to 30% width. */}
+      {isMobile && !isSidebarCollapsed && viewMode === 'loupe' && !isPictureMode ? (
+        <div className="sidebar-backdrop" onClick={handleToggleSidebar} aria-hidden="true" />
+      ) : null}
       {isTagEditorOpen && tagEditorTargets ? (
         <TagEditor
           targetNames={tagEditorTargets.names}

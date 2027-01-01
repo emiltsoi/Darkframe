@@ -104,6 +104,13 @@ interface ToolbarProps {
   favoriteCount?: number
   favoritesOnly?: boolean
   onToggleFavoritesOnly?: () => void
+  /**
+   * Whether the Fullscreen button may render (docs/MOBILE-SAFARI-DESIGN.md
+   * §6): iPhone Safari has no Element.requestFullscreen() on a <div>, so App
+   * passes false there and the dead button never renders. Defaults true —
+   * Electron and desktop browsers keep it.
+   */
+  supportsFullscreen?: boolean
 }
 
 function getFolderName(dirPath: string): string {
@@ -234,6 +241,7 @@ function Toolbar({
   favoriteCount = 0,
   favoritesOnly = false,
   onToggleFavoritesOnly = () => {},
+  supportsFullscreen = true,
 }: ToolbarProps) {
   const [isRecentOpen, setIsRecentOpen] = useState(false)
   const pathBarRef = useRef<HTMLDivElement>(null)
@@ -402,6 +410,11 @@ function Toolbar({
   // toolbar wrap threshold; matchMedia is the source of truth so the menu
   // and the CSS wrap agree.
   const [isCompact, setIsCompact] = useState(false)
+  // Slim mobile tier (docs/MOBILE-SAFARI-DESIGN.md §5.3): <= 768px drops the
+  // Zoom % input, the Fit dropdown, and the Thumbnail-size dropdown from the
+  // bar and moves Fit & Sort into the More popover. matchMedia again, so the
+  // JS branch and the .toolbar-slim CSS can never disagree.
+  const [isSlim, setIsSlim] = useState(false)
   const [isMoreOpen, setIsMoreOpen] = useState(false)
   const moreWrapRef = useRef<HTMLDivElement>(null)
   const [pathSuggestionsOpen, setPathSuggestionsOpen] = useState(false)
@@ -421,6 +434,15 @@ function Toolbar({
     if (typeof window.matchMedia !== 'function') return
     const mql = window.matchMedia('(max-width: 1100px)')
     const update = () => setIsCompact(mql.matches)
+    update()
+    mql.addEventListener('change', update)
+    return () => mql.removeEventListener('change', update)
+  }, [])
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return
+    const mql = window.matchMedia('(max-width: 768px)')
+    const update = () => setIsSlim(mql.matches)
     update()
     mql.addEventListener('change', update)
     return () => mql.removeEventListener('change', update)
@@ -506,7 +528,7 @@ function Toolbar({
     : `Filter favorites (${favoriteCount})`
 
   return (
-    <header className="toolbar">
+    <header className={`toolbar${isSlim ? ' toolbar-slim' : ''}`}>
       {onToggleSidebar ? (
         <button
           type="button"
@@ -641,7 +663,7 @@ function Toolbar({
           </button>
           <button
             type="button"
-            className="toolbar-path-btn"
+            className="toolbar-path-btn toolbar-path-btn-browse"
             onClick={onBrowse}
             aria-label="Browse folder"
             title="Browse folder…"
@@ -819,20 +841,22 @@ function Toolbar({
         >
           <Columns2 size={16} strokeWidth={1.75} aria-hidden="true" />
         </button>
-        <button
-          type="button"
-          className={`toolbar-button toolbar-button-secondary toolbar-icon-button${isFullscreen ? ' toolbar-button-active' : ''}`}
-          onClick={onToggleFullscreen}
-          aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
-          title="Fullscreen (F)"
-          aria-pressed={isFullscreen}
-        >
-          {isFullscreen ? (
-            <Minimize2 size={16} strokeWidth={1.75} aria-hidden="true" />
-          ) : (
-            <Maximize2 size={16} strokeWidth={1.75} aria-hidden="true" />
-          )}
-        </button>
+        {supportsFullscreen ? (
+          <button
+            type="button"
+            className={`toolbar-button toolbar-button-secondary toolbar-icon-button${isFullscreen ? ' toolbar-button-active' : ''}`}
+            onClick={onToggleFullscreen}
+            aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+            title="Fullscreen (F)"
+            aria-pressed={isFullscreen}
+          >
+            {isFullscreen ? (
+              <Minimize2 size={16} strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <Maximize2 size={16} strokeWidth={1.75} aria-hidden="true" />
+            )}
+          </button>
+        ) : null}
         {!isCompact ? (
           <>
         <button
@@ -846,7 +870,7 @@ function Toolbar({
         >
           <Monitor size={16} strokeWidth={1.75} aria-hidden="true" />
         </button>
-        {hasTagIndex ? (
+        {hasTagIndex && (!isCompact || isSlim) ? (
           <button
             type="button"
             className={`toolbar-button toolbar-button-secondary toolbar-icon-button toolbar-tags-button${activeTagCount > 0 || isUntaggedFilter ? ' toolbar-button-active' : ''}`}
@@ -870,7 +894,7 @@ function Toolbar({
             {activeTagCount > 0 ? <span className="toolbar-badge">{activeTagCount}</span> : null}
           </button>
         ) : null}
-        {showFavoritesFilter ? (
+        {showFavoritesFilter && (!isCompact || isSlim) ? (
           <button
             type="button"
             className={`toolbar-button toolbar-button-secondary toolbar-icon-button toolbar-favorites-button${favoritesOnly ? ' toolbar-button-active' : ''}`}
@@ -1007,6 +1031,56 @@ function Toolbar({
                 >
                   Compare
                 </button>
+                {isSlim ? (
+                  <>
+                    <div className="toolbar-more-section" role="group" aria-label="Sort by">
+                      <span className="toolbar-more-label">Sort by</span>
+                      {sortOptions.map((option) => (
+                        <button
+                          key={option.value}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={sortField === option.value}
+                          className={sortField === option.value ? 'toolbar-button-active' : undefined}
+                          onClick={() => {
+                            setIsMoreOpen(false)
+                            onSortFieldChange(option.value)
+                          }}
+                        >
+                          {option.label}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setIsMoreOpen(false)
+                          onSortDirectionChange(sortDirection === 'asc' ? 'desc' : 'asc')
+                        }}
+                      >
+                        {sortDirection === 'asc' ? 'Ascending — tap to reverse' : 'Descending — tap to reverse'}
+                      </button>
+                    </div>
+                    <div className="toolbar-more-section" role="group" aria-label="Fit mode">
+                      <span className="toolbar-more-label">Fit</span>
+                      {fitOptions.map((option) => (
+                        <button
+                          key={option.value}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={fitMode === option.value}
+                          className={fitMode === option.value ? 'toolbar-button-active' : undefined}
+                          onClick={() => {
+                            setIsMoreOpen(false)
+                            onFitModeChange(option.value)
+                          }}
+                        >
+                          {option.label}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                ) : null}
                 <button
                   type="button"
                   role="menuitem"
@@ -1103,11 +1177,48 @@ function Toolbar({
                     </div>
                   </div>
                 ) : null}
+                {isSlim && onThemeChange ? (
+                  <div className="toolbar-more-section" role="group" aria-label="Theme">
+                    <span className="toolbar-more-label">Theme</span>
+                    {THEMES.map((entry) => (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={entry.id === theme}
+                        className={entry.id === theme ? 'toolbar-button-active' : undefined}
+                        onClick={() => {
+                          setIsMoreOpen(false)
+                          onThemeChange(entry.id)
+                        }}
+                      >
+                        <span
+                          className="toolbar-more-swatch"
+                          style={{ background: entry.swatch }}
+                          aria-hidden="true"
+                        />
+                        {entry.label}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                {isSlim ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsMoreOpen(false)
+                      onShowHelp()
+                    }}
+                  >
+                    Help &amp; shortcuts
+                  </button>
+                ) : null}
               </div>
             ) : null}
           </div>
         ) : null}
-        {onThemeChange ? (
+        {!isSlim && onThemeChange ? (
           <div className="toolbar-theme-wrap" ref={themeWrapRef}>
             <button
               type="button"
@@ -1154,15 +1265,17 @@ function Toolbar({
             ) : null}
           </div>
         ) : null}
-        <button
-          type="button"
-          className="toolbar-button toolbar-button-secondary toolbar-icon-button toolbar-help-button"
-          onClick={onShowHelp}
-          aria-label="Show help"
-          title="Keyboard & mouse controls (F1 or ?)"
-        >
-          <HelpCircle size={16} strokeWidth={1.75} aria-hidden="true" />
-        </button>
+        {!isSlim ? (
+          <button
+            type="button"
+            className="toolbar-button toolbar-button-secondary toolbar-icon-button toolbar-help-button"
+            onClick={onShowHelp}
+            aria-label="Show help"
+            title="Keyboard & mouse controls (F1 or ?)"
+          >
+            <HelpCircle size={16} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        ) : null}
       </div>
     </header>
   )

@@ -89,6 +89,19 @@ interface ViewerProps {
   // Web mode (design doc §4.4): a quiet Download icon button next to the
   // favorite/tag/rotate/info controls. Absent in Electron.
   onDownloadOriginal?: () => void
+  /**
+   * Immersive-chrome tap gate (docs/MOBILE-SAFARI-DESIGN.md §5.1): App owns
+   * the toggle and hands the same callback to useViewerTransform, which owns
+   * the 260 ms single-tap timer. Viewer only marks the stage tappable so the
+   * cursor and the touch-callout rules can hang off it.
+   */
+  onStageTap?: () => void
+  /**
+   * Mobile Loupe (§5.2): the info bar keeps only the filename, the position
+   * pill, and the tag pills — the resolution/size/date meta row and the
+   * duplicate desktop action icons belong to the MobileActionBar instead.
+   */
+  compactInfoBar?: boolean
 }
 
 function getFolderName(dirPath: string): string {
@@ -172,6 +185,8 @@ function Viewer({
   isFavorite = false,
   onToggleFavorite,
   onDownloadOriginal,
+  onStageTap,
+  compactInfoBar = false,
 }: ViewerProps) {
   // Track the stage size via ResizeObserver so render-time style computation
   // never has to read layout off a DOM ref mid-render.
@@ -311,6 +326,10 @@ function Viewer({
 
   const viewerClassName = `${getViewerClassName(fitMode)}${isPictureMode ? ' viewer-image-picture-mode' : ''}${showCheckerboard ? ' viewer-image-checkerboard' : ''}${isSharpened ? ' viewer-image-sharpened' : ''}`
   const viewerStageClassName = `viewer-stage viewer-stage-${fitMode}${isPictureMode ? ' viewer-stage-picture-mode' : ''}`
+  // Tappable stage marker: App wires onStageTap only in web + touch Loupe, so
+  // the class is the single source of truth for "this stage eats single taps".
+  const viewerStageTappable = Boolean(onStageTap)
+  const viewerStageClassNameWithTap = `${viewerStageClassName}${viewerStageTappable ? ' viewer-stage-tappable' : ''}`
   const viewerCanvasClassName = `viewer-canvas viewer-canvas-${fitMode}${isPictureMode ? ' viewer-canvas-picture-mode' : ''}`
   // Rotated layouts size the canvas to the ROTATED visual rectangle so the
   // stage scrollbars and the canvas drop-shadow underlay
@@ -555,7 +574,7 @@ function Viewer({
     <>
       <div
         ref={viewerStageRef}
-        className={viewerStageClassName}
+        className={viewerStageClassNameWithTap}
         onDoubleClick={onDoubleClick}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -728,7 +747,9 @@ function Viewer({
           onClose={onToggleExif ?? (() => {})}
         />
       </div>
-      <div className={`viewer-info-bar${isPictureMode ? ' viewer-info-bar-hidden' : ''}`}>
+      <div
+        className={`viewer-info-bar${isPictureMode ? ' viewer-info-bar-hidden' : ''}${compactInfoBar ? ' viewer-info-bar-compact' : ''}`}
+      >
         {positionText ? (
           <span className="viewer-info-pos" aria-label="Image position">{positionText}</span>
         ) : null}
@@ -740,7 +761,8 @@ function Viewer({
         <div className="viewer-info-name" title={selectedImage.name}>
           <strong>{selectedImage.name}</strong>
         </div>
-        <div className="viewer-info-meta">
+        {!compactInfoBar ? (
+          <div className="viewer-info-meta">
           <span className="viewer-info-res">{formatResolution(selectedImage)}</span>
           <span className="viewer-info-sep" aria-hidden="true">·</span>
           <span className="viewer-info-size">{formatFileSize(selectedImage.size)}</span>
@@ -748,7 +770,8 @@ function Viewer({
           <span className="viewer-info-date">{formatDate(selectedImage.modifiedTime)}</span>
           <span className="viewer-info-sep viewer-info-sep-anim" aria-hidden="true">·</span>
           <span className="viewer-info-anim">{selectedImage.isAnimated ? 'Animated' : 'Static'}</span>
-        </div>
+          </div>
+        ) : null}
         {selectedImageTags.length > 0 ? (
           <div className="viewer-tags">
             {selectedImageTags.map((tag) => (
@@ -770,7 +793,7 @@ function Viewer({
             ))}
           </div>
         ) : null}
-        {onToggleFavorite ? (
+        {!compactInfoBar && onToggleFavorite ? (
           <button
             type="button"
             className={`viewer-info-btn${isFavorite ? ' viewer-info-btn-favorite' : ''}`}
@@ -787,7 +810,7 @@ function Viewer({
             />
           </button>
         ) : null}
-        {onEditTags ? (
+        {!compactInfoBar && onEditTags ? (
           <button
             type="button"
             className="viewer-info-btn"
@@ -798,7 +821,7 @@ function Viewer({
             <Tag size={14} strokeWidth={1.75} aria-hidden="true" />
           </button>
         ) : null}
-        {onRotate ? (
+        {!compactInfoBar && onRotate ? (
           <button
             type="button"
             className={`viewer-info-btn${rotation !== 0 ? ' viewer-info-btn-active' : ''}`}
@@ -814,7 +837,7 @@ function Viewer({
             <RotateCw size={14} strokeWidth={1.75} aria-hidden="true" />
           </button>
         ) : null}
-        {onToggleExif ? (
+        {!compactInfoBar && onToggleExif ? (
           <button
             type="button"
             className={`viewer-info-btn${isExifOpen ? ' viewer-info-btn-active' : ''}`}
@@ -826,7 +849,7 @@ function Viewer({
             <Info size={14} strokeWidth={1.75} aria-hidden="true" />
           </button>
         ) : null}
-        {onDownloadOriginal ? (
+        {!compactInfoBar && onDownloadOriginal ? (
           <button
             type="button"
             className="viewer-info-btn"

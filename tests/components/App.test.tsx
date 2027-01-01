@@ -3050,3 +3050,291 @@ describe('App web mode', () => {
     })
   })
 })
+
+// --- Mobile chrome & posture (docs/MOBILE-SAFARI-DESIGN.md §3.2 / §5) --------
+
+// A live matchMedia stub: every posture read goes through this object, and
+// `set` flips it and fires the subscribed change listeners, which is exactly
+// how an iPhone Duo fold/unfold reaches the app mid-session.
+function makeViewportController(initial: { isMobile?: boolean; isTouch?: boolean; isPortrait?: boolean } = {}) {
+  const state = { isMobile: false, isTouch: false, isPortrait: false, ...initial }
+  const listeners: Array<() => void> = []
+  Object.defineProperty(window, 'matchMedia', {
+    value: (query: string) => ({
+      get matches() {
+        if (query === '(max-width: 768px)') return state.isMobile
+        if (query === '(pointer: coarse)') return state.isTouch
+        if (query === '(orientation: portrait)') return state.isPortrait
+        // The Toolbar's compact threshold: a phone is compact, a desktop is not.
+        if (query === '(max-width: 1100px)') return state.isMobile
+        return false
+      },
+      media: query,
+      addEventListener: (_type: string, listener: () => void) => {
+        listeners.push(listener)
+      },
+      removeEventListener: (_type: string, listener: () => void) => {
+        const index = listeners.indexOf(listener)
+        if (index >= 0) listeners.splice(index, 1)
+      },
+    }),
+    configurable: true,
+    writable: true,
+  })
+  return {
+    state,
+    set(next: Partial<typeof state>) {
+      Object.assign(state, next)
+      for (const listener of [...listeners]) listener()
+    },
+  }
+}
+
+// A clean touch tap on the Loupe stage: pointerdown + pointerup inside the
+// 350 ms window at the same point, which the transform hook resolves into a
+// single tap and arms its 260 ms onStageTap debounce.
+function tapStage(): void {
+  const stage = document.querySelector('.viewer-stage') as HTMLElement | null
+  if (!stage) {
+    throw new Error('No viewer stage on screen')
+  }
+  fireEvent.pointerDown(stage, { pointerType: 'touch', pointerId: 1, clientX: 120, clientY: 140, bubbles: true })
+  fireEvent.pointerUp(stage, { pointerType: 'touch', pointerId: 1, clientX: 120, clientY: 140, bubbles: true })
+}
+
+function paneNames(): string[] {
+  return getComparePanes().map((pane) => pane.querySelector('.compare-pane-name')?.textContent ?? '')
+}
+
+// The active pane's position pill — the Compare-stage stand-in for the Loupe's
+// "Image position" label, which unmounts with the Viewer.
+function panePosition(index: number): string {
+  return getComparePanes()[index]?.querySelector('.compare-pane-pos')?.textContent ?? ''
+}
+
+describe('App mobile chrome & posture', () => {
+  let api: WebApi
+
+  beforeEach(() => {
+    localStorage.clear()
+    localStorage.setItem('pictureBrowser.lastFolder', '/a')
+    api = makeWebApi()
+    document.title = 'Darkframe'
+  })
+
+  afterEach(() => {
+    exitWebMode()
+  })
+
+  // Boots a mobile web Loupe and waits for the action bar — the strongest
+  // signal that web + touch + Loupe + a selection all lined up.
+  async function renderMobileLoupe(): Promise<void> {
+    makeViewportController({ isMobile: true, isTouch: true, isPortrait: true })
+    api = makeWebApi('/a/1.jpg')
+    enterWebMode(api)
+    render(<App />)
+    await waitFor(() => expect(document.querySelector('.mobile-action-bar')).not.toBeNull(), { timeout: 15000 })
+  }
+
+  it('lands mobile web startup in Grid View with the sidebar collapsed', async () => {
+    makeViewportController({ isMobile: true, isTouch: true })
+    // No initial file → a folder launch, the only load that picks a default view.
+    api = makeWebApi(null)
+    enterWebMode(api)
+    render(<App />)
+    await waitFor(() => expect(isGridView()).toBe(true), { timeout: 15000 })
+    // The sidebar toggle reports !isSidebarCollapsed, so "false" means collapsed.
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Toggle sidebar' })).toHaveAttribute('aria-pressed', 'false'),
+    )
+  })
+
+  it('leaves desktop web startup on its existing landing with the sidebar open', async () => {
+    // No matchMedia at all → the hook's safe false/false/false desktop posture.
+    api = makeWebApi(null)
+    enterWebMode(api)
+    render(<App />)
+    await waitFor(() => expect(isGridView()).toBe(true), { timeout: 15000 })
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Toggle sidebar' })).toHaveAttribute('aria-pressed', 'true'),
+    )
+  })
+
+  it('toggles the immersive chrome on a single stage tap and back again', async () => {
+    await renderMobileLoupe()
+    expect(document.querySelector('.app-shell-mobile-chrome-hidden')).toBeNull()
+    expect(document.querySelector('.toolbar')).not.toBeNull()
+
+    tapStage()
+    await waitFor(() => expect(document.querySelector('.app-shell-mobile-chrome-hidden')).not.toBeNull())
+    // The chrome stays mounted and fades; the action bar unmounts by contract.
+    expect(document.querySelector('.toolbar')).not.toBeNull()
+    expect(document.querySelector('.mobile-action-bar')).toBeNull()
+
+    tapStage()
+    await waitFor(() => expect(document.querySelector('.app-shell-mobile-chrome-hidden')).toBeNull())
+    await waitFor(() => expect(document.querySelector('.mobile-action-bar')).not.toBeNull())
+  })
+
+  it('restores the chrome when a modal opens over the Loupe', async () => {
+    await renderMobileLoupe()
+    tapStage()
+    await waitFor(() => expect(document.querySelector('.app-shell-mobile-chrome-hidden')).not.toBeNull())
+    fireEvent.keyDown(window, { key: 'F1' })
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument())
+    await waitFor(() => expect(document.querySelector('.app-shell-mobile-chrome-hidden')).toBeNull())
+  })
+
+  it('restores the chrome when switching back to Grid View', async () => {
+    await renderMobileLoupe()
+    tapStage()
+    await waitFor(() => expect(document.querySelector('.app-shell-mobile-chrome-hidden')).not.toBeNull())
+    fireEvent.keyDown(window, { key: 'g' })
+    await waitFor(() => expect(isGridView()).toBe(true))
+    await waitFor(() => expect(document.querySelector('.app-shell-mobile-chrome-hidden')).toBeNull())
+  })
+
+  it('preserves the view, the selection, and the Compare pair across a fold', async () => {
+    const vp = makeViewportController({ isMobile: true, isTouch: true, isPortrait: true })
+    api = makeWebApi('/a/1.jpg')
+    enterWebMode(api)
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'), { timeout: 15000 })
+
+    fireEvent.keyDown(window, { key: 'c' })
+    await waitFor(() => expect(isCompareView()).toBe(true))
+    const pairBefore = paneNames()
+    const positionBefore = panePosition(1)
+    expect(pairBefore).toHaveLength(2)
+
+    // Unfold mid-Compare: the posture flips, nothing else may move.
+    vp.set({ isMobile: false, isTouch: false, isPortrait: false })
+    await waitFor(() => expect(isCompareView()).toBe(true))
+    expect(paneNames()).toEqual(pairBefore)
+    expect(panePosition(1)).toBe(positionBefore)
+  })
+
+  it('syncs the theme-color meta to the active theme title bar color', async () => {
+    // Desktop posture: the standalone theme button lives in the bar (the slim
+    // mobile tier moves it into the More popover instead).
+    api = makeWebApi('/a/1.jpg')
+    enterWebMode(api)
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'), { timeout: 15000 })
+    const metaContent = () =>
+      document.querySelector('meta[name="theme-color"]')?.getAttribute('content') ?? null
+    await waitFor(() => expect(metaContent()).toBe('#111317'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch theme' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Darkroom/ }))
+    await waitFor(() => expect(metaContent()).toBe('#141416'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch theme' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Mid-Gray/ }))
+    await waitFor(() => expect(metaContent()).toBe('#222428'))
+  })
+
+  it('hides the Fullscreen button in web mode when requestFullscreen is unsupported', async () => {
+    await renderMobileLoupe()
+    // happy-dom (like iPhone Safari) exposes no requestFullscreen on <html>.
+    expect(typeof document.documentElement.requestFullscreen).toBe('undefined')
+    expect(screen.queryByRole('button', { name: /fullscreen/i })).toBeNull()
+  })
+
+  it('keeps the Fullscreen button when requestFullscreen exists', async () => {
+    Object.defineProperty(document.documentElement, 'requestFullscreen', {
+      value: vi.fn(),
+      configurable: true,
+      writable: true,
+    })
+    try {
+      await renderMobileLoupe()
+      expect(screen.getByRole('button', { name: /fullscreen/i })).toBeInTheDocument()
+    } finally {
+      delete (document.documentElement as unknown as { requestFullscreen?: unknown }).requestFullscreen
+    }
+  })
+
+  it('renders the six-action bar in mobile Loupe and wires its actions', async () => {
+    api = makeWebApi('/a/1.jpg', {
+      readTagIndex: vi.fn(async () =>
+        makeTagIndex({ '1.jpg': { tags: ['nature'], ext: '.jpg', sizeKb: 2 } }),
+      ),
+    })
+    makeViewportController({ isMobile: true, isTouch: true, isPortrait: true })
+    enterWebMode(api)
+    render(<App />)
+    await waitFor(() => expect(document.querySelector('.mobile-action-bar')).not.toBeNull(), { timeout: 15000 })
+
+    const bar = document.querySelector('.mobile-action-bar') as HTMLElement
+    expect(bar.querySelectorAll('.mobile-action-btn')).toHaveLength(6)
+    // 1.jpg carries a tag → the count dot renders on the Tag button.
+    expect(bar.querySelector('.mobile-action-dot')).not.toBeNull()
+
+    // Info toggles the EXIF panel (a bottom sheet on this viewport).
+    fireEvent.click(within(bar).getByRole('button', { name: 'Toggle photo info' }))
+    await waitFor(() => expect(document.querySelector('.exif-panel')).not.toBeNull())
+    fireEvent.click(within(bar).getByRole('button', { name: 'Toggle photo info' }))
+    await waitFor(() => expect(document.querySelector('.exif-panel')).toBeNull())
+
+    // Compare enters the split stage with both panes seeded.
+    fireEvent.click(within(bar).getByRole('button', { name: 'Compare' }))
+    await waitFor(() => expect(isCompareView()).toBe(true))
+  })
+
+  it('hides Favorite and Tag on the bar under a read-only server', async () => {
+    api = makeWebApi('/a/1.jpg', {
+      getServerConfig: vi.fn(async () => ({
+        version: '2.4.0-web',
+        rootLabel: 'Photos',
+        readOnly: true,
+        capabilities: { browseSubdirs: true, tags: false, rename: false, trash: false, reveal: false, dragOut: false, autoUpdate: false, download: true },
+      })),
+    })
+    makeViewportController({ isMobile: true, isTouch: true, isPortrait: true })
+    enterWebMode(api)
+    render(<App />)
+    await waitFor(() => expect(document.querySelector('.mobile-action-bar')).not.toBeNull(), { timeout: 15000 })
+    const bar = document.querySelector('.mobile-action-bar') as HTMLElement
+    expect(bar.querySelectorAll('.mobile-action-btn')).toHaveLength(4)
+    expect(screen.queryByRole('button', { name: 'Add to favorites' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Edit tags' })).toBeNull()
+    expect(within(bar).getByRole('button', { name: 'Compare' })).toBeInTheDocument()
+    expect(within(bar).getByRole('button', { name: 'Download original' })).toBeInTheDocument()
+  })
+
+  it('opens the Loupe on a single tap in touch Grid View', async () => {
+    makeViewportController({ isMobile: true, isTouch: true })
+    api = makeWebApi(null)
+    enterWebMode(api)
+    render(<App />)
+    await waitFor(() => expect(isGridView()).toBe(true), { timeout: 15000 })
+    await waitForGridTiles(2)
+    fireEvent.click(document.getElementById('grid-tile-1') as HTMLElement)
+    await waitFor(() => expect(isGridView()).toBe(false))
+    await waitFor(() => expect(document.querySelector('.mobile-action-bar')).not.toBeNull())
+  })
+
+  it('toggles Select mode in touch Grid View and shows the batch bar', async () => {
+    makeViewportController({ isMobile: true, isTouch: true })
+    api = makeWebApi(null)
+    enterWebMode(api)
+    render(<App />)
+    await waitFor(() => expect(isGridView()).toBe(true), { timeout: 15000 })
+    await waitForGridTiles(2)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select images' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Done selecting' })).toBeInTheDocument())
+
+    // In Select mode taps toggle selection instead of opening the Loupe.
+    fireEvent.click(document.getElementById('grid-tile-0') as HTMLElement)
+    fireEvent.click(document.getElementById('grid-tile-1') as HTMLElement)
+    await waitFor(() => expect(screen.getByRole('toolbar', { name: 'Batch actions' })).toBeInTheDocument())
+    expect(isGridView()).toBe(true)
+
+    // Done exits the mode and collapses the multi-selection.
+    fireEvent.click(screen.getByRole('button', { name: 'Done selecting' }))
+    await waitFor(() => expect(screen.queryByRole('toolbar', { name: 'Batch actions' })).toBeNull())
+    expect(screen.getByRole('button', { name: 'Select images' })).toBeInTheDocument()
+  })
+})

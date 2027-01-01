@@ -86,90 +86,105 @@ function ExifPanel({
   const hasExifContent = exposurePills.length > 0 || cameraRows.length > 0
 
   return (
-    <aside
-      className="exif-panel"
-      role="complementary"
-      aria-label="Photo information"
-      onPointerDown={(event) => event.stopPropagation()}
-      onDoubleClick={(event) => event.stopPropagation()}
-    >
-      <div className="exif-panel-header">
-        <div className="exif-panel-title">
-          <Info size={14} strokeWidth={1.75} aria-hidden="true" />
-          <span>Photo Info</span>
+    <>
+      {/* Bottom-sheet scrim (docs/MOBILE-SAFARI-DESIGN.md §5.5): the
+          translucent click-outside backdrop under the <= 768px sheet. Hidden
+          above that breakpoint, where the panel stays a side drawer. It stops
+          pointer propagation so scrolling the sheet never pans the photo
+          behind it (§6). */}
+      <div
+        className="exif-scrim"
+        aria-hidden="true"
+        onPointerDown={(event) => event.stopPropagation()}
+        onDoubleClick={(event) => event.stopPropagation()}
+        onClick={onClose}
+      />
+      <aside
+        className="exif-panel"
+        role="complementary"
+        aria-label="Photo information"
+        onPointerDown={(event) => event.stopPropagation()}
+        onDoubleClick={(event) => event.stopPropagation()}
+      >
+        <span className="exif-grabber" aria-hidden="true" />
+        <div className="exif-panel-header">
+          <div className="exif-panel-title">
+            <Info size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span>Photo Info</span>
+          </div>
+          <button
+            type="button"
+            className="modal-close-btn"
+            aria-label="Close photo info"
+            title="Close photo info"
+            onClick={onClose}
+          >
+            <X size={15} strokeWidth={1.75} aria-hidden="true" />
+          </button>
         </div>
-        <button
-          type="button"
-          className="modal-close-btn"
-          aria-label="Close photo info"
-          title="Close photo info"
-          onClick={onClose}
-        >
-          <X size={15} strokeWidth={1.75} aria-hidden="true" />
-        </button>
-      </div>
 
-      <div className="exif-panel-body">
-        {histogram ? <Histogram data={histogram} /> : null}
-        {isLoading ? (
-          <div className="exif-loading" role="status">Reading EXIF…</div>
-        ) : !hasExifContent ? (
-          <div className="exif-empty">No EXIF camera metadata</div>
-        ) : (
-          <>
-            {exposurePills.length > 0 ? (
-              <div className="exif-exposure-grid" aria-label="Exposure settings">
-                {exposurePills.map((pill) => (
-                  <span key={pill.key} className="exif-exposure-pill" title={pill.title}>
-                    {pill.label}
-                  </span>
-                ))}
-              </div>
-            ) : null}
-
-            {cameraRows.length > 0 ? (
-              <section className="exif-section" aria-label="Camera details">
-                <h3 className="exif-section-title">Camera</h3>
-                <dl className="exif-rows">
-                  {cameraRows.map((row) => (
-                    <div key={row.label} className="exif-row">
-                      <dt className="exif-label">{row.label}</dt>
-                      <dd className="exif-value" title={row.value}>{row.value}</dd>
-                    </div>
+        <div className="exif-panel-body">
+          {histogram ? <Histogram data={histogram} /> : null}
+          {isLoading ? (
+            <div className="exif-loading" role="status">Reading EXIF…</div>
+          ) : !hasExifContent ? (
+            <div className="exif-empty">No EXIF camera metadata</div>
+          ) : (
+            <>
+              {exposurePills.length > 0 ? (
+                <div className="exif-exposure-grid" aria-label="Exposure settings">
+                  {exposurePills.map((pill) => (
+                    <span key={pill.key} className="exif-exposure-pill" title={pill.title}>
+                      {pill.label}
+                    </span>
                   ))}
-                </dl>
-              </section>
-            ) : null}
-          </>
-        )}
+                </div>
+              ) : null}
 
-        <section className="exif-section" aria-label="File details">
-          <h3 className="exif-section-title">File</h3>
-          <dl className="exif-rows">
-            <div className="exif-row">
-              <dt className="exif-label">Filename</dt>
-              <dd className="exif-value" title={image.name}>{image.name}</dd>
-            </div>
-            <div className="exif-row">
-              <dt className="exif-label">Dimensions</dt>
-              <dd className="exif-value exif-value-mono">{formatResolution(image)}</dd>
-            </div>
-            <div className="exif-row">
-              <dt className="exif-label">File Size</dt>
-              <dd className="exif-value exif-value-mono">{formatFileSize(image.size)}</dd>
-            </div>
-            <div className="exif-row">
-              <dt className="exif-label">Modified</dt>
-              <dd className="exif-value">{formatDate(image.modifiedTime)}</dd>
-            </div>
-            <div className="exif-row">
-              <dt className="exif-label">Type</dt>
-              <dd className="exif-value exif-value-mono">{image.mimeType}</dd>
-            </div>
-          </dl>
-        </section>
-      </div>
-    </aside>
+              {cameraRows.length > 0 ? (
+                <section className="exif-section" aria-label="Camera details">
+                  <h3 className="exif-section-title">Camera</h3>
+                  <dl className="exif-rows">
+                    {cameraRows.map((row) => (
+                      <div key={row.label} className="exif-row">
+                        <dt className="exif-label">{row.label}</dt>
+                        <dd className="exif-value" title={row.value}>{row.value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </section>
+              ) : null}
+            </>
+          )}
+
+          <section className="exif-section" aria-label="File details">
+            <h3 className="exif-section-title">File</h3>
+            <dl className="exif-rows">
+              <div className="exif-row">
+                <dt className="exif-label">Filename</dt>
+                <dd className="exif-value" title={image.name}>{image.name}</dd>
+              </div>
+              <div className="exif-row">
+                <dt className="exif-label">Dimensions</dt>
+                <dd className="exif-value exif-value-mono">{formatResolution(image)}</dd>
+              </div>
+              <div className="exif-row">
+                <dt className="exif-label">File Size</dt>
+                <dd className="exif-value exif-value-mono">{formatFileSize(image.size)}</dd>
+              </div>
+              <div className="exif-row">
+                <dt className="exif-label">Modified</dt>
+                <dd className="exif-value">{formatDate(image.modifiedTime)}</dd>
+              </div>
+              <div className="exif-row">
+                <dt className="exif-label">Type</dt>
+                <dd className="exif-value exif-value-mono">{image.mimeType}</dd>
+              </div>
+            </dl>
+          </section>
+        </div>
+      </aside>
+    </>
   )
 }
 

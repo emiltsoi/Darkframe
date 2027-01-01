@@ -83,6 +83,14 @@
   --z-notification: 75;
   --z-modal: 100;
 
+  /* Safe-Area Insets (docs/MOBILE-SAFARI-DESIGN.md §2.3). env() resolves to 0
+     wherever there is no notch, Dynamic Island, fold bezel, or Home Indicator,
+     so every consumer below is a no-op on desktop Electron and wide browsers. */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+
   background: var(--color-bg-canvas);
   color: var(--color-text-primary);
 }
@@ -243,6 +251,29 @@ button {
   background: #000000;
 }
 
+/* Immersive chrome hide (docs/MOBILE-SAFARI-DESIGN.md §5.1): a single tap on
+   the photo in touch Loupe fades the whole chrome out — Toolbar, viewer info
+   bar, zoom HUD, mobile action bar, sidebar backdrop — leaving 100% pure photo
+   on the black canvas. Tapping anywhere brings it back. Desktop picture mode
+   keeps its own isPictureMode path and is never touched by this class. */
+.app-shell .toolbar,
+.app-shell .viewer-info-bar,
+.app-shell .viewer-zoom-hud,
+.app-shell .mobile-action-bar,
+.app-shell .sidebar-backdrop {
+  transition: opacity var(--transition-normal), transform var(--transition-normal);
+}
+
+.app-shell-mobile-chrome-hidden .toolbar,
+.app-shell-mobile-chrome-hidden .viewer-info-bar,
+.app-shell-mobile-chrome-hidden .viewer-zoom-hud,
+.app-shell-mobile-chrome-hidden .mobile-action-bar,
+.app-shell-mobile-chrome-hidden .sidebar-backdrop {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(6px);
+}
+
 /* Frameless Titlebar */
 .titlebar {
   display: flex;
@@ -311,7 +342,10 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
   justify-content: space-between;
   gap: var(--spacing-sm);
   min-height: 48px;
-  padding: 6px var(--spacing-md);
+  /* Safe-area aware (§2.3): the Dynamic Island / fold bezel eats the top, the
+     left and right bezels eat the sides. Both resolve to 0 off-notch. */
+  padding: max(6px, var(--safe-top)) max(var(--spacing-md), var(--safe-right)) 6px
+    max(var(--spacing-md), var(--safe-left));
   border-bottom: 1px solid var(--color-border-subtle);
   background: var(--color-bg-chrome);
   flex-shrink: 0;
@@ -835,6 +869,52 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
   min-height: 0;
   border-right: 1px solid var(--color-border-subtle);
   background: var(--color-bg-chrome);
+}
+
+/* Mobile slide-over sidebar (docs/MOBILE-SAFARI-DESIGN.md §5.7): on a folded
+   phone the 300px drawer would swallow the Loupe stage, so an explicitly
+   toggled sidebar becomes a fixed slide-over over a tap-outside backdrop
+   instead of crushing the photo to 30% width. Desktop keeps the in-flow
+   column exactly as before. */
+@media (max-width: 768px) {
+  .sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: min(320px, 82vw);
+    min-width: 0;
+    max-width: 82vw;
+    padding-top: var(--safe-top);
+    padding-bottom: var(--safe-bottom);
+    border-right: 1px solid var(--color-border-default);
+    box-shadow: 18px 0 44px rgba(0, 0, 0, 0.45);
+    z-index: var(--z-modal);
+    animation: sidebar-slide-in 180ms ease-out;
+  }
+
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: var(--color-overlay-backdrop);
+    z-index: calc(var(--z-modal) - 1);
+  }
+}
+
+@keyframes sidebar-slide-in {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+/* The backdrop only exists on the mobile slide-over; App renders it solely
+   while the drawer is open in a mobile Loupe. */
+.sidebar-backdrop {
+  display: none;
 }
 
 .sidebar-header {
@@ -1877,6 +1957,78 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
   }
 }
 
+/* iPhone Duo Compare postures (docs/MOBILE-SAFARI-DESIGN.md §5.4). The split
+   stage is a 1fr 1fr grid by default; the folded cover screen stacks it Top /
+   Bottom, and the unfolded dual canvas / landscape / tablet keeps it
+   side-by-side — with a progressive fold-seam enhancement when the browser
+   reports two horizontal viewport segments. */
+@media (max-width: 768px) and (orientation: portrait) {
+  .compare-split {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1fr 1fr;
+  }
+
+  /* The 1px center divider becomes a horizontal rule between the panes. */
+  .compare-pane:first-child {
+    border-right: 0;
+    border-bottom: 1px solid var(--color-border-subtle);
+  }
+
+  /* Compact bar: 40px touch targets for Sync, Swap, Prev/Next, and Exit —
+     a phone has no ←/→ keys to step the active pane. */
+  .compare-header {
+    height: auto;
+    min-height: 44px;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 4px var(--spacing-sm);
+  }
+
+  .compare-sync-pill,
+  .compare-swap-btn,
+  .compare-done-btn,
+  .compare-step-btn {
+    min-width: 40px;
+    min-height: 40px;
+    height: 40px;
+  }
+
+  /* The touch Prev/Next step group (§5.4) docks into the compact bar. */
+  .compare-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .compare-zoom-btn {
+    width: 40px;
+    height: 40px;
+  }
+
+  .compare-zoom-readout {
+    height: 40px;
+  }
+}
+
+/* Unfolded iPhone Duo / landscape / tablet: side-by-side across the fold. The
+   base .compare-split rule already is 1fr 1fr; this states the posture
+   explicitly so the folded stack above can never leak past 768px portrait. */
+@media (min-width: 769px), (orientation: landscape) and (min-width: 700px) {
+  .compare-split {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+/* Progressive fold-seam alignment: Pane A aligns to the left display segment,
+   Pane B to the right, and the divider sits in the hinge gutter so no control
+   straddles the fold. Silently ignored where the media feature is unknown. */
+@media (horizontal-viewport-segments: 2) {
+  .compare-split {
+    grid-template-columns: env(viewport-segment-width 0 0) 1fr;
+    column-gap: calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0));
+  }
+}
+
 /* Viewer Panel & Stage */
 .viewer-panel {
   position: relative;
@@ -1910,6 +2062,9 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
   left: 0;
   width: 100vw;
   height: 100vh;
+  /* dvh with the vh fallback (§2.3): Safari's dynamic toolbars shrink the
+     visual viewport, and 100vh would leave the stage taller than the screen. */
+  height: 100dvh;
   overflow: hidden;
   padding: 0;
   background: #000000;
@@ -2086,6 +2241,7 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
   height: auto;
   max-width: 100vw;
   max-height: 100vh;
+  max-height: 100dvh;
 }
 
 .viewer-image-fit-width.viewer-image-picture-mode {
@@ -2098,6 +2254,7 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
 .viewer-image-fit-height.viewer-image-picture-mode {
   width: auto;
   height: 100vh;
+  height: 100dvh;
   max-width: none;
   max-height: none;
 }
@@ -2207,6 +2364,23 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
   opacity: 0.28;
 }
 
+/* Narrow portrait phones (§5.2): pinch and pointer-driven double-tap own zoom
+   there, so the floating HUD would only cover the photo. Unfolded iPhone Duo,
+   landscape, and tablet (> 768px) keep it exactly as before. */
+@media (max-width: 768px) and (orientation: portrait) {
+  .viewer-zoom-hud {
+    display: none;
+  }
+}
+
+/* Tappable stage (§5.1): App wires onStageTap only in web + touch Loupe, so
+   this class is the single source of truth for "this stage eats single taps". */
+.viewer-stage-tappable {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 .viewer-zoom-btn {
   display: inline-flex;
   align-items: center;
@@ -2312,6 +2486,69 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
   overflow: hidden;
   z-index: calc(var(--z-sticky) + 5);
   animation: exif-panel-in 160ms ease-out;
+}
+
+/* Bottom sheet (docs/MOBILE-SAFARI-DESIGN.md §5.5): on a folded phone the EXIF
+   + Histogram panel slides up from the bottom instead of crowding the Loupe as
+   a 280px side drawer. Above 768px the drawer above is completely unchanged. */
+@media (max-width: 768px) {
+  .exif-panel {
+    position: fixed;
+    top: auto;
+    right: auto;
+    left: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: 100%;
+    max-height: 62dvh;
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    /* Last row and the close button stay clear of the Home Indicator. */
+    padding-bottom: var(--safe-bottom);
+    animation: exif-sheet-in 200ms ease-out;
+    z-index: var(--z-modal);
+  }
+
+  .exif-grabber {
+    display: block;
+  }
+
+  .exif-scrim {
+    display: block;
+  }
+}
+
+/* Grabber pill and click-outside scrim: both are sheet-only, so the side
+   drawer never shows them. */
+.exif-grabber {
+  display: none;
+  flex-shrink: 0;
+  width: 36px;
+  height: 4px;
+  margin: 6px auto 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-border-strong);
+}
+
+.exif-scrim {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: var(--color-overlay-backdrop);
+  z-index: calc(var(--z-modal) - 1);
+}
+
+@keyframes exif-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .exif-panel-header {
@@ -2587,6 +2824,82 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
 
 .viewer-info-bar-hidden {
   display: none;
+}
+
+/* Mobile Loupe info bar (§5.2): filename + position + tag pills only. The
+   resolution/size/date meta row and the duplicate action icons are not rendered
+   at all when compactInfoBar is set — they live in the MobileActionBar. */
+.viewer-info-bar-compact {
+  height: 30px;
+  gap: var(--spacing-sm);
+}
+
+/* Mobile Loupe bottom culling bar (§5.2): a flex row docked at the bottom of
+   the viewer panel, clear of the Home Indicator by --safe-bottom. Six 44×44
+   thumb targets, centered. */
+.mobile-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  flex-shrink: 0;
+  padding: 4px 8px max(8px, var(--safe-bottom));
+  border-top: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-chrome);
+}
+
+.mobile-action-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: var(--color-text-secondary);
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.mobile-action-btn:hover:not(:disabled) {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.mobile-action-btn:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.mobile-action-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.mobile-action-btn-active {
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+/* Filled warm amber when starred (§5.2) — the same token the grid and sidebar
+   favorite badges use, so the star reads identically across every surface. */
+.mobile-action-btn-favorite {
+  color: var(--color-favorite);
+  background: var(--color-favorite-soft);
+}
+
+/* Small count dot on the Tag button when the image carries tags. */
+.mobile-action-dot {
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  border: 1px solid var(--color-bg-chrome);
 }
 
 .viewer-info-pos {
@@ -3258,6 +3571,7 @@ button.tag-editor-chip-label {
 .help-dialog {
   width: min(680px, calc(100% - 16px));
   max-height: calc(100vh - 48px);
+  max-height: calc(100dvh - 48px);
   overflow-y: auto;
   border-radius: var(--radius-xl);
   border: 1px solid var(--color-border-default);
@@ -4431,7 +4745,8 @@ button.tag-editor-chip-label {
 .batch-bar {
   position: fixed;
   left: 16px;
-  bottom: 16px;
+  /* Clear of the Home Indicator on a notched phone (§2.3). */
+  bottom: max(16px, var(--safe-bottom));
   z-index: var(--z-notification);
   display: inline-flex;
   align-items: center;
@@ -4546,7 +4861,9 @@ button.tag-editor-chip-label {
 .notification-stack {
   position: fixed;
   left: 50%;
-  bottom: 16px;
+  /* Same safe-area floor as the batch bar so a toast never sits under the
+     Home Indicator while the action bar is docked above it. */
+  bottom: max(16px, var(--safe-bottom));
   transform: translateX(-50%);
   display: flex;
   flex-direction: column-reverse;
@@ -4968,4 +5285,156 @@ button.tag-editor-chip-label {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+/* ==========================================================================
+   Touch & Safari polish (docs/MOBILE-SAFARI-DESIGN.md §5.3 / §5.6 / §5.8)
+   ========================================================================== */
+
+/* Slim mobile toolbar tier (§5.3): one row, no Zoom % input, no Fit dropdown,
+   no Thumbnail-size dropdown — Fit & Sort live in the More popover instead.
+   The .toolbar-slim class comes from the same matchMedia query the JS branch
+   uses, so the markup and the layout can never disagree. */
+@media (max-width: 768px) {
+  .toolbar {
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+
+  .toolbar-slim .toolbar-controls,
+  .toolbar-slim .toolbar-separator {
+    display: none;
+  }
+
+  .toolbar-path-bar {
+    min-width: 0;
+    flex: 1 1 auto;
+    height: 34px;
+  }
+
+  .toolbar-breadcrumb {
+    max-width: none;
+  }
+
+  /* Only Browse survives in the path actions on a phone. */
+  .toolbar-path-actions .toolbar-path-btn:not(.toolbar-path-btn-browse) {
+    display: none;
+  }
+
+  .toolbar-actions {
+    gap: 2px;
+  }
+
+  /* Mobile grid density (§5.6): the JS picks 3-up / 2-up / 1-up columns from
+     the mobile table; this guarantees zero horizontal overflow. */
+  .grid-scroll {
+    overflow-x: hidden;
+  }
+}
+
+/* More-popover sections introduced by the slim tier (§5.3). */
+.toolbar-more-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 0;
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.toolbar-more-label {
+  padding: 2px 8px;
+  color: var(--color-text-muted);
+  font-size: 10px;
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.toolbar-more-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+}
+
+/* Grid header Select / Done toggle (§5.6). */
+.grid-select-btn {
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.grid-select-btn:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.grid-select-btn:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.grid-select-btn-active {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent-border);
+  color: var(--color-accent);
+}
+
+/* Coarse-pointer polish (§5.8): 16px inputs block Safari's focus auto-zoom,
+   the stages and tiles stop offering the iOS callout / text selection, and
+   every interactive control in the chrome gets a 40px tap target. */
+@media (pointer: coarse) {
+  .web-auth-input,
+  .grid-search-input,
+  .sidebar-search-input,
+  .tag-editor-input,
+  .tag-filter-search,
+  .toolbar-path-input,
+  .path-input,
+  select {
+    font-size: 16px;
+  }
+
+  .viewer-stage,
+  .compare-pane-stage,
+  .grid-tile {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .toolbar button,
+  .mobile-action-bar button,
+  .compare-header button,
+  .folder-browser-item,
+  .modal-close-btn {
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  .compare-step-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border: 1px solid var(--color-border-default);
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-surface);
+    color: var(--color-text-secondary);
+  }
+
+  .grid-select-btn {
+    min-width: 40px;
+    min-height: 40px;
+    height: 40px;
+  }
 }

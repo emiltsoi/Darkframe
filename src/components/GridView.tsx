@@ -59,6 +59,18 @@ interface GridViewProps {
   /** Favorited image NAMES (fileName), one badge per matching tile
    *  (docs/FAVORITES-DESIGN.md §5). Empty by default. */
   favoriteNames?: Set<string>
+  /** Coarse primary pointer (docs/MOBILE-SAFARI-DESIGN.md §5.6): single-tap
+   *  opens the Loupe instead of only selecting. */
+  isTouch?: boolean
+  /** Narrow phone viewport (<= 768px): the mobile density table and the
+   *  3-up / 2-up / 1-up columns instead of the desktop geometry. */
+  isMobile?: boolean
+  /** Read-only server: the Select toggle is hidden (§6). */
+  readOnly?: boolean
+  /** Touch multi-select mode is active: taps toggle selectedPaths instead of
+   *  opening the Loupe. */
+  isTouchSelectMode?: boolean
+  onToggleTouchSelectMode?: () => void
 }
 
 const DENSITY_LABELS: Record<GridDensity, string> = {
@@ -77,6 +89,19 @@ const DENSITY_SHORT: Record<GridDensity, string> = {
 // every memoized GridTile.
 const EMPTY_FAVORITE_NAMES: Set<string> = new Set()
 
+/**
+ * Mobile density table (docs/MOBILE-SAFARI-DESIGN.md §5.6): the same three
+ * densities re-targeted at a ~380px folded cover screen so the contact sheet
+ * reads 3-up (small ~112px) / 2-up (medium ~165px) / 1–2-up (large) with zero
+ * horizontal overflow. The desktop table in utils/grid.ts stays untouched —
+ * this one only applies while `isMobile`.
+ */
+const MOBILE_DENSITY_METRICS: Record<GridDensity, { minTile: number; thumbHeight: number }> = {
+  small: { minTile: 112, thumbHeight: 84 },
+  medium: { minTile: 165, thumbHeight: 124 },
+  large: { minTile: 240, thumbHeight: 180 },
+}
+
 interface GridTileProps {
   image: ImageItem
   index: number
@@ -89,6 +114,8 @@ interface GridTileProps {
   onContextMenu: (image: ImageItem, event: ReactMouseEvent) => void
   onDragStart: (image: ImageItem) => void
   isFavorite: boolean
+  isTouch: boolean
+  isTouchSelectMode: boolean
 }
 
 const GridTile = memo(function GridTile({
@@ -103,6 +130,8 @@ const GridTile = memo(function GridTile({
   onContextMenu,
   onDragStart,
   isFavorite,
+  isTouch,
+  isTouchSelectMode,
 }: GridTileProps) {
   const tagEntry = getTagEntry(tagIndex?.images, image.name)
   const tags = tagEntry?.tags ?? []
@@ -119,7 +148,21 @@ const GridTile = memo(function GridTile({
       aria-selected={isSelected}
       tabIndex={-1}
       title={image.name}
-      onClick={(event) => onSelect(index, { ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey })}
+      onClick={(event) => {
+        // Touch (§5.6): a single tap opens the Loupe — double-tapping a
+        // thumbnail on a phone is awkward and slow. In Select mode the same
+        // tap toggles membership instead, routed through the existing
+        // ctrl-click toggle path so the anchor/range rules stay shared.
+        if (isTouch && !isTouchSelectMode) {
+          onOpen(index)
+          return
+        }
+        onSelect(index, {
+          ctrlKey: isTouchSelectMode ? true : event.ctrlKey,
+          metaKey: event.metaKey,
+          shiftKey: event.shiftKey,
+        })
+      }}
       onDoubleClick={() => onOpen(index)}
       onContextMenu={(event) => onContextMenu(image, event)}
       draggable
@@ -188,6 +231,11 @@ function GridView({
   totalImageCount,
   hasActiveFilters = false,
   favoriteNames = EMPTY_FAVORITE_NAMES,
+  isTouch = false,
+  isMobile = false,
+  readOnly = false,
+  isTouchSelectMode = false,
+  onToggleTouchSelectMode,
 }: GridViewProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const [containerWidth, setContainerWidth] = useState(0)
@@ -200,8 +248,18 @@ function GridView({
   const disruptContent = isLoading && contentStale
 
   const metrics = useMemo(
-    () => computeGridMetrics(containerWidth, density, images.length),
-    [containerWidth, density, images.length],
+    () => {
+      if (!isMobile) {
+        return computeGridMetrics(containerWidth, density, images.length)
+      }
+      const { minTile, thumbHeight } = MOBILE_DENSITY_METRICS[density]
+      const columns = Math.max(1, Math.floor((containerWidth + GRID_GAP) / (minTile + GRID_GAP)))
+      const rowHeight = thumbHeight + TILE_TEXT_HEIGHT
+      const rowStep = rowHeight + GRID_GAP
+      const rowCount = images.length > 0 ? Math.ceil(images.length / columns) : 0
+      return { columns, rowHeight, rowStep, rowCount }
+    },
+    [containerWidth, density, images.length, isMobile],
   )
   const { columns, rowHeight, rowStep, rowCount } = metrics
   const thumbHeight = rowHeight - TILE_TEXT_HEIGHT
@@ -395,6 +453,18 @@ function GridView({
               </button>
             ))}
           </div>
+          {isTouch && !readOnly && onToggleTouchSelectMode ? (
+            <button
+              type="button"
+              className={`grid-select-btn${isTouchSelectMode ? ' grid-select-btn-active' : ''}`}
+              aria-pressed={isTouchSelectMode}
+              aria-label={isTouchSelectMode ? 'Done selecting' : 'Select images'}
+              title={isTouchSelectMode ? 'Done (exit multi-select)' : 'Select images'}
+              onClick={onToggleTouchSelectMode}
+            >
+              {isTouchSelectMode ? 'Done' : 'Select'}
+            </button>
+          ) : null}
         </div>
       </div>
       {showSkeleton ? (
@@ -470,6 +540,8 @@ function GridView({
                     isFavorite={favoriteNames.has(image.name)}
                     onContextMenu={onItemContextMenu}
                     onDragStart={onItemDragStart}
+                    isTouch={isTouch}
+                    isTouchSelectMode={isTouchSelectMode}
                   />
                 )
               })}
