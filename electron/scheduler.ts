@@ -19,6 +19,10 @@ export const TIER_INTERACTIVE = 0
 export const TIER_VISIBLE = 1
 export const TIER_BACKGROUND = 2
 
+// The closed set of scheduler priorities — a union of the tier constants, not
+// a loose number, so call sites cannot pass an accidental tier.
+export type SchedulerTier = typeof TIER_INTERACTIVE | typeof TIER_VISIBLE | typeof TIER_BACKGROUND
+
 const DEFAULT_CONCURRENCY = 6
 
 class FifoQueue<T> {
@@ -79,7 +83,7 @@ export function createScheduler(concurrency = DEFAULT_CONCURRENCY) {
     }
   }
 
-  return function schedule<T>(tier: number, run: () => Promise<T>): Promise<T> {
+  return function schedule<T>(tier: SchedulerTier, run: () => Promise<T>): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const task = { run, resolve, reject } as Task<unknown>
       // Interactive tasks start immediately regardless of lane occupancy: they

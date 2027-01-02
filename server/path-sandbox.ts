@@ -32,8 +32,6 @@ export interface ToRealOptions {
 }
 
 export interface PathSandbox {
-  /** The realpath'd root every virtual path maps under. */
-  readonly realRoot: string
   /** Virtual POSIX path → real filesystem path. Throws SandboxError. */
   toReal(virtualPath: string, options?: ToRealOptions): Promise<string>
   /** Real filesystem path → virtual POSIX path. Never leaks the host root. */
@@ -218,5 +216,5 @@ export function createPathSandbox(realRoot: string): PathSandbox {
     return realPath === root || realPath.startsWith(rootWithSep)
   }
 
-  return { realRoot: root, toReal, realToVirtual, contains, invalidateDir }
+  return { toReal, realToVirtual, contains, invalidateDir }
 }

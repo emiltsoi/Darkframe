@@ -1,8 +1,8 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, protocol, shell } from 'electron'
-import { promises as fs, readFileSync, statSync, existsSync, writeFileSync } from 'node:fs'
+import { readFileSync, statSync, existsSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { DirectoryLoadResult, TagIndex } from './types.js'
+import type { DirectoryLoadResult } from './types.js'
 import { IMAGE_PICKER_EXTENSIONS, findImageFileInArgs, isImageFile } from './file-types.js'
 import { loadImageDimensions, loadMetadata, scanDirectory } from './scan.js'
 import { cleanupThumbnailCache, getSharp, getThumbnailJpeg, readThumbnailByIdentity, getThumbnailCacheDir, getThumbnailCacheKey, type FileIdentity } from './thumbnail-cache.js'
@@ -15,9 +15,9 @@ import { installApplicationMenu } from './menu.js'
 import { createAppUpdater, getUpdateCapability } from './updater.js'
 import { createScheduler } from './scheduler.js'
 import { createDirectoryWatcher } from './watcher.js'
-import { createPbimgHandler, createPbthumbHandler, createPbprevHandler } from './protocols.js'
-import { renameTagEntryInIndex, updateTagsInIndex, type TagUpdateOptions } from './tags-write.js'
-import { writeFileAtomic } from './fs-utils.js'
+import { createPbimgHandler, createPbthumbHandler, createPbprevHandler, type ProtocolDeps } from './protocols.js'
+import { renameTagEntryInIndex } from './tags-write.js'
+import { createTagStore, normalizeTagList } from './tags-store.js'
 import { renameImageFile, trashImageFile } from './file-ops.js'
 
 // Shared cache runtime — configure BEFORE any cache or protocol call so the
@@ -94,70 +94,17 @@ const menuUpdateHooks = {
   },
 }
 
-// Per-directory serialized _tags.json queue: every read-modify-write for the
-// same folder chains onto the previous one, so rapid chip clicks — and rename
-// migrations racing a tag write — can never interleave and clobber each other.
-const tagWriteQueues = new Map<string, Promise<unknown>>()
-
-function enqueueTagWrite<T>(directoryPath: string, task: () => Promise<T>): Promise<T> {
-  const key = path.resolve(directoryPath)
-  const previous = tagWriteQueues.get(key) ?? Promise.resolve()
-  // A failed predecessor must not deadlock the folder: the task runs either way.
-  const current = previous.then(task, task)
-  tagWriteQueues.set(key, current)
-  // Drop the queue tail once this task is still the latest, so the map doesn't
-  // grow without bound across a long session.
-  void current
-    .finally(() => {
-      if (tagWriteQueues.get(key) === current) {
-        tagWriteQueues.delete(key)
-      }
-    })
-    .catch(() => {})
-  return current
-}
-
-type TagUpdateResult = { ok: true; index: TagIndex } | { ok: false; message: string }
-
-// The single read-modify-write path for _tags.json: a fresh index ONLY on
-// ENOENT, any other read/parse error aborts with a message, and the write is
-// preceded by watcher suppression so the save doesn't reload the folder.
-async function updateTagsForDirectory(directoryPath: string, options: TagUpdateOptions): Promise<TagUpdateResult> {
-  return enqueueTagWrite(directoryPath, async () => {
-    const tagsPath = path.join(directoryPath, '_tags.json')
-    let existing: unknown = null
-    try {
-      existing = JSON.parse(await fs.readFile(tagsPath, 'utf-8'))
-    } catch (error) {
-      // Only a missing file means "start fresh". A locked share, an EBUSY, or
-      // corrupt JSON must abort rather than silently replace the user's tags.
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        console.error('Failed to read tags index:', error)
-        return { ok: false, message: error instanceof Error ? error.message : 'Could not read the tags index.' }
-      }
-    }
-    try {
-      const index = updateTagsInIndex(existing, options)
-      // The write itself (and its .tmp file) fires fs.watch; suppress the
-      // self-triggered reload so the renderer keeps its in-memory index.
-      directoryWatcher.suppressFor(800)
-      await writeFileAtomic(tagsPath, JSON.stringify(index, null, 2))
-      return { ok: true, index }
-    } catch (error) {
-      console.error('Failed to write tags index:', error)
-      return { ok: false, message: error instanceof Error ? error.message : 'Could not write the tags index.' }
-    }
-  })
-}
-
-function normalizeTagList(value: unknown): string[] {
-  if (!Array.isArray(value)) {
-    return []
-  }
-  return value
-    .filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0)
-    .map((tag) => tag.trim())
-}
+// The single _tags.json store, shared with the headless web server: every
+// read-modify-write for the same folder chains onto the previous one, so
+// rapid chip clicks — and rename migrations racing a tag write — can never
+// interleave and clobber each other. Each self-write is preceded by the
+// store's fixed watcher-suppression window so the save doesn't reload the
+// folder.
+const tagStore = createTagStore({
+  suppress: (_dir, ms) => {
+    directoryWatcher.suppressFor(ms)
+  },
+})
 
 // Custom schemes that stream image bytes straight from disk — avoids base64
 // data URLs and per-image IPC roundtrips. Registered before app ready.
@@ -171,6 +118,10 @@ protocol.registerSchemesAsPrivileged([
 // All heavy decode work funnels through one priority-aware scheduler so the
 // image the user is looking at never waits behind background thumbnail churn.
 const scheduleDecode = createScheduler()
+// ProtocolDeps and WarmerDeps type the tier as a plain number (they are
+// shared with the headless server build); the scheduler's narrower
+// SchedulerTier parameter crosses that boundary through this one bridge.
+const scheduleDecodeForDeps = scheduleDecode as ProtocolDeps['scheduleDecode']
 
 // Window-level guards and process-level safety nets. The renderer is a local
 // image viewer: nothing it contains may open a new window or navigate the
@@ -558,31 +509,11 @@ if (!gotTheLock) {
         // successful rename and reads _tags.json, so the migrated entry must
         // be on disk before the handler returns. The catch keeps a sync
         // failure from ever turning a succeeded rename into a failed one.
-        await enqueueTagWrite(directory, async () => {
-          try {
-            const tagsPath = path.join(directory, '_tags.json')
-            let existing: unknown = null
-            try {
-              existing = JSON.parse(await fs.readFile(tagsPath, 'utf-8'))
-            } catch (error) {
-              if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-                console.warn('Tag sync: failed to read tags index after rename:', error)
-              }
-              // ENOENT: the folder has no tags yet — nothing to migrate.
-              return
-            }
-            const index = renameTagEntryInIndex(existing, oldName, newName)
-            if (index === null) {
-              return
-            }
-            directoryWatcher.suppressFor(800)
-            await writeFileAtomic(tagsPath, JSON.stringify(index, null, 2))
-          } catch (error) {
+        await tagStore
+          .mutateTagIndex(directory, (index) => renameTagEntryInIndex(index, oldName, newName))
+          .catch((error) => {
             console.warn('Tag sync failed after rename:', error)
-          }
-        }).catch((error) => {
-          console.warn('Tag sync failed after rename:', error)
-        })
+          })
       }
       return result
     })
@@ -638,7 +569,7 @@ if (!gotTheLock) {
       installApplicationMenu(() => mainWindow, validFolders, menuUpdateHooks)
     })
 
-    const previewWarmer = createPreviewWarmer({ hasPreviewByIdentity, scheduleDecode, getPreviewJpeg })
+    const previewWarmer = createPreviewWarmer({ hasPreviewByIdentity, scheduleDecode: scheduleDecodeForDeps, getPreviewJpeg })
     ipcMain.handle('previews:warm', (_event, items: unknown) => {
       if (!Array.isArray(items)) {
         return
@@ -685,7 +616,7 @@ if (!gotTheLock) {
     const protocolDeps = {
       isImageFile,
       fetchOriginalFile: (filePath: string) => net.fetch(pathToFileURL(filePath).href),
-      scheduleDecode,
+      scheduleDecode: scheduleDecodeForDeps,
       // Thread the URL's scan identity into miss generation so the generators
       // skip their stat roundtrip; loadSharp stays at its default here.
       getThumbnailJpeg: (filePath: string, identity?: FileIdentity) => getThumbnailJpeg(filePath, getSharp, identity),
@@ -697,41 +628,11 @@ if (!gotTheLock) {
     protocol.handle('pbthumb', createPbthumbHandler(protocolDeps))
     protocol.handle('pbprev', createPbprevHandler(protocolDeps))
 
-    ipcMain.handle('tags:read-index', async (_event, directoryPath: string) => {
+    ipcMain.handle('tags:read-index', async (_event, directoryPath: unknown) => {
       if (typeof directoryPath !== 'string') {
         return null
       }
-      const tagsPath = path.join(directoryPath, '_tags.json')
-      try {
-        const content = await fs.readFile(tagsPath, 'utf-8')
-        const parsed = JSON.parse(content) as unknown
-        if (!isTagIndex(parsed)) {
-          console.error('Tag index has an unexpected shape; ignoring:', tagsPath)
-          return null
-        }
-        return parsed
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-          console.error('Failed to read tags index:', error)
-        }
-        return null
-      }
-    })
-
-    // Batch tagging writes through the same _tags.json the scanner reads:
-    // keys are extension-less filenames, matching the renderer's lookup.
-    // Still returns a bare boolean for the existing preload addTags contract.
-    ipcMain.handle('tags:add', async (_event, directoryPath: unknown, names: unknown, tags: unknown) => {
-      if (typeof directoryPath !== 'string' || !Array.isArray(names) || !Array.isArray(tags)) {
-        return false
-      }
-      const validNames = names.filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
-      const validTags = normalizeTagList(tags)
-      if (validNames.length === 0 || validTags.length === 0) {
-        return false
-      }
-      const result = await updateTagsForDirectory(directoryPath, { names: validNames, add: validTags })
-      return result.ok
+      return tagStore.readTagIndex(directoryPath)
     })
 
     // The unified update path: add and remove in one round trip, returning the
@@ -748,7 +649,7 @@ if (!gotTheLock) {
       if (validNames.length === 0) {
         return { ok: false as const, message: 'No images to update.' }
       }
-      return updateTagsForDirectory(directoryPath, {
+      return tagStore.updateTags(directoryPath, {
         names: validNames,
         add: normalizeTagList(add),
         remove: normalizeTagList(remove),
@@ -795,30 +696,6 @@ app.on('window-all-closed', () => {
     app.quit()
   }
 })
-
-function isTagIndex(value: unknown): value is TagIndex {
-  if (typeof value !== 'object' || value === null) {
-    return false
-  }
-  const candidate = value as { images?: unknown; curatedTags?: unknown }
-  if (typeof candidate.images !== 'object' || candidate.images === null) {
-    return false
-  }
-  for (const entry of Object.values(candidate.images as Record<string, unknown>)) {
-    if (typeof entry !== 'object' || entry === null || !Array.isArray((entry as { tags?: unknown }).tags)) {
-      return false
-    }
-    // Old files simply lack favorite; corrupt non-boolean values are rejected.
-    const favorite = (entry as { favorite?: unknown }).favorite
-    if (favorite !== undefined && typeof favorite !== 'boolean') {
-      return false
-    }
-  }
-  if (candidate.curatedTags !== undefined && !Array.isArray(candidate.curatedTags)) {
-    return false
-  }
-  return true
-}
 
 // The debounced cache flush is unref'd by design, so quit would otherwise
 // discard everything written in the last couple of seconds. Intercept quit

@@ -22,7 +22,7 @@ import type { DirectoryLoadResult, TagIndex } from '../electron/types.js'
 import { createPathSandbox, isSystemOrHiddenSegment, SandboxError, type PathSandbox } from './path-sandbox.js'
 import { createIpAllowlist, createTokenAuth, isCsrfSafe, type IpAllowlist, type TokenAuth } from './security.js'
 import { createWatcherHub, type WatcherHub } from './watcher-hub.js'
-import { createTagQueue, type TagQueue, type TagUpdateResult } from './tag-queue.js'
+import { createTagStore, normalizeTagList, type TagStore, type TagUpdateResult } from '../electron/tags-store.js'
 
 // The headless HTTP server: a pure createDarkframeServer(options) factory over
 // node:http, reusing the exact shared core the Electron app uses (scan, exif,
@@ -229,11 +229,15 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
   const allowlist: IpAllowlist = createIpAllowlist(options.allowCidr)
   const auth: TokenAuth = createTokenAuth(options.token)
   const watcherHub: WatcherHub = options.watcherHub ?? createWatcherHub()
-  const tagQueue: TagQueue = createTagQueue({
-    suppress: (realDir, durationMs) => watcherHub.suppressFor(realDir, durationMs),
+  const tagStore: TagStore = createTagStore({
+    suppress: (realDir, ms) => watcherHub.suppressFor(realDir, ms),
   })
 
   const scheduleDecode = createScheduler(concurrency)
+  // ProtocolDeps and WarmerDeps type the tier as a plain number (shared with
+  // the Electron build); the scheduler's narrower SchedulerTier parameter
+  // crosses that boundary through this one bridge.
+  const scheduleDecodeForDeps = scheduleDecode as ProtocolDeps['scheduleDecode']
 
   async function fetchOriginalFile(filePath: string, preStats?: fs.Stats): Promise<Response> {
     // preStats lets the caller that already stat'd the file (the 304 check in
@@ -252,7 +256,7 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
   const protocolDeps: ProtocolDeps = {
     isImageFile,
     fetchOriginalFile,
-    scheduleDecode,
+    scheduleDecode: scheduleDecodeForDeps,
     getThumbnailJpeg: (filePath) => getThumbnailJpeg(filePath),
     getPreviewJpeg: (filePath) => getPreviewJpeg(filePath),
     readThumbnailByIdentity,
@@ -263,7 +267,7 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
   const pbprevHandler = createPbprevHandler(protocolDeps)
   const warmer = createPreviewWarmer({
     hasPreviewByIdentity,
-    scheduleDecode,
+    scheduleDecode: scheduleDecodeForDeps,
     getPreviewJpeg: (filePath) => getPreviewJpeg(filePath),
   })
 
@@ -506,7 +510,7 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
   async function handleTags(res: http.ServerResponse, url: URL): Promise<void> {
     const virtualDir = url.searchParams.get('dir') ?? '/'
     const realDir = await sandbox.toReal(virtualDir)
-    const index: TagIndex | null = await tagQueue.readTagIndex(realDir)
+    const index: TagIndex | null = await tagStore.readTagIndex(realDir)
     sendJson(res, 200, index)
   }
 
@@ -536,17 +540,8 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
     const add = normalizeTagList(body.add)
     const remove = normalizeTagList(body.remove)
     const favorite = typeof body.favorite === 'boolean' ? body.favorite : undefined
-    const result: TagUpdateResult = await tagQueue.updateTags(realDir, { names, add, remove, favorite })
+    const result: TagUpdateResult = await tagStore.updateTags(realDir, { names, add, remove, favorite })
     sendJson(res, result.ok ? 200 : 500, result)
-  }
-
-  function normalizeTagList(value: unknown): string[] {
-    if (!Array.isArray(value)) {
-      return []
-    }
-    return value
-      .filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0)
-      .map((tag) => tag.trim())
   }
 
   async function handleExif(res: http.ServerResponse, url: URL): Promise<void> {

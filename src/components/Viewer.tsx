@@ -19,6 +19,7 @@ import {
   Tag,
 } from 'lucide-react'
 import { formatFileSize, formatResolution, formatDate } from '../utils/format'
+import { getFolderName } from '../utils/path'
 import { getRenderedImageSize } from '../utils/zoom'
 import { getEffectiveDimensions, type RotationDegrees } from '../utils/rotation'
 import { isSamePreviewMetadataHydration } from '../utils/display'
@@ -103,14 +104,6 @@ interface ViewerProps {
    * duplicate desktop action icons belong to the MobileActionBar instead.
    */
   compactInfoBar?: boolean
-}
-
-function getFolderName(dirPath: string): string {
-  const trimmed = dirPath.replace(/[\\/]+$/, '')
-  if (!trimmed) return dirPath
-  const normalized = trimmed.replace(/\\/g, '/')
-  const lastSlash = normalized.lastIndexOf('/')
-  return lastSlash >= 0 ? normalized.slice(lastSlash + 1) : normalized
 }
 
 function getViewerClassName(fitMode: FitMode) {

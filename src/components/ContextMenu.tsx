@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useDismissablePopover } from '../hooks/useDismissablePopover'
 
 export type ContextMenuItem =
   | { type: 'separator' }
@@ -36,12 +37,7 @@ function clampPosition(x: number, y: number, width: number, height: number) {
 
 export default function ContextMenu({ isOpen, x, y, items, onClose }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
-  const onCloseRef = useRef(onClose)
   const [position, setPosition] = useState(() => clampPosition(x, y, FALLBACK_WIDTH, FALLBACK_HEIGHT))
-
-  useEffect(() => {
-    onCloseRef.current = onClose
-  })
 
   // Keyboard entry point: the first enabled item takes focus on open so
   // arrows and Enter work immediately.
@@ -60,41 +56,14 @@ export default function ContextMenu({ isOpen, x, y, items, onClose }: ContextMen
     setPosition((prev) => (prev.left === next.left && prev.top === next.top ? prev : next))
   }, [isOpen, x, y, items])
 
-  useEffect(() => {
-    if (!isOpen) return
-
-    const handlePointerOutside = (event: MouseEvent | PointerEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
-        onCloseRef.current()
-      }
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        onCloseRef.current()
-      }
-    }
-
-    const handleWindowClose = () => {
-      onCloseRef.current()
-    }
-
-    document.addEventListener('mousedown', handlePointerOutside)
-    document.addEventListener('pointerdown', handlePointerOutside)
-    document.addEventListener('keydown', handleKeyDown)
-    window.addEventListener('blur', handleWindowClose)
-    window.addEventListener('resize', handleWindowClose)
-
-    return () => {
-      document.removeEventListener('mousedown', handlePointerOutside)
-      document.removeEventListener('pointerdown', handlePointerOutside)
-      document.removeEventListener('keydown', handleKeyDown)
-      window.removeEventListener('blur', handleWindowClose)
-      window.removeEventListener('resize', handleWindowClose)
-    }
-  }, [isOpen])
+  // Outside mousedown/pointerdown and Escape close the menu; window blur and
+  // resize close it too so a menu never survives a window-level focus change.
+  useDismissablePopover({
+    isOpen,
+    containerRef: menuRef,
+    onDismiss: onClose,
+    closeOnWindowBlurResize: true,
+  })
 
   if (!isOpen) {
     return null

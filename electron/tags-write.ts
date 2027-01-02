@@ -195,7 +195,10 @@ function recomputeCuratedTags(
   return curated
 }
 
-function isTagIndexShape(value: unknown): value is TagIndex {
+// The single canonical _tags.json shape guard, shared by the store's read and
+// mutation paths: the strictest variant — it also rejects arrays, which the
+// historical per-copy guards silently accepted.
+export function isTagIndexShape(value: unknown): value is TagIndex {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false
   }

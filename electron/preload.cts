@@ -21,8 +21,6 @@ const api = {
   getVersion: () => ipcRenderer.invoke('app:get-version') as Promise<string>,
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   readTagIndex: (directoryPath: string) => ipcRenderer.invoke('tags:read-index', directoryPath) as Promise<TagIndex | null>,
-  addTags: (directoryPath: string, names: string[], tags: string[]) =>
-    ipcRenderer.invoke('tags:add', directoryPath, names, tags) as Promise<boolean>,
   updateTags: (directoryPath: string, payload: { names: string[]; add?: string[]; remove?: string[]; favorite?: boolean }) =>
     ipcRenderer.invoke('tags:update', directoryPath, payload) as Promise<{ ok: true; index: TagIndex } | { ok: false; message: string }>,
   readExif: (filePath: string) => ipcRenderer.invoke('file:read-exif', filePath) as Promise<ExifMetadata | null>,

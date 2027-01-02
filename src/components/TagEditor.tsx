@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboa
 import { X } from 'lucide-react'
 import type { TagIndex } from '../types'
 import { getTagEntry } from '../utils/tags'
+import { useDismissablePopover } from '../hooks/useDismissablePopover'
 
 export interface TagEditorUpdatePayload {
   names: string[]
@@ -167,29 +168,13 @@ export function TagEditor({ targetNames, title, tagIndex, isPictureMode, onUpdat
 
   // Outside mousedown/pointerdown closes the bar (same pattern as the
   // toolbar popovers). Escape is also caught at document level so it works
-  // even when focus sits on a chip button rather than the input.
-  useEffect(() => {
-    const handlePointerOutside = (event: MouseEvent | PointerEvent) => {
-      if (barRef.current && !barRef.current.contains(event.target as Node)) {
-        close()
-      }
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        close()
-      }
-    }
-    document.addEventListener('mousedown', handlePointerOutside)
-    document.addEventListener('pointerdown', handlePointerOutside)
-    document.addEventListener('keydown', handleKeyDown)
-    return () => {
-      document.removeEventListener('mousedown', handlePointerOutside)
-      document.removeEventListener('pointerdown', handlePointerOutside)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [])
+  // even when focus sits on a chip button rather than the input. The bar is
+  // mounted only while open, so isOpen is always true here.
+  useDismissablePopover({
+    isOpen: true,
+    containerRef: barRef,
+    onDismiss: close,
+  })
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Escape') {

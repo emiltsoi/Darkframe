@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { getParentDirectory } from '../../src/utils/path'
+import { getParentDirectory, getFolderName } from '../../src/utils/path'
 
 // These tests import the real module. (They previously copied the
 // implementation into the test file — with an extra guard the real module
@@ -39,5 +39,41 @@ describe('getParentDirectory', () => {
 
   it('returns the original path when there is no separator', () => {
     expect(getParentDirectory('image.jpg')).toBe('image.jpg')
+  })
+})
+
+// getFolderName was a byte-identical private copy in Toolbar.tsx and
+// Viewer.tsx; both now import the shared implementation below.
+describe('getFolderName', () => {
+  it('returns the last segment of a Windows path', () => {
+    expect(getFolderName('C:\\Users\\John\\Pictures')).toBe('Pictures')
+  })
+
+  it('returns the last segment of a Unix path', () => {
+    expect(getFolderName('/home/user/photos')).toBe('photos')
+  })
+
+  it('strips trailing separators before taking the last segment', () => {
+    expect(getFolderName('/a/b/c/')).toBe('c')
+    expect(getFolderName('C:\\Users\\John\\')).toBe('John')
+  })
+
+  it('returns a bare filename unchanged', () => {
+    expect(getFolderName('photo.jpg')).toBe('photo.jpg')
+  })
+
+  it('returns the drive label for a drive-root path', () => {
+    // 'C:\' trims to 'C:', which carries no separator — the drive label is
+    // the whole name.
+    expect(getFolderName('C:\\')).toBe('C:')
+  })
+
+  it('returns an all-separators path unchanged', () => {
+    expect(getFolderName('/')).toBe('/')
+    expect(getFolderName('\\\\')).toBe('\\\\')
+  })
+
+  it('returns the deepest folder for a UNC path', () => {
+    expect(getFolderName('\\\\server\\share\\photos')).toBe('photos')
   })
 })

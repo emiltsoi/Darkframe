@@ -1,4 +1,13 @@
-import { memo, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react'
 import {
   ArrowDownWideNarrow,
   ArrowRight,
@@ -26,7 +35,8 @@ import {
   Tags,
 } from 'lucide-react'
 import type { SortField, SortDirection, FitMode } from '../types'
-import { getParentDirectory } from '../utils/path'
+import { useDismissablePopover } from '../hooks/useDismissablePopover'
+import { getParentDirectory, getFolderName } from '../utils/path'
 import { THEMES, type ThemeId } from '../utils/theme'
 import {
   MIN_CUSTOM_ZOOM,
@@ -120,14 +130,6 @@ interface ToolbarProps {
    * unchanged.
    */
   supportsSharpen?: boolean
-}
-
-function getFolderName(dirPath: string): string {
-  const trimmed = dirPath.replace(/[\\/]+$/, '')
-  if (!trimmed) return dirPath
-  const normalized = trimmed.replace(/\\/g, '/')
-  const lastSlash = normalized.lastIndexOf('/')
-  return lastSlash >= 0 ? normalized.slice(lastSlash + 1) : normalized
 }
 
 function isRootDirectory(dirPath: string): boolean {
@@ -277,37 +279,15 @@ function Toolbar({
   }, [draftStrength])
   const displayStrength = draftStrength ?? (isSharpened ? sharpenStrength : 0)
 
-  useEffect(() => {
-    if (!isSharpenOpen) return
-
-    const handlePointerOutside = (event: MouseEvent | PointerEvent) => {
-      if (sharpenWrapRef.current && !sharpenWrapRef.current.contains(event.target as Node)) {
-        setIsSharpenOpen(false)
-        if (draftStrengthRef.current !== null) onPreviewSharpenStrength(sharpenStrength)
-        setDraftStrength(null)
-      }
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        setIsSharpenOpen(false)
-        if (draftStrengthRef.current !== null) onPreviewSharpenStrength(sharpenStrength)
-        setDraftStrength(null)
-      }
-    }
-
-    document.addEventListener('mousedown', handlePointerOutside)
-    document.addEventListener('pointerdown', handlePointerOutside)
-    document.addEventListener('keydown', handleKeyDown)
-
-    return () => {
-      document.removeEventListener('mousedown', handlePointerOutside)
-      document.removeEventListener('pointerdown', handlePointerOutside)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [isSharpenOpen, sharpenStrength, onPreviewSharpenStrength])
+  useDismissablePopover({
+    isOpen: isSharpenOpen,
+    containerRef: sharpenWrapRef,
+    onDismiss: () => {
+      setIsSharpenOpen(false)
+      if (draftStrengthRef.current !== null) onPreviewSharpenStrength(sharpenStrength)
+      setDraftStrength(null)
+    },
+  })
 
   // The trigger is disabled without a selection, so an open popover must not
   // survive the selection going away.
@@ -354,61 +334,17 @@ function Toolbar({
     onSetSharpened(!isSharpened)
   }
 
-  useEffect(() => {
-    if (!isThemeOpen) return
+  useDismissablePopover({
+    isOpen: isThemeOpen,
+    containerRef: themeWrapRef,
+    onDismiss: () => setIsThemeOpen(false),
+  })
 
-    const handlePointerOutside = (event: MouseEvent | PointerEvent) => {
-      if (themeWrapRef.current && !themeWrapRef.current.contains(event.target as Node)) {
-        setIsThemeOpen(false)
-      }
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        setIsThemeOpen(false)
-      }
-    }
-
-    document.addEventListener('mousedown', handlePointerOutside)
-    document.addEventListener('pointerdown', handlePointerOutside)
-    document.addEventListener('keydown', handleKeyDown)
-
-    return () => {
-      document.removeEventListener('mousedown', handlePointerOutside)
-      document.removeEventListener('pointerdown', handlePointerOutside)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [isThemeOpen])
-
-  useEffect(() => {
-    if (!isRecentOpen) return
-
-    const handlePointerOutside = (event: MouseEvent | PointerEvent) => {
-      if (pathBarRef.current && !pathBarRef.current.contains(event.target as Node)) {
-        setIsRecentOpen(false)
-      }
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        setIsRecentOpen(false)
-      }
-    }
-
-    document.addEventListener('mousedown', handlePointerOutside)
-    document.addEventListener('pointerdown', handlePointerOutside)
-    document.addEventListener('keydown', handleKeyDown)
-
-    return () => {
-      document.removeEventListener('mousedown', handlePointerOutside)
-      document.removeEventListener('pointerdown', handlePointerOutside)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [isRecentOpen])
+  useDismissablePopover({
+    isOpen: isRecentOpen,
+    containerRef: pathBarRef,
+    onDismiss: () => setIsRecentOpen(false),
+  })
 
   useEffect(() => {
     if (!hasRecentFolders && isRecentOpen) {
@@ -440,6 +376,67 @@ function Toolbar({
     return recentFolders.filter((dir) => dir.toLowerCase().includes(query)).slice(0, 6)
   }, [directoryPath, recentFolders])
 
+  // Memoized so unrelated toolbar re-renders (sort, zoom, theme, ...) never
+  // rebuild the breadcrumb chip array or the path-input handlers below.
+  const breadcrumbSegmentsList = useMemo(
+    () => (loadedDirectoryPath ? breadcrumbSegments(loadedDirectoryPath, rootLabel) : []),
+    [loadedDirectoryPath, rootLabel],
+  )
+
+  const handlePathChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      onDirectoryPathChange(event.target.value)
+      setPathSuggestionsOpen(true)
+      setPathSuggestionIndex(-1)
+    },
+    [onDirectoryPathChange],
+  )
+
+  const handlePathFocus = useCallback(() => {
+    setPathSuggestionsOpen(true)
+  }, [])
+
+  const handlePathKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLInputElement>) => {
+      if (pathSuggestionsOpen && pathSuggestions.length > 0) {
+        if (event.key === 'ArrowDown') {
+          event.preventDefault()
+          setPathSuggestionIndex((index) => (index < 0 ? 0 : (index + 1) % pathSuggestions.length))
+          return
+        }
+        if (event.key === 'ArrowUp') {
+          event.preventDefault()
+          setPathSuggestionIndex((index) =>
+            index < 0 ? pathSuggestions.length - 1 : (index - 1 + pathSuggestions.length) % pathSuggestions.length,
+          )
+          return
+        }
+        if (event.key === 'Escape') {
+          setPathSuggestionsOpen(false)
+          return
+        }
+        if (event.key === 'Enter' && pathSuggestionIndex >= 0) {
+          const highlighted = pathSuggestions[pathSuggestionIndex]
+          if (highlighted) {
+            event.preventDefault()
+            setPathSuggestionsOpen(false)
+            setPathEditing(false)
+            onOpenRecentFolder?.(highlighted)
+            return
+          }
+        }
+      }
+      if (event.key === 'Enter') {
+        onOpen()
+        setPathEditing(false)
+      }
+      if (event.key === 'Escape') {
+        setPathEditing(false)
+      }
+    },
+    [pathSuggestionsOpen, pathSuggestions, pathSuggestionIndex, onOpen, onOpenRecentFolder],
+  )
+
   useEffect(() => {
     if (typeof window.matchMedia !== 'function') return
     const mql = window.matchMedia('(max-width: 1100px)')
@@ -458,44 +455,20 @@ function Toolbar({
     return () => mql.removeEventListener('change', update)
   }, [])
 
-  useEffect(() => {
-    if (!isMoreOpen) return
-    const handlePointerOutside = (event: MouseEvent | PointerEvent) => {
-      if (moreWrapRef.current && !moreWrapRef.current.contains(event.target as Node)) {
-        setIsMoreOpen(false)
-      }
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        setIsMoreOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handlePointerOutside)
-    document.addEventListener('pointerdown', handlePointerOutside)
-    document.addEventListener('keydown', handleKeyDown)
-    return () => {
-      document.removeEventListener('mousedown', handlePointerOutside)
-      document.removeEventListener('pointerdown', handlePointerOutside)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [isMoreOpen])
+  useDismissablePopover({
+    isOpen: isMoreOpen,
+    containerRef: moreWrapRef,
+    onDismiss: () => setIsMoreOpen(false),
+  })
 
-  useEffect(() => {
-    if (!pathSuggestionsOpen) return
-    const handlePointerOutside = (event: MouseEvent | PointerEvent) => {
-      if (pathBarRef.current && !pathBarRef.current.contains(event.target as Node)) {
-        setPathSuggestionsOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handlePointerOutside)
-    document.addEventListener('pointerdown', handlePointerOutside)
-    return () => {
-      document.removeEventListener('mousedown', handlePointerOutside)
-      document.removeEventListener('pointerdown', handlePointerOutside)
-    }
-  }, [pathSuggestionsOpen])
+  // The path input owns its own Escape handling (close suggestions, then
+  // exit edit mode), so the document-level Escape listener stays off here.
+  useDismissablePopover({
+    isOpen: pathSuggestionsOpen,
+    containerRef: pathBarRef,
+    onDismiss: () => setPathSuggestionsOpen(false),
+    escapeToClose: false,
+  })
 
   useEffect(() => {
     if (showBreadcrumb) {
@@ -505,20 +478,12 @@ function Toolbar({
 
   // Edit mode is a transient affordance: an outside click, opening the typed
   // path, or loading a different folder all return to the breadcrumb view.
-  useEffect(() => {
-    if (!pathEditing) return
-    const handlePointerOutside = (event: MouseEvent | PointerEvent) => {
-      if (pathBarRef.current && !pathBarRef.current.contains(event.target as Node)) {
-        setPathEditing(false)
-      }
-    }
-    document.addEventListener('mousedown', handlePointerOutside)
-    document.addEventListener('pointerdown', handlePointerOutside)
-    return () => {
-      document.removeEventListener('mousedown', handlePointerOutside)
-      document.removeEventListener('pointerdown', handlePointerOutside)
-    }
-  }, [pathEditing])
+  useDismissablePopover({
+    isOpen: pathEditing,
+    containerRef: pathBarRef,
+    onDismiss: () => setPathEditing(false),
+    escapeToClose: false,
+  })
 
   useEffect(() => {
     setPathEditing(false)
@@ -569,7 +534,7 @@ function Toolbar({
             >
               <CornerUpLeft size={14} strokeWidth={1.75} aria-hidden="true" />
             </button>
-            {breadcrumbSegments(loadedDirectoryPath, rootLabel).map((segment) => (
+            {breadcrumbSegmentsList.map((segment) => (
               <button
                 key={segment.path}
                 type="button"
@@ -596,49 +561,9 @@ function Toolbar({
             className="path-input"
             value={directoryPath}
             autoFocus={pathEditing}
-            onChange={(event) => {
-              onDirectoryPathChange(event.target.value)
-              setPathSuggestionsOpen(true)
-              setPathSuggestionIndex(-1)
-            }}
-            onFocus={() => setPathSuggestionsOpen(true)}
-            onKeyDown={(event) => {
-              if (pathSuggestionsOpen && pathSuggestions.length > 0) {
-                if (event.key === 'ArrowDown') {
-                  event.preventDefault()
-                  setPathSuggestionIndex((index) => (index < 0 ? 0 : (index + 1) % pathSuggestions.length))
-                  return
-                }
-                if (event.key === 'ArrowUp') {
-                  event.preventDefault()
-                  setPathSuggestionIndex((index) =>
-                    index < 0 ? pathSuggestions.length - 1 : (index - 1 + pathSuggestions.length) % pathSuggestions.length,
-                  )
-                  return
-                }
-                if (event.key === 'Escape') {
-                  setPathSuggestionsOpen(false)
-                  return
-                }
-                if (event.key === 'Enter' && pathSuggestionIndex >= 0) {
-                  const highlighted = pathSuggestions[pathSuggestionIndex]
-                  if (highlighted) {
-                    event.preventDefault()
-                    setPathSuggestionsOpen(false)
-                    setPathEditing(false)
-                    onOpenRecentFolder?.(highlighted)
-                    return
-                  }
-                }
-              }
-              if (event.key === 'Enter') {
-                onOpen()
-                setPathEditing(false)
-              }
-              if (event.key === 'Escape') {
-                setPathEditing(false)
-              }
-            }}
+            onChange={handlePathChange}
+            onFocus={handlePathFocus}
+            onKeyDown={handlePathKeyDown}
             placeholder="Enter folder path or drop a folder here…"
             aria-label="Folder path"
             aria-autocomplete="list"
