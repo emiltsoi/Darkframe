@@ -5,6 +5,62 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.1] - 2027-01-02
+
+Performance, cache/sandbox hardening, and cross-layer reliability pass.
+
+### Performance
+- **Faster cold interactive previews (`-32%`)**: interactive preview generation
+  returns immediately and detaches opportunistic thumbnail derivation (capped
+  at 2 concurrent derivations and skipped when already cached or in flight).
+- **Batched warming walks (`32×` faster over network RTT)**: deduplicated
+  batched existence checks replace serial `fs.access` loops in the preview
+  warmer.
+- **Contact-sheet & UI hot paths**: `GridView` quantizes scroll updates to
+  row-window changes (`-99%` scroll commits); `TagEditor` hoists folder-wide
+  tag counts out of per-keystroke filtering (`2×` faster); `Histogram` memoizes
+  only the active mode's SVG paths; `CompareView` rAF-coalesces touch pinch and
+  memoizes individual panes; `Sidebar` uses `decoding="async"` and ref-backed
+  roving navigation.
+- **Headless server throughput**: short-TTL (3 s) LRU path-sandbox cache,
+  concurrent `/api/dirs` and batch path resolution, RFC 9110 weak/multi-value
+  `If-None-Match` (`304`) with `Cache-Control` on static assets and originals,
+  and scheduled thumbnail-cache cleanup in `server/cli.ts`.
+
+### Fixed
+- **Web hot-swap**: `isSamePreviewMetadataHydration` and
+  `isPreviewToOriginalUpgrade` now recognize web `/media/preview?` and
+  `/media/original?` URLs alongside desktop `pbprev:`/`pbimg:`.
+- **Directory loading & tags safety**: folder display no longer waits on
+  `_tags.json`, late-resolving `_tags.json` reads cannot clobber in-session
+  tag/favorite edits or trigger unhandled rejections, coalesced watcher reloads
+  follow the newly loaded folder, and `tags-store` refuses to overwrite a
+  structurally invalid `_tags.json`.
+- **Cache, drag-out & file-ops integrity**: quit handling waits for in-flight
+  metadata flushes; `pb*` protocols and caches reject non-finite `Infinity`
+  identities and key in-flight decodes by content identity; `file:start-drag`
+  uses cached thumbnails + a 1×1 PNG fallback on macOS without blocking the UI
+  thread on `statSync`; case-only rename checks use `fs.lstat` with 64-bit
+  bigint inodes and fail closed on symlinks/hardlinks.
+- **Server streaming, sandbox & watcher resilience**: `pipeline()` streaming
+  tears down source FDs cleanly on client abort or read errors; `path-sandbox`
+  never caches `forWrite` misses and evicts symlinked/Windows paths properly;
+  `watcher-hub` uses bounded exponential backoff on transient errors and stops
+  on permanent errors; `web-bridge` guards out-of-order loads with a sequence
+  counter and keeps the 30 s fetch timeout active through body reads.
+- **Viewer, Grid & Compare edge cases**: fixed `GridView` scroll-to-selection
+  recovery after empty/filtered states, `CompareView` `pointercancel` discarding
+  queued pinch zoom, rotated photos snapping during drag/wheel gestures,
+  Picture Mode touch swipe when not overflowing, native wheel re-binding after
+  Grid → Loupe switches, and `Compare` pane container queries.
+
+### Changed
+- Consolidated duplicated `_tags.json` queue/store logic into
+  `electron/tags-store.ts` and shared popover dismiss logic into
+  `useDismissablePopover`; extracted `useHotSwapUrl`, `src/utils/gesture.ts`,
+  and `getFolderName`; removed dead `tags:add` IPC / exports and 7 unused CSS
+  selectors.
+
 ## [3.2.0] - 2027-01-01
 
 iPhone Duo Safari fixes and inline Grid subfolders.
