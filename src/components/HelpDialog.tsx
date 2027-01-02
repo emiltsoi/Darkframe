@@ -259,20 +259,31 @@ export default function HelpDialog({ isOpen, onClose, isWebMode = false, readOnl
   const [version, setVersion] = useState(cachedAppVersion ?? '')
 
   useEffect(() => {
-    if (!isOpen || version) {
+    if (!isOpen) {
+      return
+    }
+    if (cachedAppVersion) {
+      setVersion(cachedAppVersion)
       return
     }
     let cancelled = false
-    void window.pictureBrowserAPI?.getVersion().then((fetched) => {
-      cachedAppVersion = fetched
-      if (!cancelled) {
-        setVersion(fetched)
-      }
-    })
+    void window.pictureBrowserAPI
+      ?.getVersion()
+      .then((fetched) => {
+        // Don't sticky-cache empty or fallback 'unknown' (e.g. transient
+        // web-mode config failure) so reopening the dialog can retry.
+        if (fetched && fetched !== 'unknown') {
+          cachedAppVersion = fetched
+        }
+        if (!cancelled) {
+          setVersion(fetched)
+        }
+      })
+      .catch(() => {})
     return () => {
       cancelled = true
     }
-  }, [isOpen, version])
+  }, [isOpen])
 
   if (!isOpen) {
     return null

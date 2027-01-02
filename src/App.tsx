@@ -1080,8 +1080,9 @@ export default function App() {
 
   const handleStartFileDrag = useCallback((filePath: string) => {
     // Stamp the drag with the file's stats when it is on screen, so the drop
-    // target can validate without re-statting.
-    const image = imagesListRef.current.find((item) => item.path === filePath)
+    // target can validate without re-statting (O(1) path-map lookup).
+    const idx = imagesIndexByPathRef.current.get(filePath)
+    const image = idx !== undefined ? imagesListRef.current[idx] : undefined
     api?.startFileDrag?.(filePath, image ? { mtime: image.modifiedTime, size: image.size } : undefined)
   }, [api])
 
