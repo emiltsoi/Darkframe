@@ -53,6 +53,12 @@ export type DirectoryListing = {
 
 // --- Low-level fetch helper ------------------------------------------------
 
+// Hung-connection guard: a NAS that accepts the socket but never answers would
+// otherwise wedge the UI forever. The AbortController signal is best-effort —
+// a mocked fetch that ignores it simply never aborts, so existing tests and
+// happy-dom stay green.
+const REQUEST_TIMEOUT_MS = 30_000
+
 async function apiFetch(url: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers)
   if (init.method && init.method.toUpperCase() === 'POST') {
@@ -61,23 +67,41 @@ async function apiFetch(url: string, init: RequestInit = {}): Promise<Response> 
       headers.set('Content-Type', 'application/json')
     }
   }
-  const response = await fetch(url, {
-    ...init,
-    headers,
-    credentials: 'same-origin',
-  })
-  if (!response.ok) {
-    let message = `${response.status} ${response.statusText}`.trim()
-    try {
-      const body = (await response.json()) as { message?: string; error?: string }
-      if (body.message) message = body.message
-      else if (body.error) message = body.error
-    } catch {
-      // Non-JSON error body: keep the status line.
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  // A caller-supplied signal still wins: chain its abort into ours.
+  const callerSignal = init.signal
+  const onCallerAbort = () => controller.abort()
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort()
+    } else {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true })
     }
-    throw new Error(message)
   }
-  return response
+  try {
+    const response = await fetch(url, {
+      ...init,
+      headers,
+      credentials: 'same-origin',
+      signal: controller.signal,
+    })
+    if (!response.ok) {
+      let message = `${response.status} ${response.statusText}`.trim()
+      try {
+        const body = (await response.json()) as { message?: string; error?: string }
+        if (body.message) message = body.message
+        else if (body.error) message = body.error
+      } catch {
+        // Non-JSON error body: keep the status line.
+      }
+      throw new Error(message)
+    }
+    return response
+  } finally {
+    clearTimeout(timeout)
+    callerSignal?.removeEventListener('abort', onCallerAbort)
+  }
 }
 
 async function apiGetJson<T>(url: string): Promise<T> {
@@ -198,11 +222,17 @@ export function installWebBridge(): WebBridgeApi {
     pickDirectory: async () => null,
 
     loadDirectory: async (directoryPath: string): Promise<DirectoryLoadResult> => {
-      trackActiveDirectory(directoryPath)
       try {
-        return await apiGetJson<DirectoryLoadResult>(
+        const result = await apiGetJson<DirectoryLoadResult>(
           `/api/directory?path=${encodeURIComponent(directoryPath)}`,
         )
+        // Only a successful load re-points the SSE watcher: a failed attempt
+        // must not kill the stream that is still serving the previously
+        // loaded folder.
+        if (result.ok) {
+          trackActiveDirectory(directoryPath)
+        }
+        return result
       } catch (error) {
         return {
           ok: false,
@@ -275,10 +305,19 @@ export function installWebBridge(): WebBridgeApi {
       } catch {
         // Config unreadable: attempt the write and let the server decide.
       }
-      return apiPostJson<{ ok: true; index: TagIndex } | { ok: false; message: string }>(
-        '/api/tags/update',
-        { dir: directoryPath, ...payload },
-      )
+      try {
+        return await apiPostJson<{ ok: true; index: TagIndex } | { ok: false; message: string }>(
+          '/api/tags/update',
+          { dir: directoryPath, ...payload },
+        )
+      } catch (error) {
+        // Match the Electron IPC contract: a transport failure resolves to
+        // { ok: false } instead of rejecting into App.tsx's unhandled chain.
+        return {
+          ok: false as const,
+          message: error instanceof Error ? error.message : 'Failed to update tags.',
+        }
+      }
     },
 
     readExif: async (filePath: string): Promise<ExifMetadata | null> =>

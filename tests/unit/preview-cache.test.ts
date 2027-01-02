@@ -28,6 +28,7 @@ vi.mock('node:fs', async (importOriginal) => {
     mkdir: vi.fn(),
     readdir: vi.fn(),
     unlink: vi.fn(),
+    access: vi.fn(),
   }
   return {
     ...actual,
@@ -50,6 +51,9 @@ describe('preview cache', () => {
     })
     mockGetCacheRootDir.mockReturnValue('/mock/userdata')
     mockFallbackPreview.mockResolvedValue(null)
+    // The joint thumbnail derivation checks for an existing thumbnail with
+    // fs.access; the default miss lets the transcode run.
+    mockFs.access.mockRejectedValue(new Error('ENOENT'))
   })
 
   describe('getPreviewCacheKey', () => {
@@ -218,6 +222,61 @@ describe('preview cache', () => {
       expect(r1).toBe(jpeg)
       expect(r2).toBe(jpeg)
       expect(mockFallbackPreview).toHaveBeenCalledTimes(1)
+    })
+
+    it('computes the cache key from the supplied identity without stat-ing the original', async () => {
+      const jpeg = Buffer.from('identity-cached')
+      mockFs.readFile.mockResolvedValue(jpeg)
+
+      const result = await getPreviewJpeg('/img/a.jpg', undefined, { mtimeMs: 1000, size: 2048 })
+
+      expect(result).toBe(jpeg)
+      // Valid identity in the URL: zero filesystem roundtrips on the original.
+      expect(mockFs.stat).not.toHaveBeenCalled()
+      const expectedKey = getPreviewCacheKey('/img/a.jpg', 1000, 2048)
+      expect(mockFs.readFile).toHaveBeenCalledWith(path.join(getPreviewCacheDir(), `${expectedKey}.jpg`))
+    })
+
+    it('falls back to stat when the supplied identity is a sentinel', async () => {
+      mockFs.stat.mockResolvedValue({ mtimeMs: 1000, size: 2048 } as never)
+      mockFs.readFile.mockResolvedValue(Buffer.from('cached'))
+
+      await getPreviewJpeg('/img/a.jpg', undefined, { mtimeMs: 0, size: 0 })
+
+      expect(mockFs.stat).toHaveBeenCalledWith('/img/a.jpg')
+    })
+
+    it('skips the thumbnail transcode when the thumbnail already exists for the identity', async () => {
+      const { promises: realFs } = await vi.importActual<typeof import('node:fs')>('node:fs')
+      const tempDir = await realFs.mkdtemp(path.join(os.tmpdir(), 'pb-preview-skip-'))
+      const filePath = path.join(tempDir, 'skip-thumb.jpg')
+      try {
+        await sharp({
+          create: { width: 400, height: 300, channels: 3, background: { r: 10, g: 20, b: 30 } },
+        })
+          .jpeg()
+          .toFile(filePath)
+
+        const fileStat = await realFs.stat(filePath)
+        mockFs.stat.mockResolvedValue(fileStat as never)
+        mockFs.readFile.mockRejectedValue(new Error('ENOENT'))
+        mockFs.mkdir.mockResolvedValue(undefined)
+        mockFs.writeFile.mockResolvedValue(undefined)
+        mockFs.rename.mockResolvedValue(undefined)
+        // The thumbnail for this identity is already on disk.
+        mockFs.access.mockResolvedValue(undefined)
+
+        const result = await getPreviewJpeg(filePath)
+
+        expect(result).not.toBeNull()
+        // The derivation is detached: wait for its existence check, then
+        // confirm only the preview write happened — no thumbnail transcode.
+        await vi.waitFor(() => expect(mockFs.access).toHaveBeenCalled())
+        await vi.waitFor(() => expect(mockFs.writeFile).toHaveBeenCalledTimes(1))
+        expect(String(mockFs.writeFile.mock.calls[0][0])).toContain('previews')
+      } finally {
+        await realFs.rm(tempDir, { recursive: true, force: true })
+      }
     })
 
     it('still returns the preview when the cache write fails', async () => {

@@ -75,27 +75,43 @@ export const THUMBNAIL_CANONICAL_HEIGHT = 240
 // generating twice.
 const inflightThumbnails = new Map<string, Promise<Buffer>>()
 
+// Scan-observed content identity (mtime + size) carried through from the
+// request URL. When both values are positive the cache key can be computed
+// without stat-ing the original — a full RTT saved on network drives.
+export interface FileIdentity {
+  mtimeMs: number
+  size: number
+}
+
 // Returns the JPEG bytes for a thumbnail of `filePath`, reading from the
 // on-disk cache when possible and writing through on a miss.
 export function getThumbnailJpeg(
   filePath: string,
   loadSharp: SharpLoader = getSharp,
+  identity?: FileIdentity,
 ): Promise<Buffer> {
   const key = normaliseCachePath(filePath)
   const inflight = inflightThumbnails.get(key)
   if (inflight) {
     return inflight
   }
-  const generation = generateThumbnailJpeg(filePath, loadSharp).finally(() => {
+  const generation = generateThumbnailJpeg(filePath, loadSharp, identity).finally(() => {
     inflightThumbnails.delete(key)
   })
   inflightThumbnails.set(key, generation)
   return generation
 }
 
-async function generateThumbnailJpeg(filePath: string, loadSharp: SharpLoader): Promise<Buffer> {
-  const stats = await fs.stat(filePath)
-  const cacheKey = getThumbnailCacheKey(filePath, stats.mtimeMs, stats.size)
+async function generateThumbnailJpeg(filePath: string, loadSharp: SharpLoader, identity?: FileIdentity): Promise<Buffer> {
+  let cacheKey: string
+  if (identity && identity.mtimeMs > 0 && identity.size > 0) {
+    // Valid scan identity from the URL: key the cache entry directly and
+    // skip the stat roundtrip to the original.
+    cacheKey = getThumbnailCacheKey(filePath, identity.mtimeMs, identity.size)
+  } else {
+    const stats = await fs.stat(filePath)
+    cacheKey = getThumbnailCacheKey(filePath, stats.mtimeMs, stats.size)
+  }
 
   const cached = await readCachedThumbnail(cacheKey)
   if (cached) {
@@ -166,7 +182,24 @@ export function writeCachedThumbnail(cacheKey: string, jpeg: Buffer): Promise<vo
   return writeCachedFile(getThumbnailCacheDir(), cacheKey, jpeg, 'thumbnail')
 }
 
-export async function cleanupThumbnailCache(maxAgeDays = 30): Promise<void> {
+// Existence check without reading the bytes — the preview cache's joint
+// generation uses it to skip transcoding a thumbnail that is already on disk
+// for this content identity.
+export async function hasThumbnailByIdentity(filePath: string, mtimeMs: number, size: number): Promise<boolean> {
+  try {
+    await fs.access(path.join(getThumbnailCacheDir(), `${getThumbnailCacheKey(filePath, mtimeMs, size)}.jpg`))
+    return true
+  } catch {
+    return false
+  }
+}
+
+// Thumbnails are small (~15 KB) but numerous: the 30-day age rule plus a hard
+// 512 MB LRU cap keeps a long idle period from letting the cache grow without
+// bound between cleanup runs.
+export const THUMBNAIL_CACHE_MAX_BYTES = 512 * 1024 * 1024
+
+export async function cleanupThumbnailCache(maxAgeDays = 30, maxBytes = THUMBNAIL_CACHE_MAX_BYTES): Promise<void> {
   try {
     const cacheDir = getThumbnailCacheDir()
     const entries = await fs.readdir(cacheDir)
@@ -175,14 +208,51 @@ export async function cleanupThumbnailCache(maxAgeDays = 30): Promise<void> {
 
     // Bounded concurrency: an unbounded Promise.all over tens of thousands of
     // entries exhausts the libuv threadpool on Windows and surfaces as EMFILE
-    // inside the swallow below.
-    await mapWithConcurrency(entries, 32, async (entry) => {
+    // inside the swallow below. Per-entry try/catch: one vanished file (a
+    // .tmp from an interrupted write, or an entry deleted between readdir and
+    // stat/unlink) must never abort the whole eviction pass.
+    const statResults = await mapWithConcurrency(entries, 32, async (entry) => {
       const entryPath = path.join(cacheDir, entry)
-      const stats = await fs.stat(entryPath)
-      if (now - stats.mtimeMs > maxAgeMs) {
-        await fs.unlink(entryPath)
+      try {
+        const stats = await fs.stat(entryPath)
+        if (now - stats.mtimeMs > maxAgeMs) {
+          await fs.unlink(entryPath)
+          return null
+        }
+        return { path: entryPath, mtimeMs: stats.mtimeMs, size: stats.size }
+      } catch {
+        // Entry vanished or is unreadable — skip it.
+        return null
       }
     })
+
+    const survivors: Array<{ path: string; mtimeMs: number; size: number }> = []
+    let totalBytes = 0
+    for (const file of statResults) {
+      if (file) {
+        survivors.push(file)
+        totalBytes += file.size || 0
+      }
+    }
+
+    if (totalBytes <= maxBytes) {
+      return
+    }
+
+    // Over the byte cap: evict oldest-first until the cache fits, the same
+    // LRU rule the preview cache uses.
+    survivors.sort((a, b) => a.mtimeMs - b.mtimeMs)
+    for (const file of survivors) {
+      if (totalBytes <= maxBytes) {
+        break
+      }
+      try {
+        await fs.unlink(file.path)
+      } catch {
+        // Already gone — fine.
+      }
+      totalBytes -= file.size || 0
+    }
   } catch {
     // Cache directory may not exist yet; ignore errors
   }

@@ -1,9 +1,10 @@
 import { TIER_BACKGROUND } from './scheduler.js'
-import { normaliseCachePath } from './utils.js'
+import { mapWithConcurrency, normaliseCachePath } from './utils.js'
 
 // Main-process preview warming. The renderer sends the distance-ordered
-// candidate list once per position change; this module then walks it serially,
-// generating whatever is not yet cached at background scheduler priority.
+// candidate list once per position change; this module then walks it in
+// bounded chunks, generating whatever is not yet cached at background
+// scheduler priority.
 //
 // Why this lives in the main process rather than as renderer fetch traffic
 // (the previous design): the renderer's requests were paced by
@@ -21,10 +22,16 @@ import { normaliseCachePath } from './utils.js'
 //
 // Throughput: the walk submits generations to the scheduler in bounded batches
 // instead of awaiting each item serially, so the scheduler's background lanes
-// are actually used. Existence checks are memoised per content identity, so a
-// re-walk after a navigation costs nothing beyond the memo lookup.
+// are actually used. Existence checks run as one bounded-concurrency pass per
+// chunk and are memoised per content identity — positives only — so a re-walk
+// after a navigation costs nothing beyond the memo lookup.
 const MAX_IN_FLIGHT = 4
 const MEMO_LIMIT = 5000
+// Existence checks are batched in chunks of this size: one mapWithConcurrency
+// pass per chunk instead of a serial await per item, with the generation
+// re-checked between chunks so a superseded walk stops before spending more
+// work on a folder the user has already left.
+const EXISTS_CHUNK_SIZE = 32
 
 export interface WarmItem {
   path: string
@@ -97,45 +104,52 @@ export function createPreviewWarmer(deps: WarmerDeps): PreviewWarmer {
       // Existence check itself failed — treat as missing and try to generate.
       result = false
     }
-    setMemo(key, result)
+    // Memoise ONLY positive hits: a negative must never stick, or a preview
+    // generated interactively after this walk would be treated as missing
+    // forever and re-submitted on every re-walk.
+    if (result) {
+      setMemo(key, true)
+    }
     return result
   }
 
   async function walk(items: WarmItem[], myGeneration: number): Promise<void> {
-    for (const item of items) {
+    // Phase A sentinel entries have no content identity yet; skip them.
+    const candidates = items.filter((item) => item.mtime > 0 && item.size > 0)
+    for (let start = 0; start < candidates.length; start += EXISTS_CHUNK_SIZE) {
       if (myGeneration !== generation) {
         return
       }
-      // Phase A sentinel entries have no content identity yet; skip them.
-      if (item.mtime <= 0 || item.size <= 0) {
-        continue
+      const chunk = candidates.slice(start, start + EXISTS_CHUNK_SIZE)
+      const existsResults = await mapWithConcurrency(chunk, EXISTS_CHUNK_SIZE, (item) => exists(item))
+      for (let i = 0; i < chunk.length; i++) {
+        if (existsResults[i]) {
+          continue
+        }
+        if (myGeneration !== generation) {
+          return
+        }
+        await acquire()
+        if (myGeneration !== generation) {
+          release()
+          return
+        }
+        const item = chunk[i]
+        deps
+          .scheduleDecode(TIER_BACKGROUND, () => deps.getPreviewJpeg(item.path))
+          .then(
+            (result) => {
+              // A completed generation means the preview now exists — without
+              // this update the memo would never learn about files warming
+              // itself produced, and every re-walk would re-submit them.
+              if (result) {
+                setMemo(memoKey(item), true)
+              }
+              release()
+            },
+            release,
+          )
       }
-      if (await exists(item)) {
-        continue
-      }
-      if (myGeneration !== generation) {
-        return
-      }
-      await acquire()
-      if (myGeneration !== generation) {
-        release()
-        return
-      }
-      deps
-        .scheduleDecode(TIER_BACKGROUND, () => deps.getPreviewJpeg(item.path))
-        .then(
-          (result) => {
-            // A completed generation means the preview now exists — without
-            // this update the memoised negative would re-submit a generation
-            // on every re-walk forever, defeating the memo for exactly the
-            // files warming itself produced.
-            if (result) {
-              setMemo(memoKey(item), true)
-            }
-            release()
-          },
-          release,
-        )
     }
   }
 

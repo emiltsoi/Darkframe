@@ -136,6 +136,41 @@ describe('renameImageFile', () => {
     expect(await fs.readFile(source, 'utf8')).toBe('source-content')
   })
 
+  it('allows a case-only rename of the same file', async () => {
+    const original = path.join(tempDir, 'photo.jpg')
+    await fs.writeFile(original, 'img')
+
+    // Case-insensitive platforms (win32/darwin) address the same entry for
+    // photo.jpg and PHOTO.jpg; the dev+ino check confirms it and the rename
+    // proceeds as a pure case change. On case-sensitive platforms the target
+    // simply does not exist yet, so the rename proceeds too.
+    const result = await renameImageFile(original, 'PHOTO.jpg')
+    expect(result).toEqual({
+      ok: true,
+      newPath: path.join(tempDir, 'PHOTO.jpg'),
+      newName: 'PHOTO.jpg',
+    })
+    await expect(fs.access(path.join(tempDir, 'PHOTO.jpg'))).resolves.toBeUndefined()
+  })
+
+  it.runIf(process.platform !== 'win32')('rejects a case-only rename that would clobber a different file', async () => {
+    // Case-sensitive filesystems (Linux, case-sensitive APFS): photo.jpg and
+    // PHOTO.jpg are two distinct entries — the case-only rename must not
+    // silently overwrite the second one.
+    const source = path.join(tempDir, 'photo.jpg')
+    const target = path.join(tempDir, 'PHOTO.jpg')
+    await fs.writeFile(source, 'source-content')
+    await fs.writeFile(target, 'target-content')
+
+    const result = await renameImageFile(source, 'PHOTO.jpg')
+    expect(result).toEqual({
+      ok: false,
+      message: 'A file with that name already exists.',
+    })
+    expect(await fs.readFile(source, 'utf8')).toBe('source-content')
+    expect(await fs.readFile(target, 'utf8')).toBe('target-content')
+  })
+
   it('returns an error when the source file does not exist', async () => {
     const missing = path.join(tempDir, 'missing.jpg')
     const result = await renameImageFile(missing, 'renamed.jpg')

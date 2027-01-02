@@ -8,6 +8,7 @@ import {
   getThumbnailCacheDir,
   getThumbnailCacheKey,
   getSharp,
+  hasThumbnailByIdentity,
   readCachedThumbnail,
   writeCachedThumbnail,
   cleanupThumbnailCache,
@@ -31,6 +32,7 @@ vi.mock('node:fs', async (importOriginal) => {
     mkdir: vi.fn(),
     readdir: vi.fn(),
     unlink: vi.fn(),
+    access: vi.fn(),
   }
   return {
     ...actual,
@@ -311,6 +313,45 @@ describe('Thumbnail Cache', () => {
         await realFs.rm(tempDir, { recursive: true, force: true })
       }
     })
+
+    it('computes the cache key from the supplied identity without stat-ing the original', async () => {
+      const jpeg = Buffer.from('identity-jpeg')
+      mockFs.readFile.mockResolvedValue(jpeg)
+
+      const result = await getThumbnailJpeg('/img/photo.jpg', getSharp, { mtimeMs: 1234567890, size: 1024 })
+
+      expect(result).toBe(jpeg)
+      // Valid identity in the URL: zero filesystem roundtrips on the original.
+      expect(mockFs.stat).not.toHaveBeenCalled()
+      const expectedKey = getThumbnailCacheKey('/img/photo.jpg', 1234567890, 1024)
+      expect(mockFs.readFile).toHaveBeenCalledWith(path.join(getThumbnailCacheDir(), `${expectedKey}.jpg`))
+    })
+
+    it('falls back to stat when the supplied identity is a sentinel', async () => {
+      mockFs.stat.mockResolvedValue({ mtimeMs: 1234567890, size: 1024 } as never)
+      mockFs.readFile.mockResolvedValue(Buffer.from('x'))
+
+      await getThumbnailJpeg('/img/photo.jpg', getSharp, { mtimeMs: 0, size: 0 })
+
+      expect(mockFs.stat).toHaveBeenCalledWith('/img/photo.jpg')
+    })
+  })
+
+  describe('hasThumbnailByIdentity', () => {
+    it('reports true when the identity-keyed cache file exists', async () => {
+      mockFs.access.mockResolvedValue(undefined)
+
+      await expect(hasThumbnailByIdentity('/img/a.jpg', 1000, 2048)).resolves.toBe(true)
+      expect(mockFs.access).toHaveBeenCalledWith(
+        path.join(getThumbnailCacheDir(), `${getThumbnailCacheKey('/img/a.jpg', 1000, 2048)}.jpg`)
+      )
+    })
+
+    it('reports false when the identity-keyed cache file is missing', async () => {
+      mockFs.access.mockRejectedValue(new Error('ENOENT'))
+
+      await expect(hasThumbnailByIdentity('/img/a.jpg', 1000, 2048)).resolves.toBe(false)
+    })
   })
 
   describe('cleanupThumbnailCache', () => {
@@ -345,6 +386,51 @@ describe('Thumbnail Cache', () => {
 
       await expect(cleanupThumbnailCache()).resolves.toBeUndefined()
       expect(mockFs.unlink).not.toHaveBeenCalled()
+    })
+
+    it('survives entries that vanish between readdir and stat or unlink', async () => {
+      const now = Date.now()
+      mockFs.readdir.mockResolvedValue(['ghost.jpg', 'stale.jpg', 'fresh.jpg'] as never)
+      mockFs.stat.mockImplementation((entryPath: unknown) => {
+        const name = String(entryPath).split(/[\\/]/).pop()
+        if (name === 'ghost.jpg') {
+          return Promise.reject(new Error('ENOENT'))
+        }
+        if (name === 'stale.jpg') {
+          return Promise.resolve({ mtimeMs: now - 40 * 24 * 60 * 60 * 1000, size: 10 } as never)
+        }
+        return Promise.resolve({ mtimeMs: now, size: 10 } as never)
+      })
+      // stale.jpg's unlink also fails — it vanished before the pass reached it.
+      mockFs.unlink.mockRejectedValue(new Error('ENOENT'))
+
+      // One missing file must never abort the whole eviction pass.
+      await expect(cleanupThumbnailCache(30)).resolves.toBeUndefined()
+      expect(mockFs.unlink).toHaveBeenCalledTimes(1)
+      expect(String(mockFs.unlink.mock.calls[0][0])).toContain('stale.jpg')
+    })
+
+    it('evicts oldest entries when the cache exceeds the byte cap', async () => {
+      const now = Date.now()
+      mockFs.readdir.mockResolvedValue(['a.jpg', 'b.jpg', 'c.jpg'] as never)
+      mockFs.stat.mockImplementation((entryPath: unknown) => {
+        const name = String(entryPath).split(/[\\/]/).pop()
+        if (name === 'a.jpg') {
+          return Promise.resolve({ mtimeMs: now - 3000, size: 60 } as never)
+        }
+        if (name === 'b.jpg') {
+          return Promise.resolve({ mtimeMs: now - 2000, size: 60 } as never)
+        }
+        return Promise.resolve({ mtimeMs: now - 1000, size: 60 } as never)
+      })
+      mockFs.unlink.mockResolvedValue(undefined)
+
+      // All entries are young by age; total 180 > cap 120 → the oldest goes.
+      await cleanupThumbnailCache(30, 120)
+
+      const unlinked = mockFs.unlink.mock.calls.map((call) => String(call[0]))
+      expect(unlinked).toHaveLength(1)
+      expect(unlinked[0]).toContain('a.jpg')
     })
   })
 

@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
-import { createPathSandbox, SandboxError } from '../../server/path-sandbox'
+import { createPathSandbox, isSystemOrHiddenSegment, SandboxError } from '../../server/path-sandbox'
 
 // Real filesystem, real symlinks: the sandbox's whole job is mapping virtual
 // paths onto canonical realpaths, and mocks cannot exercise that.
@@ -189,5 +189,51 @@ describe('path-sandbox: invariant 4 — realToVirtual never leaks host paths', (
     expect(sb.contains(realRoot)).toBe(true)
     expect(sb.contains(path.join(realRoot, '2026'))).toBe(true)
     expect(sb.contains(os.tmpdir())).toBe(false)
+  })
+})
+
+describe('path-sandbox: isSystemOrHiddenSegment', () => {
+  it('matches hidden dotfiles and DSM system directories', () => {
+    expect(isSystemOrHiddenSegment('.hidden')).toBe(true)
+    expect(isSystemOrHiddenSegment('.')).toBe(true)
+    expect(isSystemOrHiddenSegment('..')).toBe(true)
+    expect(isSystemOrHiddenSegment('@eaDir')).toBe(true)
+    expect(isSystemOrHiddenSegment('#recycle')).toBe(true)
+    expect(isSystemOrHiddenSegment('#snapshot')).toBe(true)
+  })
+
+  it('leaves ordinary names alone', () => {
+    expect(isSystemOrHiddenSegment('photos')).toBe(false)
+    expect(isSystemOrHiddenSegment('2026')).toBe(false)
+    expect(isSystemOrHiddenSegment('DSC_0001.jpg')).toBe(false)
+  })
+})
+
+describe('path-sandbox: resolution cache', () => {
+  it('caches resolutions and invalidateDir forces a fresh lookup', async () => {
+    const sb = sandbox()
+    const realRoot = fs.realpathSync(root)
+    const file = path.join(root, '2026', 'kyoto', 'ephemeral.jpg')
+    fs.writeFileSync(file, 'x')
+    expect(await sb.toReal('/2026/kyoto/ephemeral.jpg')).toBe(file)
+    // The second resolution is served from the LRU cache…
+    expect(await sb.toReal('/2026/kyoto/ephemeral.jpg')).toBe(file)
+    // …so a file deleted after the first resolve still resolves (stale but
+    // consistent) until the directory is invalidated.
+    fs.rmSync(file)
+    expect(await sb.toReal('/2026/kyoto/ephemeral.jpg')).toBe(file)
+    sb.invalidateDir(path.join(realRoot, '2026', 'kyoto'))
+    await expectStatus(sb.toReal('/2026/kyoto/ephemeral.jpg'), 404)
+  })
+
+  it('invalidateDir only drops entries at or under the given directory', async () => {
+    const sb = sandbox()
+    const realRoot = fs.realpathSync(root)
+    expect(await sb.toReal('/top.jpg')).toBe(path.join(realRoot, 'top.jpg'))
+    expect(await sb.toReal('/2026/kyoto')).toBe(path.join(realRoot, '2026', 'kyoto'))
+    sb.invalidateDir(path.join(realRoot, '2026'))
+    // The sibling entry survives; the invalidated subtree is re-resolved.
+    expect(await sb.toReal('/top.jpg')).toBe(path.join(realRoot, 'top.jpg'))
+    expect(await sb.toReal('/2026/kyoto')).toBe(path.join(realRoot, '2026', 'kyoto'))
   })
 })

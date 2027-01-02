@@ -167,6 +167,32 @@ describe('GridView', () => {
     expect(props.onClearFilters).toHaveBeenCalledTimes(1)
   })
 
+  it('recovers from an empty list to a populated grid, reattaching scroll and wheel listeners', () => {
+    const onDensityChange = vi.fn()
+    const { container, rerender } = render(
+      <GridView {...defaultProps({ images: [], onDensityChange })} />,
+    )
+    // Empty state: the virtualized container is not mounted at all.
+    expect(screen.getByRole('heading', { name: 'No images' })).toBeInTheDocument()
+    expect(container.querySelector('.grid-scroll')).toBeNull()
+
+    rerender(<GridView {...defaultProps({ onDensityChange })} />)
+    const scroll = container.querySelector('.grid-scroll') as HTMLElement
+    expect(scroll).not.toBeNull()
+    expect(container.querySelectorAll('.grid-tile').length).toBeGreaterThan(0)
+
+    // The passive scroll listener reattached: scrolling re-windows the rows.
+    act(() => {
+      scroll.scrollTop = 1000
+      scroll.dispatchEvent(new Event('scroll'))
+    })
+    expect(container.querySelector('.grid-tile .grid-tile-name')?.textContent).not.toBe('img0.jpg')
+
+    // The non-passive wheel listener reattached: Ctrl+wheel steps density.
+    scroll.dispatchEvent(wheelEvent(true, -100))
+    expect(onDensityChange).toHaveBeenCalledWith('large')
+  })
+
   it('shows the image count and the filtered of-total form', () => {
     const { rerender } = render(<GridView {...defaultProps()} />)
     expect(screen.getByText('500 images')).toBeInTheDocument()

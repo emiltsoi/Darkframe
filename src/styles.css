@@ -475,14 +475,6 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
   outline: none;
 }
 
-.toolbar-path-group {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1;
-  min-width: 180px;
-}
-
 .toolbar-path-actions {
   display: flex;
   align-items: center;
@@ -1006,6 +998,24 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
   line-height: 1.2;
 }
 
+/* Grid view typeahead pill: identical treatment to the sidebar pill so the
+   same keystroke feedback reads the same in both surfaces. */
+.grid-typeahead-pill {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-accent-border);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: var(--font-weight-medium);
+  line-height: 1.2;
+}
+
 .sidebar-search-wrap {
   position: relative;
   display: flex;
@@ -1085,8 +1095,7 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
 }
 
 .sidebar-resize-handle:hover,
-.sidebar-resize-handle:active,
-.sidebar-resize-handle-active {
+.sidebar-resize-handle:active {
   background: var(--color-accent);
 }
 
@@ -2085,6 +2094,9 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
   flex-shrink: 0;
   min-width: 0;
   overflow: hidden;
+  /* Container for the @container (max-width: 420px) query below: without
+     container-type on this element the narrow-pane rule never matches. */
+  container-type: inline-size;
 }
 
 .compare-pane-pos {
@@ -2501,8 +2513,6 @@ html[data-platform="windows"]:not([data-runtime="web"]) .titlebar {
 @media (pointer: coarse) {
   .viewer-nav-chevron {
     opacity: 0.85;
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
   }
 }
 
@@ -3822,12 +3832,6 @@ button.tag-editor-chip-label {
   margin: 8px 0 0;
 }
 
-.help-shortcut-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .help-shortcut-row {
   display: flex;
   align-items: center;
@@ -3843,8 +3847,7 @@ button.tag-editor-chip-label {
   color: var(--color-text-secondary);
 }
 
-.help-shortcut-keys,
-.help-keys {
+.help-shortcut-keys {
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
@@ -4030,12 +4033,6 @@ button.tag-editor-chip-label {
   outline-offset: 1px;
 }
 
-.slideshow-config .checkbox-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .slideshow-config .checkbox-group input[type="checkbox"] {
   width: auto;
 }
@@ -4055,20 +4052,6 @@ button.tag-editor-chip-label {
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-}
-
-.tag-filter-mode {
-  display: flex;
-  gap: 12px;
-}
-
-.tag-filter-mode label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-secondary);
 }
 
 .tag-filter-clear {
@@ -5179,6 +5162,10 @@ button.tag-editor-chip-label {
     animation: none;
     background: var(--color-bg-elevated);
   }
+
+  .skeleton::after {
+    animation: none;
+  }
 }
 
 /* Responsive Breakpoints */
@@ -5620,7 +5607,6 @@ button.tag-editor-chip-label {
   .sidebar-search-input,
   .tag-editor-input,
   .tag-filter-search,
-  .toolbar-path-input,
   .path-input,
   select {
     font-size: 16px;
@@ -5657,10 +5643,11 @@ button.tag-editor-chip-label {
 
   /* §1.4: the path bar keeps a single 38px row on coarse pointers; its inline
      buttons shrink to 32px so they sit centered inside the bar with zero
-     overflow or wrapping. */
+     overflow or wrapping. No overflow here: the bar must not clip its
+     popovers (.recent-folders-popover, .path-suggestions) to 0px on touch —
+     .toolbar-breadcrumb already clips itself via its base rule. */
   .toolbar-path-bar {
     flex-wrap: nowrap;
-    overflow: hidden;
     height: 38px;
   }
 

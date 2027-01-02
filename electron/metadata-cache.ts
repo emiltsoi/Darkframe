@@ -27,6 +27,10 @@ const entries = new Map<string, MetadataEntry>()
 let loadPromise: Promise<void> | null = null
 let flushTimer: ReturnType<typeof setTimeout> | null = null
 let dirty = false
+// Serialisation lock for flushMetadataCache: the debounced flush and the
+// quit-time flush can overlap, and two concurrent writeFileAtomic passes
+// would race — an older snapshot could land after a newer one and clobber it.
+let inflightFlush: Promise<void> | null = null
 
 export function getMetadataCachePath(): string {
   return path.join(getCacheRootDir(), 'metadata-cache-v2.json')
@@ -129,28 +133,44 @@ export function hasPendingMetadataFlush(): boolean {
 }
 
 export async function flushMetadataCache(): Promise<void> {
+  if (inflightFlush) {
+    // A flush is already running. If new data arrived while it ran (dirty
+    // flipped back to true), run one trailing flush after it finishes so the
+    // newer snapshot always lands last.
+    await inflightFlush
+    if (dirty) {
+      return flushMetadataCache()
+    }
+    return
+  }
   if (!dirty) {
     return
   }
   dirty = false
-  try {
-    const serialized: SerializedCache = {}
-    for (const [filePath, entry] of entries) {
-      serialized[filePath] = [entry.size, entry.mtimeMs, entry.width, entry.height]
+  const flush = (async () => {
+    try {
+      const serialized: SerializedCache = {}
+      for (const [filePath, entry] of entries) {
+        serialized[filePath] = [entry.size, entry.mtimeMs, entry.width, entry.height]
+      }
+      const cachePath = getMetadataCachePath()
+      await fs.mkdir(path.dirname(cachePath), { recursive: true })
+      // Write-then-rename so a crash mid-write can't corrupt the snapshot.
+      // Unique temp names because the debounced flush and the quit-time flush
+      // can overlap.
+      await writeFileAtomic(cachePath, JSON.stringify(serialized))
+    } catch (error) {
+      // Restore the dirty flag or the data is never flushed again: entries that
+      // failed to persist would silently vanish at quit. The next set() or the
+      // quit-time flush retries.
+      dirty = true
+      console.error('Failed to flush metadata cache:', error)
+    } finally {
+      inflightFlush = null
     }
-    const cachePath = getMetadataCachePath()
-    await fs.mkdir(path.dirname(cachePath), { recursive: true })
-    // Write-then-rename so a crash mid-write can't corrupt the snapshot.
-    // Unique temp names because the debounced flush and the quit-time flush
-    // can overlap.
-    await writeFileAtomic(cachePath, JSON.stringify(serialized))
-  } catch (error) {
-    // Restore the dirty flag or the data is never flushed again: entries that
-    // failed to persist would silently vanish at quit. The next set() or the
-    // quit-time flush retries.
-    dirty = true
-    console.error('Failed to flush metadata cache:', error)
-  }
+  })()
+  inflightFlush = flush
+  return flush
 }
 
 // Test support: reset all module state.
@@ -158,6 +178,7 @@ export function resetMetadataCacheForTests(): void {
   entries.clear()
   loadPromise = null
   dirty = false
+  inflightFlush = null
   if (flushTimer) {
     clearTimeout(flushTimer)
     flushTimer = null

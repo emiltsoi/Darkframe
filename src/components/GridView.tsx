@@ -258,12 +258,25 @@ function GridView({
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const [containerWidth, setContainerWidth] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(0)
-  const [scrollTop, setScrollTop] = useState(0)
 
   // Skeletons, content hiding, and centering invalidation only apply when the
   // content is actually displaced — a different folder loading. A same-folder
   // reload leaves everything on screen truthful and untouched.
   const disruptContent = isLoading && contentStale
+
+  const showSkeleton = disruptContent
+  const hasQuery = searchQuery.trim() !== ''
+  // A tag filter or Untagged mode can empty the grid with no query typed, so
+  // the filtered-empty state (and the "0 of N" count) keys off both.
+  const filteredEmpty = !showSkeleton && images.length === 0 && (hasQuery || hasActiveFilters)
+  const plainEmpty = !showSkeleton && images.length === 0 && !hasQuery && !hasActiveFilters
+  const showSubfolderCards = plainEmpty && subfolders.length > 0 && Boolean(onNavigateToFolder)
+  // The virtualized .grid-scroll exists ONLY in this state. Every effect that
+  // touches scrollRef gates on it — not on disruptContent alone — so
+  // recovering from empty / filtered-empty / subfolder-cards always
+  // re-attaches the scroll, wheel, and resize listeners and re-measures the
+  // container.
+  const hasVirtualizedList = !showSkeleton && !filteredEmpty && !plainEmpty && !showSubfolderCards
 
   const metrics = useMemo(
     () => {
@@ -282,10 +295,20 @@ function GridView({
   const { columns, rowHeight, rowStep, rowCount } = metrics
   const thumbHeight = rowHeight - TILE_TEXT_HEIGHT
 
+  // Visible row window lives in state — but only the ROW WINDOW, never raw
+  // scroll pixels. The scroll listener quantizes through computeVisibleRows
+  // and commits only when startRow/endRow actually change (mirroring
+  // Sidebar's syncVisibleRange), so pixel-level scrolling inside one window
+  // never re-renders the grid. Refs mirror the live geometry for the
+  // listener, which must never read stale metrics.
+  const [visibleRows, setVisibleRows] = useState(() => computeVisibleRows(0, 0, rowStep, rowCount))
+  const visibleRowsRef = useRef(visibleRows)
+  const scrollMetricsRef = useRef({ viewportHeight, rowStep, rowCount })
+
   // ResizeObserver on the scrollable container: guarded so unchanged
   // dimensions never trigger a re-render.
   useEffect(() => {
-    if (disruptContent) return
+    if (!hasVirtualizedList) return
     const el = scrollRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver((entries) => {
@@ -298,27 +321,36 @@ function GridView({
     })
     observer.observe(el)
     return () => observer.disconnect()
-  }, [disruptContent])
+  }, [hasVirtualizedList])
 
   const syncScroll = useCallback(() => {
     const el = scrollRef.current
     if (!el) return
-    const next = el.scrollTop
-    setScrollTop((prev) => (prev === next ? prev : next))
+    const { viewportHeight: vh, rowStep: step, rowCount: rows } = scrollMetricsRef.current
+    const next = computeVisibleRows(el.scrollTop, vh, step, rows)
+    const prev = visibleRowsRef.current
+    if (prev.startRow === next.startRow && prev.endRow === next.endRow) return
+    visibleRowsRef.current = next
+    setVisibleRows(next)
   }, [])
 
   useEffect(() => {
-    if (disruptContent) return
+    if (!hasVirtualizedList) return
     const el = scrollRef.current
     if (!el) return
     el.addEventListener('scroll', syncScroll, { passive: true })
     return () => el.removeEventListener('scroll', syncScroll)
-  }, [disruptContent, syncScroll])
+  }, [hasVirtualizedList, syncScroll])
 
-  const visibleRows = useMemo(
-    () => computeVisibleRows(scrollTop, viewportHeight, rowStep, rowCount),
-    [scrollTop, viewportHeight, rowStep, rowCount],
-  )
+  // Keep the listener's geometry refs and the window in step whenever the
+  // viewport, row step, or row count changes (resize, density switch, folder
+  // swap): recompute from the element's live scrollTop so the window never
+  // strands outside the new content.
+  useEffect(() => {
+    scrollMetricsRef.current = { viewportHeight, rowStep, rowCount }
+    if (hasVirtualizedList) syncScroll()
+  }, [viewportHeight, rowStep, rowCount, hasVirtualizedList, syncScroll])
+
   const startIndex = Math.min(images.length, visibleRows.startRow * columns)
   const endIndex = Math.min(images.length, Math.max(startIndex, visibleRows.endRow * columns))
   // The spacer carries the true total height so the scrollbar reflects it;
@@ -381,7 +413,7 @@ function GridView({
   })
 
   useEffect(() => {
-    if (disruptContent) return
+    if (!hasVirtualizedList) return
     const el = scrollRef.current
     if (!el) return
     const handleWheel = (event: WheelEvent) => {
@@ -398,14 +430,7 @@ function GridView({
     }
     el.addEventListener('wheel', handleWheel, { passive: false })
     return () => el.removeEventListener('wheel', handleWheel)
-  }, [disruptContent])
-
-  const showSkeleton = disruptContent
-  const hasQuery = searchQuery.trim() !== ''
-  // A tag filter or Untagged mode can empty the grid with no query typed, so
-  // the filtered-empty state (and the "0 of N" count) keys off both.
-  const filteredEmpty = !showSkeleton && images.length === 0 && (hasQuery || hasActiveFilters)
-  const plainEmpty = !showSkeleton && images.length === 0 && !hasQuery && !hasActiveFilters
+  }, [hasVirtualizedList])
 
   // Inline subfolders (§4.2). The strip lives OUTSIDE .grid-scroll, between the
   // header and the scroll container, so the virtualization row math never
@@ -419,7 +444,6 @@ function GridView({
     !hasQuery &&
     !hasActiveFilters &&
     !isTouchSelectMode
-  const showSubfolderCards = plainEmpty && subfolders.length > 0 && Boolean(onNavigateToFolder)
 
   const totalCount = totalImageCount ?? images.length
   const statusText = hasQuery || hasActiveFilters

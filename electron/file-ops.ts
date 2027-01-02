@@ -22,6 +22,26 @@ function hasControlCharacters(value: string): boolean {
   return false
 }
 
+// Case-only rename safety: on case-sensitive filesystems (Linux, case-sensitive
+// APFS) photo.jpg and PHOTO.jpg are two distinct entries, so the target-exists
+// check must run even when the names differ only in case. On case-insensitive
+// platforms (win32, darwin) a case-only rename addresses the same entry — the
+// dev+ino comparison confirms it, and an inconclusive comparison (stat failure,
+// ino === 0) falls back to allowing the rename there, where it can never
+// clobber a different file.
+async function refersToSameFile(a: string, b: string): Promise<boolean> {
+  const isCaseOnly = a.toLowerCase() === b.toLowerCase()
+  try {
+    const [srcStat, dstStat] = await Promise.all([fs.stat(a), fs.stat(b)])
+    if (srcStat.ino === 0 || dstStat.ino === 0) {
+      return isCaseOnly && (process.platform === 'win32' || process.platform === 'darwin')
+    }
+    return srcStat.dev === dstStat.dev && srcStat.ino === dstStat.ino
+  } catch {
+    return isCaseOnly && (process.platform === 'win32' || process.platform === 'darwin')
+  }
+}
+
 export function validateFileName(rawName: string): string | null {
   if (rawName.trim().length === 0) {
     return 'File name cannot be empty.'
@@ -76,19 +96,24 @@ export async function renameImageFile(filePath: string, nextName: string): Promi
     return { ok: true, newPath: filePath, newName: finalName }
   }
 
-  if (filePath.toLowerCase() !== targetPath.toLowerCase()) {
-    try {
-      await fs.access(targetPath)
-      return { ok: false, message: 'A file with that name already exists.' }
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code
-      if (code !== 'ENOENT') {
-        return {
-          ok: false,
-          message: error instanceof Error ? error.message : 'Could not verify the target file name.',
-        }
+  // Always check the target — including case-only renames, which silently
+  // overwrote the other entry on case-sensitive filesystems.
+  let targetExists = false
+  try {
+    await fs.access(targetPath)
+    targetExists = true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    if (code !== 'ENOENT') {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : 'Could not verify the target file name.',
       }
     }
+  }
+
+  if (targetExists && !(await refersToSameFile(filePath, targetPath))) {
+    return { ok: false, message: 'A file with that name already exists.' }
   }
 
   try {

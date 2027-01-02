@@ -128,6 +128,22 @@ describe('protocol handlers', () => {
       expect(deps.scheduleDecode).toHaveBeenCalledWith(TIER_VISIBLE, expect.any(Function))
       expect(deps.getThumbnailJpeg).toHaveBeenCalled()
     })
+
+    it('threads the URL identity into generation on a cache miss', async () => {
+      deps.readThumbnailByIdentity = vi.fn(async () => null)
+
+      await createPbthumbHandler(deps)(request(THUMB_URL))
+
+      // The scan identity rides into the generator so the cache key can be
+      // computed without stat-ing the original.
+      expect(deps.getThumbnailJpeg).toHaveBeenCalledWith('/img/a.jpg', { mtimeMs: 123, size: 456 })
+    })
+
+    it('passes no identity for sentinel URLs', async () => {
+      await createPbthumbHandler(deps)(request(THUMB_SENTINEL_URL))
+
+      expect(deps.getThumbnailJpeg).toHaveBeenCalledWith('/img/a.jpg', undefined)
+    })
   })
 
   describe('pbprev', () => {
@@ -202,8 +218,16 @@ describe('protocol handlers', () => {
       const response = await createPbprevHandler(deps)(request(PREV_URL))
 
       expect(response.status).toBe(200)
-      expect(deps.getPreviewJpeg).toHaveBeenCalledWith('/img/a.jpg')
+      // The scan identity rides into the generator so the cache key can be
+      // computed without stat-ing the original.
+      expect(deps.getPreviewJpeg).toHaveBeenCalledWith('/img/a.jpg', { mtimeMs: 123, size: 456 })
       expect(deps.scheduleDecode).toHaveBeenCalledWith(TIER_INTERACTIVE, expect.any(Function))
+    })
+
+    it('passes no identity for sentinel URLs', async () => {
+      await createPbprevHandler(deps)(request(PREV_SENTINEL_URL))
+
+      expect(deps.getPreviewJpeg).toHaveBeenCalledWith('/img/a.jpg', undefined)
     })
   })
 })

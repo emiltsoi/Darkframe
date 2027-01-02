@@ -1,4 +1,5 @@
 import { TIER_INTERACTIVE, TIER_VISIBLE } from './scheduler.js'
+import type { FileIdentity } from './thumbnail-cache.js'
 
 // Custom image protocol handlers, extracted from main.ts as dependency-
 // injected factories so the correctness-critical logic (tier selection,
@@ -10,8 +11,10 @@ export interface ProtocolDeps {
   // Streams the original file bytes (net.fetch of a file:// URL in production).
   fetchOriginalFile: (filePath: string) => Promise<Response>
   scheduleDecode: <T>(tier: number, run: () => Promise<T>) => Promise<T>
-  getThumbnailJpeg: (filePath: string) => Promise<Buffer>
-  getPreviewJpeg: (filePath: string) => Promise<Buffer | null>
+  // Miss generation threads the URL's scan identity through so the generator
+  // can skip its stat roundtrip and key the cache entry directly.
+  getThumbnailJpeg: (filePath: string, identity?: FileIdentity) => Promise<Buffer>
+  getPreviewJpeg: (filePath: string, identity?: FileIdentity) => Promise<Buffer | null>
   // Zero-roundtrip fast paths: cache reads keyed by the scan-observed content
   // identity carried in the request URL — no filesystem access to the original
   // at all. On network drives a stat is a full RTT, so these skip the latency
@@ -97,7 +100,9 @@ export function createPbthumbHandler(deps: ProtocolDeps) {
     }
 
     try {
-      const jpeg = await deps.scheduleDecode(TIER_VISIBLE, () => deps.getThumbnailJpeg(filePath))
+      const jpeg = await deps.scheduleDecode(TIER_VISIBLE, () =>
+        deps.getThumbnailJpeg(filePath, hasIdentity ? { mtimeMs: mtime, size } : undefined),
+      )
       return jpegResponse(jpeg, cacheControl)
     } catch {
       return notFound()
@@ -146,7 +151,9 @@ export function createPbprevHandler(deps: ProtocolDeps) {
     // Serving original bytes instead was measured to be neutral-to-harmful:
     // cold-start latency is CPU-contention-bound, and rendering the original
     // doubles the decode work per image.
-    const jpeg = await deps.scheduleDecode(TIER_INTERACTIVE, () => deps.getPreviewJpeg(filePath))
+    const jpeg = await deps.scheduleDecode(TIER_INTERACTIVE, () =>
+      deps.getPreviewJpeg(filePath, hasIdentity ? { mtimeMs: mtime, size } : undefined),
+    )
     if (jpeg) {
       return jpegResponse(jpeg, cacheControl)
     }

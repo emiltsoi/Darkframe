@@ -40,16 +40,71 @@ export interface PathSandbox {
   realToVirtual(realPath: string): string
   /** True when a real path lives inside realRoot. */
   contains(realPath: string): boolean
+  /** Drops cached resolutions at or under a real directory (watcher change). */
+  invalidateDir(realDir: string): void
 }
 
 // Synology DSM system directories: never user content, never browsable.
 const DSM_SEGMENTS = new Set(['@eaDir', '#recycle', '#snapshot'])
+
+/**
+ * True for segments that must never surface in listings or resolve: hidden
+ * dotfiles and DSM system directories. The sandbox and app.ts share this
+ * single filter instead of triplicating the check at every call site.
+ */
+export function isSystemOrHiddenSegment(name: string): boolean {
+  return name.startsWith('.') || DSM_SEGMENTS.has(name)
+}
+
+// Upper bound on cached resolutions. A photo root rarely holds more distinct
+// browsed paths than this in one session; past the cap the least-recently-used
+// entry evicts, so memory stays flat on deep folder walks.
+const MAX_REAL_CACHE = 4096
 
 export function createPathSandbox(realRoot: string): PathSandbox {
   // The caller (cli.ts) resolves the root with fs.realpathSync once at startup,
   // so every comparison below is against the canonical root spelling.
   const root = realRoot
   const rootWithSep = root.endsWith(path.sep) ? root : root + path.sep
+
+  // Bounded LRU of resolved paths, keyed by the normalized virtual path. Batch
+  // routes (metadata, dimensions, warm, dirs) re-resolve the same directories
+  // over and over, and every miss costs a synchronous realpath syscall — on a
+  // NAS share that is a full roundtrip each. Insertion-ordered Map: get()
+  // refreshes recency, the oldest entry evicts first.
+  const realCache = new Map<string, string>()
+
+  function cacheGet(key: string): string | undefined {
+    const hit = realCache.get(key)
+    if (hit === undefined) {
+      return undefined
+    }
+    // LRU refresh: re-insert so eviction always drops the least recent.
+    realCache.delete(key)
+    realCache.set(key, hit)
+    return hit
+  }
+
+  function cacheSet(key: string, value: string): void {
+    if (realCache.has(key)) {
+      realCache.delete(key)
+    } else if (realCache.size >= MAX_REAL_CACHE) {
+      const oldest = realCache.keys().next()
+      if (!oldest.done) {
+        realCache.delete(oldest.value)
+      }
+    }
+    realCache.set(key, value)
+  }
+
+  function invalidateDir(realDir: string): void {
+    const prefix = realDir.endsWith(path.sep) ? realDir : realDir + path.sep
+    for (const [key, value] of [...realCache]) {
+      if (value === realDir || value.startsWith(prefix)) {
+        realCache.delete(key)
+      }
+    }
+  }
 
   function rejectMalformed(input: unknown): string {
     if (typeof input !== 'string') {
@@ -106,6 +161,13 @@ export function createPathSandbox(realRoot: string): PathSandbox {
       }
     }
 
+    // Segment rules already passed; only the (expensive) realpath lookup is
+    // cached. A hit was validated on insert, so it is returned as-is.
+    const cached = cacheGet(normalized)
+    if (cached !== undefined) {
+      return cached
+    }
+
     const candidate = segments.length === 0 ? root : path.join(root, ...segments)
     let resolved: string
     try {
@@ -135,6 +197,7 @@ export function createPathSandbox(realRoot: string): PathSandbox {
       resolved = path.join(parent, path.basename(candidate))
     }
     assertInside(resolved, input)
+    cacheSet(normalized, resolved)
     return resolved
   }
 
@@ -155,5 +218,5 @@ export function createPathSandbox(realRoot: string): PathSandbox {
     return realPath === root || realPath.startsWith(rootWithSep)
   }
 
-  return { realRoot: root, toReal, realToVirtual, contains }
+  return { realRoot: root, toReal, realToVirtual, contains, invalidateDir }
 }

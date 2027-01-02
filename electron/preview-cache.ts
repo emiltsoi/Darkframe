@@ -6,10 +6,12 @@ import { mapWithConcurrency, normaliseCachePath } from './utils.js'
 import {
   getSharp,
   getThumbnailCacheKey,
+  hasThumbnailByIdentity,
   type SharpLoader,
   THUMBNAIL_CANONICAL_HEIGHT,
   THUMBNAIL_CANONICAL_WIDTH,
   writeCachedThumbnail,
+  type FileIdentity,
 } from './thumbnail-cache.js'
 
 // Screen-size preview cache: JPEGs scaled so the long edge is PREVIEW_LONG_EDGE.
@@ -135,27 +137,38 @@ const inflightGenerations = new Map<string, Promise<Buffer | null>>()
 export function getPreviewJpeg(
   filePath: string,
   loadSharp: SharpLoader = getSharp,
+  identity?: FileIdentity,
 ): Promise<Buffer | null> {
   const key = normaliseCachePath(filePath)
   const inflight = inflightGenerations.get(key)
   if (inflight) {
     return inflight
   }
-  const generation = generatePreviewJpeg(filePath, loadSharp).finally(() => {
+  const generation = generatePreviewJpeg(filePath, loadSharp, identity).finally(() => {
     inflightGenerations.delete(key)
   })
   inflightGenerations.set(key, generation)
   return generation
 }
 
-async function generatePreviewJpeg(filePath: string, loadSharp: SharpLoader): Promise<Buffer | null> {
-  let stats
-  try {
-    stats = await fs.stat(filePath)
-  } catch {
-    return null
+async function generatePreviewJpeg(filePath: string, loadSharp: SharpLoader, identity?: FileIdentity): Promise<Buffer | null> {
+  let mtimeMs: number
+  let size: number
+  if (identity && identity.mtimeMs > 0 && identity.size > 0) {
+    // Valid scan identity from the URL: key the cache entry directly and
+    // skip the stat roundtrip to the original (a full RTT on network drives).
+    mtimeMs = identity.mtimeMs
+    size = identity.size
+  } else {
+    try {
+      const stats = await fs.stat(filePath)
+      mtimeMs = stats.mtimeMs
+      size = stats.size
+    } catch {
+      return null
+    }
   }
-  const cacheKey = getPreviewCacheKey(filePath, stats.mtimeMs, stats.size)
+  const cacheKey = getPreviewCacheKey(filePath, mtimeMs, size)
 
   const cached = await readCachedPreview(cacheKey)
   if (cached) {
@@ -174,23 +187,11 @@ async function generatePreviewJpeg(filePath: string, loadSharp: SharpLoader): Pr
       void writeCachedPreview(cacheKey, jpeg)
       // Joint generation: derive the filmstrip thumbnail from the already
       // EXIF-rotated, ICC-tagged preview buffer so the original is read once.
-      // Best-effort: a thumbnail failure must not sink the preview.
-      try {
-        const thumbBuf = await sharp(jpeg)
-          .resize(THUMBNAIL_CANONICAL_WIDTH, THUMBNAIL_CANONICAL_HEIGHT, { fit: 'inside', withoutEnlargement: true })
-          .keepIccProfile()
-          .jpeg({ quality: 80 })
-          .toBuffer()
-        if (thumbBuf.length > 0) {
-          // Written under the THUMBNAIL key, not the preview key: the two
-          // families are namespaced separately ('v3' vs 'v2'), so reusing
-          // cacheKey here would store the thumbnail where no thumbnail read
-          // ever looks for it.
-          void writeCachedThumbnail(getThumbnailCacheKey(filePath, stats.mtimeMs, stats.size), thumbBuf)
-        }
-      } catch {
-        // Thumbnail derivation is opportunistic — the preview is what matters.
-      }
+      // Detached from the critical return path: the preview is what the
+      // caller is waiting on, and the derivation skips the transcode entirely
+      // when a thumbnail for this identity is already on disk. Best-effort: a
+      // thumbnail failure must not sink the preview.
+      void deriveThumbnailFromPreview(filePath, jpeg, mtimeMs, size)
       return jpeg
     }
   } catch (error) {
@@ -221,4 +222,29 @@ async function generatePreviewJpeg(filePath: string, loadSharp: SharpLoader): Pr
     }
   }
   return null
+}
+
+// Fire-and-forget thumbnail derivation, off the preview's return path. Skips
+// the transcode when the identity-keyed thumbnail already exists on disk.
+async function deriveThumbnailFromPreview(filePath: string, jpeg: Buffer, mtimeMs: number, size: number): Promise<void> {
+  try {
+    if (await hasThumbnailByIdentity(filePath, mtimeMs, size)) {
+      return // Already cached for this identity — no transcode needed.
+    }
+    const sharp = await getSharp()
+    const thumbBuf = await sharp(jpeg)
+      .resize(THUMBNAIL_CANONICAL_WIDTH, THUMBNAIL_CANONICAL_HEIGHT, { fit: 'inside', withoutEnlargement: true })
+      .keepIccProfile()
+      .jpeg({ quality: 80 })
+      .toBuffer()
+    if (thumbBuf.length > 0) {
+      // Written under the THUMBNAIL key, not the preview key: the two
+      // families are namespaced separately ('v3' vs 'v2'), so reusing
+      // cacheKey here would store the thumbnail where no thumbnail read
+      // ever looks for it.
+      void writeCachedThumbnail(getThumbnailCacheKey(filePath, mtimeMs, size), thumbBuf)
+    }
+  } catch {
+    // Thumbnail derivation is opportunistic — the preview is what matters.
+  }
 }

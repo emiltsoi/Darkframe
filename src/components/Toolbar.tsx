@@ -542,7 +542,7 @@ function Toolbar({
       {onToggleSidebar ? (
         <button
           type="button"
-          className="toolbar-button toolbar-button-secondary toolbar-icon-button"
+          className="toolbar-button toolbar-button-secondary toolbar-icon-button toolbar-sidebar-toggle"
           onClick={onToggleSidebar}
           aria-label="Toggle sidebar"
           title="Toggle sidebar"

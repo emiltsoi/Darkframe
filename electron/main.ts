@@ -1,11 +1,11 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, protocol, shell } from 'electron'
-import { promises as fs, readFileSync, writeFileSync } from 'node:fs'
+import { promises as fs, readFileSync, statSync, existsSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { DirectoryLoadResult, TagIndex } from './types.js'
 import { IMAGE_PICKER_EXTENSIONS, findImageFileInArgs, isImageFile } from './file-types.js'
 import { loadImageDimensions, loadMetadata, scanDirectory } from './scan.js'
-import { cleanupThumbnailCache, getSharp, getThumbnailJpeg, readThumbnailByIdentity } from './thumbnail-cache.js'
+import { cleanupThumbnailCache, getSharp, getThumbnailJpeg, readThumbnailByIdentity, getThumbnailCacheDir, getThumbnailCacheKey, type FileIdentity } from './thumbnail-cache.js'
 import { flushMetadataCache, hasPendingMetadataFlush, initMetadataCache } from './metadata-cache.js'
 import { cleanupPreviewCache, getPreviewJpeg, hasPreviewByIdentity, readPreviewByIdentity, PREVIEW_JPEG_QUALITY } from './preview-cache.js'
 import { configureCacheRuntime } from './cache-runtime.js'
@@ -503,7 +503,13 @@ if (!gotTheLock) {
       try {
         // Lazy: sharp's libvips stack must not load until the first copy.
         const sharp = await getSharp()
-        const png = await sharp(filePath).rotate().png().toBuffer()
+        // Cap the clipboard raster at the preview long edge: a 24MP+ photo
+        // would otherwise encode a huge lossless PNG for every paste.
+        const png = await sharp(filePath)
+          .rotate()
+          .resize(2560, 2560, { fit: 'inside', withoutEnlargement: true })
+          .png()
+          .toBuffer()
         if (png.length > 0) {
           const rotated = nativeImage.createFromBuffer(png)
           if (!rotated.isEmpty()) {
@@ -536,6 +542,10 @@ if (!gotTheLock) {
       if (typeof filePath !== 'string' || typeof nextName !== 'string') {
         return { ok: false as const, message: 'Invalid rename request.' }
       }
+      // The rename itself fires fs.watch; suppress the self-triggered reload —
+      // the renderer reloads the folder itself right after a successful rename
+      // (mirrors the tag-write suppression below).
+      directoryWatcher.suppressFor(800)
       const result = await renameImageFile(filePath, nextName)
       if (result.ok) {
         // Best-effort tag migration: the _tags.json entry for the old name
@@ -581,6 +591,9 @@ if (!gotTheLock) {
       if (typeof filePath !== 'string') {
         return { ok: false as const, message: 'Invalid file path.' }
       }
+      // The trash move fires fs.watch; suppress the self-triggered reload —
+      // the renderer reloads the folder itself right after trashing.
+      directoryWatcher.suppressFor(800)
       return trashImageFile(filePath, (p) => shell.trashItem(p))
     })
 
@@ -589,11 +602,20 @@ if (!gotTheLock) {
       if (typeof filePath !== 'string' || !isImageFile(filePath)) {
         return
       }
+      // Never decode the full-resolution original synchronously here: the
+      // cached thumbnail (~15 KB) is the icon source, and an uncached file
+      // gets an empty icon instead of a multi-megabyte sync decode that would
+      // stall the dragstart.
       let icon = nativeImage.createEmpty()
       try {
-        const loaded = nativeImage.createFromPath(filePath)
-        if (!loaded.isEmpty()) {
-          icon = loaded.resize({ width: 96 })
+        const stats = statSync(filePath)
+        const cacheKey = getThumbnailCacheKey(filePath, stats.mtimeMs, stats.size)
+        const thumbPath = path.join(getThumbnailCacheDir(), `${cacheKey}.jpg`)
+        if (existsSync(thumbPath)) {
+          const thumb = nativeImage.createFromPath(thumbPath)
+          if (!thumb.isEmpty()) {
+            icon = thumb.resize({ width: 96 })
+          }
         }
       } catch {
         icon = nativeImage.createEmpty()
@@ -664,8 +686,10 @@ if (!gotTheLock) {
       isImageFile,
       fetchOriginalFile: (filePath: string) => net.fetch(pathToFileURL(filePath).href),
       scheduleDecode,
-      getThumbnailJpeg,
-      getPreviewJpeg,
+      // Thread the URL's scan identity into miss generation so the generators
+      // skip their stat roundtrip; loadSharp stays at its default here.
+      getThumbnailJpeg: (filePath: string, identity?: FileIdentity) => getThumbnailJpeg(filePath, getSharp, identity),
+      getPreviewJpeg: (filePath: string, identity?: FileIdentity) => getPreviewJpeg(filePath, getSharp, identity),
       readThumbnailByIdentity,
       readPreviewByIdentity,
     }

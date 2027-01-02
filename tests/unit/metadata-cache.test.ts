@@ -127,6 +127,49 @@ describe('metadata cache', () => {
       await flushMetadataCache()
       expect(hasPendingMetadataFlush()).toBe(false)
     })
+
+    it('serialises overlapping flushes so a newer snapshot is never clobbered', async () => {
+      setCachedDimensions('/img/a.jpg', 100, 1000, 1920, 1080)
+
+      // Gate the first flush's write so it stays in flight.
+      let resolveWrite!: () => void
+      const writeGate = new Promise<void>((resolve) => {
+        resolveWrite = resolve
+      })
+      mockFs.writeFile.mockImplementationOnce(() => writeGate)
+
+      const first = flushMetadataCache()
+      // Newer data arrives while the first flush is in flight.
+      setCachedDimensions('/img/b.jpg', 200, 2000, 800, 600)
+      const second = flushMetadataCache()
+
+      resolveWrite()
+      await first
+      await second
+
+      // Two writes: the first snapshot (a only), then the trailing flush
+      // carrying both entries — never an older snapshot landing after newer.
+      expect(mockFs.writeFile).toHaveBeenCalledTimes(2)
+      const firstSnapshot = JSON.parse(mockFs.writeFile.mock.calls[0][1] as string)
+      expect(firstSnapshot[normaliseCachePath('/img/a.jpg')]).toEqual([100, 1000, 1920, 1080])
+      expect(firstSnapshot[normaliseCachePath('/img/b.jpg')]).toBeUndefined()
+      const secondSnapshot = JSON.parse(mockFs.writeFile.mock.calls[1][1] as string)
+      expect(secondSnapshot[normaliseCachePath('/img/a.jpg')]).toEqual([100, 1000, 1920, 1080])
+      expect(secondSnapshot[normaliseCachePath('/img/b.jpg')]).toEqual([200, 2000, 800, 600])
+      expect(hasPendingMetadataFlush()).toBe(false)
+    })
+
+    it('collapses a concurrent flush with no new data into the in-flight one', async () => {
+      setCachedDimensions('/img/a.jpg', 100, 1000, 1920, 1080)
+
+      const first = flushMetadataCache()
+      const second = flushMetadataCache()
+      await first
+      await second
+
+      expect(mockFs.writeFile).toHaveBeenCalledTimes(1)
+      expect(hasPendingMetadataFlush()).toBe(false)
+    })
   })
 
   describe('initMetadataCache', () => {

@@ -1,10 +1,12 @@
 // @vitest-environment node
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import sharp from 'sharp'
 import { createDarkframeServer, type DarkframeServer } from '../../server/app'
+import { createWatcherHub } from '../../server/watcher-hub'
+import { installWebBridge } from '../../src/api/web-bridge'
 import { configureCacheRuntime, resetCacheRuntimeForTests } from '../../electron/cache-runtime'
 import { resetMetadataCacheForTests } from '../../electron/metadata-cache'
 
@@ -125,6 +127,13 @@ async function postJson(urlPath: string, payload: unknown, headers: Record<strin
     body = text
   }
   return { status: response.status, body }
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!predicate() && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
 }
 
 describe('GET /api/config', () => {
@@ -479,5 +488,317 @@ describe('body limits', () => {
       body: '{not json',
     })
     expect(response.status).toBe(400)
+  })
+})
+
+describe('route(): unmatched API and media paths', () => {
+  it('404s unknown /api/* and /media/* instead of serving index.html', async () => {
+    const apiMiss = await fetch(`${baseUrl}/api/definitely-not-a-route`)
+    expect(apiMiss.status).toBe(404)
+    expect(apiMiss.headers.get('content-type')).toContain('application/json')
+    expect(await apiMiss.json()).toEqual({ error: 'Not found' })
+    const mediaMiss = await fetch(`${baseUrl}/media/definitely-not-a-route`)
+    expect(mediaMiss.status).toBe(404)
+    expect(await mediaMiss.json()).toEqual({ error: 'Not found' })
+  })
+})
+
+describe('media edge cases', () => {
+  it('404s the thumb fallback when the original vanishes mid-request', async () => {
+    const victim = path.join(root, 'vanish.jpg')
+    fs.writeFileSync(victim, Buffer.from('definitely-not-a-jpeg'))
+    const origStat = fs.promises.stat.bind(fs.promises)
+    let deleted = false
+    const statSpy = vi.spyOn(fs.promises, 'stat').mockImplementation(async (p, opts) => {
+      if (!deleted && String(p).toLowerCase() === victim.toLowerCase()) {
+        deleted = true
+        fs.rmSync(victim, { force: true })
+      }
+      return origStat(p, opts)
+    })
+    try {
+      const thumbRes = await fetch(`${baseUrl}/media/thumb?path=/vanish.jpg`)
+      expect(thumbRes.status).toBe(404)
+      expect(await thumbRes.json()).toEqual({ error: 'Not found' })
+    } finally {
+      statSpy.mockRestore()
+      fs.rmSync(victim, { force: true })
+    }
+  })
+
+  it('304s /media/original when If-None-Match matches the stat etag', async () => {
+    const first = await fetch(`${baseUrl}/media/original?path=/small.png`)
+    expect(first.status).toBe(200)
+    const etag = first.headers.get('etag')
+    expect(etag).toBeTruthy()
+    await first.text()
+    const second = await fetch(`${baseUrl}/media/original?path=/small.png`, {
+      headers: { 'If-None-Match': etag as string },
+    })
+    expect(second.status).toBe(304)
+    expect(second.headers.get('etag')).toBe(etag)
+  })
+})
+
+describe('POST /api/previews/warm', () => {
+  it('rejects batches over the 500-item cap', async () => {
+    const items = Array.from({ length: 501 }, () => ({ path: '/small.jpg', mtime: 1, size: 1 }))
+    const response = await postJson('/api/previews/warm', { items })
+    expect(response.status).toBe(400)
+  })
+})
+
+describe('static SPA: conditional requests', () => {
+  it('returns 304 with ETag and Cache-Control when If-None-Match matches', async () => {
+    const first = await fetch(`${baseUrl}/assets/app.js`)
+    expect(first.status).toBe(200)
+    const etag = first.headers.get('etag')
+    expect(etag).toBeTruthy()
+    await first.text()
+    const second = await fetch(`${baseUrl}/assets/app.js`, { headers: { 'If-None-Match': etag as string } })
+    expect(second.status).toBe(304)
+    expect(second.headers.get('etag')).toBe(etag)
+    expect(second.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    expect(await second.text()).toBe('')
+  })
+})
+
+describe('watcher-hub: re-arm after fs.watch failure', () => {
+  it('re-arms a dead handle automatically while subscribers remain', async () => {
+    const dir = makeTmpDir('pb-hub-rearm-')
+    const hub = createWatcherHub({ rearmMs: 30 })
+    const realWatch = fs.watch.bind(fs)
+    // Holder object: a plain `let` narrowed to null across the mock callback.
+    const live: { watcher: fs.FSWatcher | null } = { watcher: null }
+    const spy = vi.spyOn(fs, 'watch').mockImplementation(((
+      target: fs.PathLike,
+      listener?: (eventType: string, filename: string | Buffer | null) => void,
+    ) => {
+      const watcher = realWatch(target, listener)
+      live.watcher = watcher
+      return watcher
+    }) as typeof fs.watch)
+    try {
+      const events: string[] = []
+      const unsubscribe = hub.subscribe(dir, (event: { type: string }) => events.push(event.type))
+      expect(hub.activeWatcherCount()).toBe(1)
+      // The handle dies (network drop, unmount): the entry keeps its
+      // subscribers but drops the dead handle.
+      live.watcher?.emit('error', new Error('watch died'))
+      expect(hub.activeWatcherCount()).toBe(0)
+      // One debounced retry re-arms the watcher without any caller action.
+      await waitFor(() => hub.activeWatcherCount() === 1, 2000)
+      // Changes still flow through the re-armed watcher.
+      fs.writeFileSync(path.join(dir, 'after-rearm.txt'), 'x')
+      await waitFor(() => events.includes('change'), 2000)
+      unsubscribe()
+      expect(hub.activeWatcherCount()).toBe(0)
+    } finally {
+      spy.mockRestore()
+      hub.closeAll()
+    }
+  })
+
+  it('re-arms after the initial fs.watch throw', async () => {
+    const dir = makeTmpDir('pb-hub-throw-')
+    const hub = createWatcherHub({ rearmMs: 30 })
+    const realWatch = fs.watch.bind(fs)
+    let throwOnce = true
+    let calls = 0
+    const spy = vi.spyOn(fs, 'watch').mockImplementation(((
+      target: fs.PathLike,
+      listener?: (eventType: string, filename: string | Buffer | null) => void,
+    ) => {
+      calls++
+      if (throwOnce) {
+        throwOnce = false
+        throw new Error('spawn ENOSPC')
+      }
+      return realWatch(target, listener)
+    }) as typeof fs.watch)
+    try {
+      const unsubscribe = hub.subscribe(dir, () => {})
+      // The first arm failed: subscribers stay connected with no handle.
+      expect(hub.activeWatcherCount()).toBe(0)
+      expect(calls).toBe(1)
+      await waitFor(() => hub.activeWatcherCount() === 1, 2000)
+      expect(calls).toBe(2)
+      unsubscribe()
+      expect(hub.activeWatcherCount()).toBe(0)
+    } finally {
+      spy.mockRestore()
+      hub.closeAll()
+    }
+  })
+
+  it('clears a pending re-arm on zero-ref close and closeAll', async () => {
+    const dir = makeTmpDir('pb-hub-close-')
+    const hub = createWatcherHub({ rearmMs: 50 })
+    const realWatch = fs.watch.bind(fs)
+    let calls = 0
+    const live: { watcher: fs.FSWatcher | null } = { watcher: null }
+    const spy = vi.spyOn(fs, 'watch').mockImplementation(((
+      target: fs.PathLike,
+      listener?: (eventType: string, filename: string | Buffer | null) => void,
+    ) => {
+      calls++
+      const watcher = realWatch(target, listener)
+      live.watcher = watcher
+      return watcher
+    }) as typeof fs.watch)
+    try {
+      const unsubscribe = hub.subscribe(dir, () => {})
+      expect(calls).toBe(1)
+      live.watcher?.emit('error', new Error('dead'))
+      // Zero-ref close and closeAll must cancel the pending retry outright.
+      unsubscribe()
+      hub.closeAll()
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      expect(calls).toBe(1)
+      expect(hub.activeWatcherCount()).toBe(0)
+    } finally {
+      spy.mockRestore()
+      hub.closeAll()
+    }
+  })
+})
+
+describe('web-bridge: SSE ordering, error contracts, timeouts', () => {
+  const FAKE_CONFIG = {
+    version: '9.9.9-test',
+    rootLabel: 'Photos',
+    readOnly: false,
+    capabilities: {
+      browseSubdirs: true,
+      tags: true,
+      rename: false,
+      trash: false,
+      reveal: false,
+      dragOut: false,
+      autoUpdate: false,
+      download: true,
+    },
+  }
+
+  class FakeEventSource {
+    static instances: FakeEventSource[] = []
+    url: string
+    closed = false
+    constructor(url: string) {
+      this.url = url
+      FakeEventSource.instances.push(this)
+    }
+    addEventListener(): void {}
+    close(): void {
+      this.closed = true
+    }
+  }
+
+  function stubBrowserGlobals(): void {
+    vi.stubGlobal('window', {})
+    vi.stubGlobal('document', { documentElement: { dataset: {} } })
+    vi.stubGlobal('navigator', {})
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    FakeEventSource.instances = []
+  })
+
+  it('does not re-point the SSE watcher when a load fails', async () => {
+    stubBrowserGlobals()
+    vi.stubGlobal('EventSource', FakeEventSource)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request) => {
+        const url = String(input)
+        if (url.startsWith('/api/directory?path=%2Ffirst')) {
+          return new Response(JSON.stringify({ ok: true, images: [] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response(JSON.stringify({ ok: false, code: 'scan-failed', message: 'Could not scan the directory.' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        })
+      }),
+    )
+    const api = installWebBridge()
+    api.onDirectoryChanged(() => {})
+    const first = await api.loadDirectory('/first')
+    expect(first.ok).toBe(true)
+    expect(FakeEventSource.instances).toHaveLength(1)
+    expect(FakeEventSource.instances[0]?.url).toContain(encodeURIComponent('/first'))
+    const second = await api.loadDirectory('/second')
+    expect(second.ok).toBe(false)
+    // The failed load left the stream alone: no new EventSource, none closed.
+    expect(FakeEventSource.instances).toHaveLength(1)
+    expect(FakeEventSource.instances[0]?.closed).toBe(false)
+  })
+
+  it('updateTags resolves to { ok: false } when the POST fails', async () => {
+    stubBrowserGlobals()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request) => {
+        const url = String(input)
+        if (url === '/api/config') {
+          return new Response(JSON.stringify(FAKE_CONFIG), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response(JSON.stringify({ message: 'disk full' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        })
+      }),
+    )
+    const api = installWebBridge()
+    const result = await api.updateTags!('/', { names: ['a.jpg'], add: ['x'] })
+    expect(result).toEqual({ ok: false, message: 'disk full' })
+  })
+
+  it('updateTags resolves to { ok: false } when fetch rejects', async () => {
+    stubBrowserGlobals()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request) => {
+        const url = String(input)
+        if (url === '/api/config') {
+          return new Response(JSON.stringify(FAKE_CONFIG), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        throw new TypeError('Failed to fetch')
+      }),
+    )
+    const api = installWebBridge()
+    const result = await api.updateTags!('/', { names: ['a.jpg'] })
+    expect(result).toEqual({ ok: false, message: 'Failed to fetch' })
+  })
+
+  it('apiFetch aborts a hung request after the 30s timeout', async () => {
+    stubBrowserGlobals()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new Error('The operation was aborted.')))
+          }),
+      ),
+    )
+    const api = installWebBridge()
+    vi.useFakeTimers()
+    try {
+      const assertion = expect(api.readTagIndex('/')).rejects.toThrow('The operation was aborted.')
+      await vi.advanceTimersByTimeAsync(30_000)
+      await assertion
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
