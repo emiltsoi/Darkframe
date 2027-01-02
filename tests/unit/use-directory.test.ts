@@ -677,5 +677,114 @@ describe('useDirectory', () => {
       expect(calls.length).toBe(3)
       expect(calls[2][0]).toBe('/a')
     })
+
+    it('cancelLoad clears a pending watcher reload', async () => {
+      // A coalesced event belongs to the load it arrived during: cancelling
+      // that load must drop the event, not fire a phantom trailing reload
+      // when the superseded load settles.
+      const images = [makeImage('/a/1.jpg')]
+      const gate = deferred<DirectoryLoadResult>()
+      const loadMock = vi.fn()
+      loadMock.mockImplementationOnce(async () => ok(images))
+      loadMock.mockImplementationOnce(() => gate.promise)
+      loadMock.mockImplementation(async () => ok(images))
+      const api = makeApi({ loadDirectory: loadMock })
+      const { result } = renderHook(() => useDirectory({ api }))
+
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      await act(async () => {
+        await result.current.loadDirectory('/a')
+      })
+      expect(loadMock.mock.calls.length).toBe(1)
+
+      // A reload goes in flight and a watcher event coalesces against it.
+      act(() => {
+        void result.current.loadDirectory('/a')
+      })
+      expect(loadMock.mock.calls.length).toBe(2)
+      act(() => {
+        captureWatcherCallback(api).fire()
+      })
+
+      // Cancel supersedes the in-flight load AND drops the coalesced event.
+      act(() => {
+        result.current.cancelLoad()
+      })
+      await act(async () => {
+        gate.resolve(ok(images))
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      // The superseded load must not trigger a trailing reload.
+      expect(loadMock.mock.calls.length).toBe(2)
+
+      // A fresh event reloads immediately — the stale pending flag is gone.
+      await act(async () => {
+        captureWatcherCallback(api).fire()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(loadMock.mock.calls.length).toBe(3)
+    })
+
+    it('runs the trailing reload even when a superseded load is still settling', async () => {
+      // The trailing reload must not wait for the in-flight set to empty: an
+      // already-superseded load still settling would otherwise drop it, since
+      // its own finally never consumes the coalescing flag.
+      const images = [makeImage('/a/1.jpg')]
+      const gateA = deferred<DirectoryLoadResult>()
+      const gateB = deferred<DirectoryLoadResult>()
+      const loadMock = vi.fn()
+      loadMock.mockImplementationOnce(async () => ok(images)) // initial load
+      loadMock.mockImplementationOnce(() => gateA.promise) // superseded reload
+      loadMock.mockImplementationOnce(() => gateB.promise) // overlapping reload
+      loadMock.mockImplementation(async () => ok(images)) // trailing reload
+      const api = makeApi({ loadDirectory: loadMock })
+      const { result } = renderHook(() => useDirectory({ api }))
+
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      await act(async () => {
+        await result.current.loadDirectory('/a')
+      })
+      expect(loadMock.mock.calls.length).toBe(1)
+
+      // First reload goes in flight; an event coalesces against it.
+      act(() => {
+        void result.current.loadDirectory('/a')
+      })
+      act(() => {
+        captureWatcherCallback(api).fire()
+      })
+      // A second reload supersedes the first (dropping its coalesced event)
+      // and collects a fresh one of its own.
+      act(() => {
+        void result.current.loadDirectory('/a')
+      })
+      act(() => {
+        captureWatcherCallback(api).fire()
+      })
+
+      // The overlapping load settles while the superseded one is still in
+      // flight: the trailing reload must fire anyway.
+      await act(async () => {
+        gateB.resolve(ok(images))
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(loadMock.mock.calls.length).toBe(4)
+      expect(loadMock.mock.calls[3][0]).toBe('/a')
+
+      // The superseded load settles afterwards without side effects.
+      await act(async () => {
+        gateA.resolve(ok(images))
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(loadMock.mock.calls.length).toBe(4)
+    })
   })
 })

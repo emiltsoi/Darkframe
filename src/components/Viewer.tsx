@@ -1,6 +1,6 @@
 import type { FitMode, ImageItem, SlideshowTransition as SlideshowTransitionType, TagIndex } from '../types'
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react'
-import { memo, useState, useEffect, useMemo, useRef } from 'react'
+import { memo, useCallback, useState, useEffect, useMemo } from 'react'
 import {
   ChevronLeft,
   ChevronRight,
@@ -21,7 +21,8 @@ import {
 import { formatFileSize, formatResolution, formatDate } from '../utils/format'
 import { getRenderedImageSize } from '../utils/zoom'
 import { getEffectiveDimensions, type RotationDegrees } from '../utils/rotation'
-import { getDisplayUrl, isPreviewToOriginalUpgrade, isSamePreviewMetadataHydration } from '../utils/display'
+import { isSamePreviewMetadataHydration } from '../utils/display'
+import { useHotSwapUrl } from '../hooks/useHotSwapUrl'
 import { getTagEntry } from '../utils/tags'
 import ExifPanel, { type ExifData } from './ExifPanel'
 import SlideshowTransition from './SlideshowTransition'
@@ -127,6 +128,11 @@ function getViewerClassName(fitMode: FitMode) {
   }
 }
 
+// Stable identities for memoized children and gesture guards: a fresh closure
+// per render would defeat memo(ExifPanel) and re-bind the stage handlers.
+const NOOP = () => {}
+const STOP_PROPAGATION = (event: { stopPropagation: () => void }) => event.stopPropagation()
+
 // Phase A streaming and the preview→original hot-swap both lean on
 // isSamePreviewMetadataHydration, which lives in utils/display so the compare
 // panes share the exact same guard.
@@ -196,62 +202,10 @@ function Viewer({
   // The display URL is the fast disk-cached preview whenever it carries enough
   // pixels for the current fit mode; the full original only when zooming or
   // format requires it. Decode cost scales with pixels — this choice is what
-  // makes next-photo navigation cheap.
-  const displayUrl = useMemo(
-    () => (selectedImage ? getDisplayUrl(selectedImage, fitMode, customZoomPercent, stageSize) : ''),
-    [selectedImage, fitMode, customZoomPercent, stageSize],
-  )
-
-  // Hot-swap: when the display URL upgrades preview→original for the same
-  // image (zooming into detail), keep the preview on screen while the
-  // original preloads — a direct src swap blanks the img element for the
-  // entire stream+decode of a file 10x larger. Anything else (navigation,
-  // zooming back out) swaps immediately; previews make that cheap.
-  const [renderedUrl, setRenderedUrl] = useState(displayUrl)
-  const hydratedFromRef = useRef<{ renderedUrl: string; hydratedDisplayUrl: string } | null>(null)
-  useEffect(() => {
-    if (displayUrl === renderedUrl) {
-      return
-    }
-    if (isSamePreviewMetadataHydration(renderedUrl, displayUrl)) {
-      const prevHydration = hydratedFromRef.current
-      if (
-        prevHydration === null ||
-        prevHydration.renderedUrl !== renderedUrl ||
-        prevHydration.hydratedDisplayUrl === displayUrl
-      ) {
-        hydratedFromRef.current = { renderedUrl, hydratedDisplayUrl: displayUrl }
-        return
-      }
-      // A subsequent file modification after initial Phase A→B hydration
-      // must swap to the newer preview URL rather than staying pinned on v=0.
-      hydratedFromRef.current = null
-      setRenderedUrl(displayUrl)
-      return
-    }
-    if (!isPreviewToOriginalUpgrade(renderedUrl, displayUrl)) {
-      hydratedFromRef.current = null
-      setRenderedUrl(displayUrl)
-      return
-    }
-    let cancelled = false
-    const target = displayUrl
-    const preloader = new Image()
-    // Swapping even on error surfaces the broken-image state rather than
-    // soft-locking the viewer on a stale preview.
-    preloader.onload = preloader.onerror = () => {
-      if (!cancelled) {
-        hydratedFromRef.current = null
-        setRenderedUrl(target)
-      }
-    }
-    preloader.src = target
-    return () => {
-      cancelled = true
-      preloader.onload = preloader.onerror = null
-      preloader.src = ''
-    }
-  }, [displayUrl, renderedUrl])
+  // makes next-photo navigation cheap. The preview→original hot-swap hold
+  // (preview stays on screen while the original preloads) lives in
+  // useHotSwapUrl, shared verbatim with the compare panes.
+  const { displayUrl, renderedUrl } = useHotSwapUrl(selectedImage, fitMode, customZoomPercent, stageSize)
 
   // The parent resets naturalImageSize to {0,0} while the next image loads, so
   // keep the last NON-ZERO size in state to size skeleton placeholders and
@@ -451,7 +405,7 @@ function Viewer({
     return 'Fit'
   }, [fitMode, customZoomPercent, effectiveNaturalSize, renderedSize])
 
-  const handleZoomReadoutClick = () => {
+  const handleZoomReadoutClick = useCallback(() => {
     if (fitMode === 'actual' || fitMode === 'custom') {
       if (onFitScreen) {
         onFitScreen()
@@ -463,7 +417,17 @@ function Viewer({
     } else {
       onDoubleClick()
     }
-  }
+  }, [fitMode, onFitScreen, onDoubleClick, onActualSize])
+
+  const handleImageDragStart = useCallback(
+    (event: React.DragEvent<HTMLImageElement>) => {
+      event.preventDefault()
+      if (onStartFileDrag && selectedImage) {
+        onStartFileDrag(selectedImage.path)
+      }
+    },
+    [onStartFileDrag, selectedImage],
+  )
 
   if (!selectedImage) {
     const showOpenActions = Boolean(onBrowseFolder || onOpenPicture)
@@ -636,12 +600,7 @@ function Viewer({
               decoding="async"
               onLoad={onImageLoad}
               onError={onImageError}
-              onDragStart={(event) => {
-                event.preventDefault()
-                if (onStartFileDrag) {
-                  onStartFileDrag(selectedImage.path)
-                }
-              }}
+              onDragStart={handleImageDragStart}
             />
           )}
           {isImageLoading ? (
@@ -670,8 +629,8 @@ function Viewer({
             title="Previous image"
             disabled={!canNavigatePrev}
             onClick={onNavigatePrev}
-            onPointerDown={(event) => event.stopPropagation()}
-            onDoubleClick={(event) => event.stopPropagation()}
+            onPointerDown={STOP_PROPAGATION}
+            onDoubleClick={STOP_PROPAGATION}
           >
             <ChevronLeft size={22} strokeWidth={1.75} />
           </button>
@@ -684,8 +643,8 @@ function Viewer({
             title="Next image"
             disabled={!canNavigateNext}
             onClick={onNavigateNext}
-            onPointerDown={(event) => event.stopPropagation()}
-            onDoubleClick={(event) => event.stopPropagation()}
+            onPointerDown={STOP_PROPAGATION}
+            onDoubleClick={STOP_PROPAGATION}
           >
             <ChevronRight size={22} strokeWidth={1.75} />
           </button>
@@ -694,8 +653,8 @@ function Viewer({
           className={`viewer-zoom-hud${isSlideshowPlaying ? ' viewer-zoom-hud-quiet' : ''}`}
           role="toolbar"
           aria-label="Viewer zoom controls"
-          onPointerDown={(event) => event.stopPropagation()}
-          onDoubleClick={(event) => event.stopPropagation()}
+          onPointerDown={STOP_PROPAGATION}
+          onDoubleClick={STOP_PROPAGATION}
         >
           <button
             type="button"
@@ -756,7 +715,7 @@ function Viewer({
           exif={exifData ?? null}
           isLoading={isExifLoading}
           isOpen={!!isExifOpen && !isPictureMode}
-          onClose={onToggleExif ?? (() => {})}
+          onClose={onToggleExif ?? NOOP}
         />
       </div>
       <div

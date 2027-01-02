@@ -85,4 +85,25 @@ describe('useImageNavigation direction tracking', () => {
     act(() => result.current.goToNextImage())
     expect(result.current.selectedIndex).toBe(1)
   })
+
+  it('exposes the O(1) path maps and derives jump direction from the live selection prop', () => {
+    const images = [makeImage('/a/1.jpg'), makeImage('/a/2.jpg'), makeImage('/a/3.jpg')]
+    const { result } = renderHook(() => {
+      const [selectedIndex, setSelectedIndex] = useState(0)
+      const nav = useImageNavigation(images, images, setSelectedIndex, selectedIndex)
+      return { selectedIndex, setSelectedIndex, ...nav }
+    })
+
+    // The exported maps answer path lookups without a scan.
+    expect(result.current.imagesIndexByPath.get('/a/3.jpg')).toBe(2)
+    expect(result.current.filteredIndexByPath.get('/a/1.jpg')).toBe(0)
+
+    // The selection moved outside the hook (App's direct setSelectedIndex
+    // writes): the mirror tracks the prop, so a jump backwards from index 2
+    // reports -1 even though the hook itself never committed that selection.
+    act(() => result.current.setSelectedIndex(2))
+    act(() => result.current.selectFilteredIndex(0))
+    expect(result.current.directionRef.current).toBe(-1)
+    expect(result.current.selectedIndex).toBe(0)
+  })
 })

@@ -3,6 +3,7 @@ import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as Reac
 import {
   forwardRef,
   memo,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useMemo,
@@ -11,8 +12,15 @@ import {
 } from 'react'
 import { ArrowLeftRight, ChevronLeft, ChevronRight, Link2, Maximize, Minus, Plus, Star, Unlink2 } from 'lucide-react'
 import { formatFileSize, formatResolution } from '../utils/format'
-import { getDisplayUrl, isPreviewToOriginalUpgrade, isSamePreviewMetadataHydration } from '../utils/display'
 import { getTagEntry } from '../utils/tags'
+import { useHotSwapUrl } from '../hooks/useHotSwapUrl'
+import {
+  INTERACTIVE_TAP_SELECTOR,
+  TOUCH_DOUBLE_TAP_DISTANCE_PX,
+  TOUCH_DOUBLE_TAP_WINDOW_MS,
+  TOUCH_TAP_MAX_DURATION_MS,
+  TOUCH_TAP_MOVE_THRESHOLD_PX,
+} from '../utils/gesture'
 import { useViewport } from '../hooks/useViewport'
 import {
   ZOOM_STEP,
@@ -23,7 +31,6 @@ import {
 } from '../utils/zoom'
 import {
   computeAnchoredComparePan,
-  type CompareFitMode,
   type ComparePaneTransform,
   type CompareSide,
 } from '../utils/compare'
@@ -77,14 +84,9 @@ const INITIAL_TRANSFORM: ComparePaneTransform = {
 // state — the same 150ms window useViewerTransform uses.
 const WHEEL_PAN_QUIET_MS = 150
 
-// Touch tap geometry — identical thresholds to the Loupe (docs §4.2).
-const TOUCH_TAP_MOVE_THRESHOLD_PX = 10
-const TOUCH_TAP_MAX_DURATION_MS = 350
-const TOUCH_DOUBLE_TAP_WINDOW_MS = 300
-const TOUCH_DOUBLE_TAP_DISTANCE_PX = 36
+// Touch tap geometry lives in utils/gesture, shared verbatim with the Loupe
+// (docs §4.2).
 const TOUCH_SYNTHETIC_DBCLICK_SUPPRESS_MS = 400
-const INTERACTIVE_TAP_SELECTOR =
-  'button, a, input, select, .viewer-info-bar, .viewer-zoom-hud, .viewer-nav-chevron, .exif-panel'
 
 // Safari traps on the pane stage: no page zoom on pinch, no long-press callout,
 // no text selection while dragging a photo.
@@ -123,64 +125,171 @@ function paneImageStyle(
   }
 }
 
-// Per-pane preview→original hot-swap, mirroring Viewer.tsx: hold the previous
-// renderedUrl on screen while the upgraded URL preloads, so zooming to 100%
-// never blanks the pane. Navigation (a different path) swaps immediately.
-function usePaneHotSwapUrl(
+// Shared empty tag list: a fresh [] per render would break memo(ComparePane).
+const NO_TAGS: string[] = []
+
+// The pane's natural pixel box: the streamed metadata when present, else the
+// decoded <img>'s intrinsic size. Same math the gesture paths read through
+// leftImageRef/rightImageRef.
+function paneNaturalSize(
   image: ImageItem | null,
-  fitMode: CompareFitMode,
-  zoomPercent: number,
-  stageSize: { width: number; height: number } | undefined,
-): string {
-  const displayUrl = useMemo(
-    () => (image ? getDisplayUrl(image, fitMode, zoomPercent, stageSize) : ''),
-    [image, fitMode, zoomPercent, stageSize],
-  )
-  const [renderedUrl, setRenderedUrl] = useState(displayUrl)
-  const hydratedFromRef = useRef<{ renderedUrl: string; hydratedDisplayUrl: string } | null>(null)
-
-  useEffect(() => {
-    if (displayUrl === renderedUrl) {
-      return
-    }
-    if (isSamePreviewMetadataHydration(renderedUrl, displayUrl)) {
-      const prevHydration = hydratedFromRef.current
-      if (
-        prevHydration === null ||
-        prevHydration.renderedUrl !== renderedUrl ||
-        prevHydration.hydratedDisplayUrl === displayUrl
-      ) {
-        hydratedFromRef.current = { renderedUrl, hydratedDisplayUrl: displayUrl }
-        return
-      }
-      hydratedFromRef.current = null
-      setRenderedUrl(displayUrl)
-      return
-    }
-    if (!isPreviewToOriginalUpgrade(renderedUrl, displayUrl)) {
-      hydratedFromRef.current = null
-      setRenderedUrl(displayUrl)
-      return
-    }
-    let cancelled = false
-    const target = displayUrl
-    const preloader = new Image()
-    preloader.onload = preloader.onerror = () => {
-      if (!cancelled) {
-        hydratedFromRef.current = null
-        setRenderedUrl(target)
-      }
-    }
-    preloader.src = target
-    return () => {
-      cancelled = true
-      preloader.onload = preloader.onerror = null
-      preloader.src = ''
-    }
-  }, [displayUrl, renderedUrl])
-
-  return renderedUrl || displayUrl
+  img: HTMLImageElement | null,
+): { width: number; height: number } {
+  const width = image?.width ?? 0
+  const height = image?.height ?? 0
+  if (width > 0 && height > 0) {
+    return { width, height }
+  }
+  const naturalWidth = img?.naturalWidth ?? 0
+  const naturalHeight = img?.naturalHeight ?? 0
+  if (naturalWidth > 0 && naturalHeight > 0) {
+    return { width: naturalWidth, height: naturalHeight }
+  }
+  return { width: 0, height: 0 }
 }
+
+interface ComparePaneGestures {
+  onPointerDown: (side: CompareSide, event: ReactPointerEvent<HTMLDivElement>) => void
+  onPointerMove: (side: CompareSide, event: ReactPointerEvent<HTMLDivElement>) => void
+  onPointerUp: (side: CompareSide, event: ReactPointerEvent<HTMLDivElement>) => void
+  onPointerCancel: (side: CompareSide, event: ReactPointerEvent<HTMLDivElement>) => void
+  onDoubleClick: (side: CompareSide, event: ReactMouseEvent<HTMLDivElement>) => void
+}
+
+interface ComparePaneProps {
+  side: CompareSide
+  image: ImageItem | null
+  position: string
+  renderedUrl: string
+  transform: ComparePaneTransform
+  isActive: boolean
+  isFavorite: boolean
+  tags: string[]
+  isSharpened: boolean
+  selectedTags: Set<string>
+  readOnly: boolean
+  stageRef: React.RefObject<HTMLDivElement>
+  imgRef: React.RefObject<HTMLImageElement>
+  gestures: ComparePaneGestures
+  onFocusSide: (side: CompareSide) => void
+  onPaneContextMenu: (image: ImageItem, event: ReactMouseEvent) => void
+  onToggleFavorite?: (side: CompareSide) => void
+  onTagClick: (tag: string) => void
+}
+
+// Memoized pane: a transform commit on one unsynced pane must not reconcile
+// the other, so every prop the untouched pane sees keeps its identity.
+const ComparePane = memo(function ComparePane({
+  side,
+  image,
+  position,
+  renderedUrl,
+  transform,
+  isActive,
+  isFavorite,
+  tags,
+  isSharpened,
+  selectedTags,
+  readOnly,
+  stageRef,
+  imgRef,
+  gestures,
+  onFocusSide,
+  onPaneContextMenu,
+  onToggleFavorite,
+  onTagClick,
+}: ComparePaneProps) {
+  const imgStyle = paneImageStyle(transform, paneNaturalSize(image, imgRef.current))
+  const isZoomed = transform.fitMode !== 'fit-screen'
+  return (
+    <div
+      className={`compare-pane${isActive ? ' compare-pane-active' : ''}${isZoomed ? ' compare-pane-zoomed' : ''}`}
+      onClick={() => onFocusSide(side)}
+      onContextMenu={(event) => {
+        if (image) {
+          onPaneContextMenu(image, event)
+        }
+      }}
+    >
+      {/* Pointer capture and double-click live on the STAGE only: the footer
+          bar holds clickable tag chips, and a pane-wide pointerdown would
+          swallow their clicks (and double-clicks) while zoomed. */}
+      <div
+        className="compare-pane-stage"
+        ref={stageRef}
+        style={PANE_STAGE_TOUCH_STYLE}
+        onPointerDown={(event) => gestures.onPointerDown(side, event)}
+        onPointerMove={(event) => gestures.onPointerMove(side, event)}
+        onPointerUp={(event) => gestures.onPointerUp(side, event)}
+        onPointerCancel={(event) => gestures.onPointerCancel(side, event)}
+        onDoubleClick={(event) => gestures.onDoubleClick(side, event)}
+      >
+        {image ? (
+          <img
+            ref={imgRef}
+            className={`compare-pane-image${isZoomed ? ' compare-pane-image-zoomed' : ''}${isSharpened ? ' viewer-image-sharpened' : ''}`}
+            src={renderedUrl}
+            alt={image.name}
+            style={imgStyle}
+            decoding="async"
+            draggable={false}
+          />
+        ) : null}
+      </div>
+      <span className="compare-pane-badge" aria-hidden="true">
+        {side === 'left' ? 'A' : 'B'}
+      </span>
+      <div className="compare-pane-bar">
+        {onToggleFavorite && !readOnly ? (
+          <button
+            type="button"
+            className={`compare-pane-favorite${isFavorite ? ' compare-pane-favorite-active' : ''}`}
+            aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+            aria-pressed={isFavorite}
+            title="Favorite (Shift+F)"
+            onClick={(event) => {
+              // The bar lives inside the pane: stop the click from bubbling
+              // into the pane's focus handler.
+              event.stopPropagation()
+              onToggleFavorite(side)
+            }}
+          >
+            <Star
+              size={13}
+              strokeWidth={1.75}
+              fill={isFavorite ? 'currentColor' : 'none'}
+              aria-hidden="true"
+            />
+          </button>
+        ) : null}
+        <span className="compare-pane-pos">{position}</span>
+        <strong className="compare-pane-name" title={image?.name}>
+          {image?.name ?? ''}
+        </strong>
+        <span className="compare-pane-res">{image ? formatResolution(image) : ''}</span>
+        <span className="compare-pane-size">{image ? formatFileSize(image.size) : ''}</span>
+        {tags.length > 0 ? (
+          <span className="compare-pane-tags">
+            {tags.map((tag) => (
+              <button
+                key={tag}
+                type="button"
+                className={`viewer-tag viewer-tag-button${selectedTags.has(tag) ? ' viewer-tag-active' : ''}`}
+                aria-pressed={selectedTags.has(tag)}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onTagClick(tag)
+                }}
+              >
+                {tag}
+              </button>
+            ))}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  )
+})
 
 function CompareView({
   leftImage,
@@ -249,6 +358,11 @@ function CompareView({
   const wheelZoomRef = useRef<{ delta: number; clientX: number; clientY: number; side: CompareSide } | null>(null)
   const wheelZoomRafRef = useRef<number | null>(null)
   const wheelPanQuietTimerRef = useRef<number | null>(null)
+  // Touch pinch coalescing: one rAF commit per frame for the whole gesture,
+  // mirroring wheelZoomRafRef — 60-120Hz samples overwrite the pending sample
+  // instead of committing React state (and reading layout) per move.
+  const pinchRafRef = useRef<number | null>(null)
+  const pendingPinchRef = useRef<{ side: CompareSide; nextScale: number; midX: number; midY: number } | null>(null)
   // Per-pane live pointer set: a pinch is only recognised when BOTH fingers
   // landed on the same stage, and each pane tracks its own fingers.
   const panePointersRef = useRef<{ left: Map<number, { x: number; y: number }>; right: Map<number, { x: number; y: number }> }>({
@@ -272,17 +386,15 @@ function CompareView({
   const lastTouchDoubleTapAtRef = useRef(0)
 
   // Latest-value refs for the gesture handlers and the imperative handle.
-  // The image refs are assigned during render (the standard latest-ref
-  // pattern) so the once-captured applyZoom closure always reads the current
-  // pane images for natural-size math.
+  // The image refs are mirrored in the effect below instead of written during
+  // render; the once-captured applyZoom closure still reads the current pane
+  // images for natural-size math because effects run before any event.
   const isSyncedRef = useRef(isSynced)
   const activeSideRef = useRef(activeSide)
   const onToggleSyncRef = useRef(onToggleSync)
   const onSwapRef = useRef(onSwap)
   const leftImageRef = useRef(leftImage)
   const rightImageRef = useRef(rightImage)
-  leftImageRef.current = leftImage
-  rightImageRef.current = rightImage
   const leftPathRef = useRef(leftImage?.path ?? null)
   const rightPathRef = useRef(rightImage?.path ?? null)
 
@@ -291,6 +403,8 @@ function CompareView({
     activeSideRef.current = activeSide
     onToggleSyncRef.current = onToggleSync
     onSwapRef.current = onSwap
+    leftImageRef.current = leftImage
+    rightImageRef.current = rightImage
   })
 
   // Single writer for transform state: keeps the ref and the live pan refs in
@@ -321,19 +435,7 @@ function CompareView({
   }
 
   const getNaturalSize = (side: CompareSide): { width: number; height: number } => {
-    const image = side === 'left' ? leftImageRef.current : rightImageRef.current
-    const width = image?.width ?? 0
-    const height = image?.height ?? 0
-    if (width > 0 && height > 0) {
-      return { width, height }
-    }
-    const img = getImg(side)
-    const naturalWidth = img?.naturalWidth ?? 0
-    const naturalHeight = img?.naturalHeight ?? 0
-    if (naturalWidth > 0 && naturalHeight > 0) {
-      return { width: naturalWidth, height: naturalHeight }
-    }
-    return { width: 0, height: 0 }
+    return paneNaturalSize(side === 'left' ? leftImageRef.current : rightImageRef.current, getImg(side))
   }
 
   // The pane's CURRENT display zoom percent — the pinch baseline. Mirrors the
@@ -419,6 +521,33 @@ function CompareView({
     }
   }
 
+  // One coalesced rAF for the whole pinch gesture: the latest sample lands once
+  // per frame instead of re-rendering both panes on every touch move.
+  const schedulePinchCommit = () => {
+    if (pinchRafRef.current === null) {
+      pinchRafRef.current = requestAnimationFrame(() => {
+        pinchRafRef.current = null
+        commitPendingPinch()
+      })
+    }
+  }
+
+  const cancelPendingPinchRaf = () => {
+    if (pinchRafRef.current !== null) {
+      cancelAnimationFrame(pinchRafRef.current)
+      pinchRafRef.current = null
+    }
+  }
+
+  const commitPendingPinch = () => {
+    const pending = pendingPinchRef.current
+    pendingPinchRef.current = null
+    if (!pending) {
+      return
+    }
+    applyZoomAtScale(pending.side, pending.nextScale, pending.midX, pending.midY)
+  }
+
   const commitLivePans = () => {
     applyTransforms((current) => ({
       left: { ...current.left, pan: { x: leftLivePanRef.current.x, y: leftLivePanRef.current.y } },
@@ -446,16 +575,22 @@ function CompareView({
         multiTouch: pointers.size >= 2,
         interactiveTarget: Boolean(interactive),
       }
-      if (pointers.size >= 2) {
-        // A second finger cancels the pan drag and starts a pinch.
-        if (dragStateRef.current.isDragging) {
-          dragStateRef.current.isDragging = false
-          dragStateRef.current.pointerId = null
-          cancelPendingPanRaf()
-        }
-        const otherId = Array.from(pointers.keys()).find((id) => id !== event.pointerId)
-        const other = otherId === undefined ? undefined : pointers.get(otherId)
-        if (other) {
+        if (pointers.size >= 2) {
+          // A second finger cancels the pan drag and starts a pinch.
+          if (dragStateRef.current.isDragging) {
+            dragStateRef.current.isDragging = false
+            dragStateRef.current.pointerId = null
+            cancelPendingPanRaf()
+          }
+          let otherId: number | undefined
+          for (const id of pointers.keys()) {
+            if (id !== event.pointerId) {
+              otherId = id
+              break
+            }
+          }
+          const other = otherId === undefined ? undefined : pointers.get(otherId)
+          if (other) {
           pinchRef.current = {
             side,
             initialDistance: Math.hypot(other.x - event.clientX, other.y - event.clientY),
@@ -513,14 +648,27 @@ function CompareView({
 
     const pinch = pinchRef.current
     if (pinch && pinch.side === side && pointers.size >= 2) {
-      const otherId = Array.from(pointers.keys()).find((id) => id !== event.pointerId)
+      let otherId: number | undefined
+      for (const id of pointers.keys()) {
+        if (id !== event.pointerId) {
+          otherId = id
+          break
+        }
+      }
       const other = otherId === undefined ? undefined : pointers.get(otherId)
       if (other && pinch.initialDistance > 0) {
         const distance = Math.hypot(other.x - event.clientX, other.y - event.clientY)
         const midX = (other.x + event.clientX) / 2
         const midY = (other.y + event.clientY) / 2
-        const nextScale = clampZoomPercent(pinch.initialScale * (distance / pinch.initialDistance))
-        applyZoomAtScale(side, nextScale, midX, midY)
+        // Coalesce per-move pinch samples into one commit per frame: a pinch
+        // otherwise re-renders both panes (and reads layout) on every move.
+        pendingPinchRef.current = {
+          side,
+          nextScale: clampZoomPercent(pinch.initialScale * (distance / pinch.initialDistance)),
+          midX,
+          midY,
+        }
+        schedulePinchCommit()
       }
       return
     }
@@ -557,6 +705,10 @@ function CompareView({
     pointers.delete(event.pointerId)
     if (pointers.size < 2) {
       pinchRef.current = null
+      // The pinch is over: cancel the pending frame and commit its last
+      // sample so the release never loses the final scale.
+      cancelPendingPinchRaf()
+      commitPendingPinch()
     }
     const drag = dragStateRef.current
     if (drag.isDragging && drag.pointerId === event.pointerId) {
@@ -604,7 +756,7 @@ function CompareView({
     ) {
       lastTapRef.current = null
       lastTouchDoubleTapAtRef.current = now
-      togglePaneZoomAtPoint(side, event.clientX, event.clientY)
+      applyPaneZoomToggle(side, event.clientX, event.clientY)
       return
     }
     lastTapRef.current = { x: event.clientX, y: event.clientY, time: now, side }
@@ -675,11 +827,39 @@ function CompareView({
     applyPaneZoomToggle(side, event.clientX, event.clientY)
   }
 
-  // Touch double-tap reuses the exact fit ↔ 100% toggle the double-click runs,
-  // anchored at the tap point.
-  const togglePaneZoomAtPoint = (side: CompareSide, clientX: number, clientY: number) => {
-    applyPaneZoomToggle(side, clientX, clientY)
-  }
+  // Stable identities for the memoized panes: a transform commit on one pane
+  // must not reconcile the other, so the gesture props never change identity.
+  const paneGestureRef = useRef({
+    onPointerDown: handlePanePointerDown,
+    onPointerMove: handlePanePointerMove,
+    onPointerUp: handlePanePointerUp,
+    onPointerCancel: handlePanePointerCancel,
+    onDoubleClick: handlePaneDoubleClick,
+  })
+  useEffect(() => {
+    paneGestureRef.current = {
+      onPointerDown: handlePanePointerDown,
+      onPointerMove: handlePanePointerMove,
+      onPointerUp: handlePanePointerUp,
+      onPointerCancel: handlePanePointerCancel,
+      onDoubleClick: handlePaneDoubleClick,
+    }
+  })
+  const stablePaneGestures = useMemo(
+    () => ({
+      onPointerDown: (side: CompareSide, event: ReactPointerEvent<HTMLDivElement>) =>
+        paneGestureRef.current.onPointerDown(side, event),
+      onPointerMove: (side: CompareSide, event: ReactPointerEvent<HTMLDivElement>) =>
+        paneGestureRef.current.onPointerMove(side, event),
+      onPointerUp: (side: CompareSide, event: ReactPointerEvent<HTMLDivElement>) =>
+        paneGestureRef.current.onPointerUp(side, event),
+      onPointerCancel: (side: CompareSide, event: ReactPointerEvent<HTMLDivElement>) =>
+        paneGestureRef.current.onPointerCancel(side, event),
+      onDoubleClick: (side: CompareSide, event: ReactMouseEvent<HTMLDivElement>) =>
+        paneGestureRef.current.onDoubleClick(side, event),
+    }),
+    [],
+  )
 
   // Pinch zoom: an explicit target scale anchored at the finger midpoint. Both
   // panes move in lockstep while Sync Lock is on, only the pinched pane when
@@ -968,6 +1148,23 @@ function CompareView({
     })
   }
 
+  // Header button callbacks: stable identities so the header never re-creates
+  // closures per render and the zoom handlers stay single-writer through the
+  // latest applyZoom.
+  const applyZoomRef = useRef(applyZoom)
+  useEffect(() => {
+    applyZoomRef.current = applyZoom
+  })
+  const handleZoomIn = useCallback(() => applyZoomRef.current('in'), [])
+  const handleZoomOut = useCallback(() => applyZoomRef.current('out'), [])
+  const handleZoomFit = useCallback(() => applyZoomRef.current('fit'), [])
+  const handleZoomReadoutClick = useCallback(() => {
+    const active = transformsRef.current[activeSideRef.current]
+    applyZoomRef.current(active.fitMode === 'fit-screen' ? 'actual' : 'fit')
+  }, [])
+  const handleStepPrev = useCallback(() => onStepActivePane?.(-1), [onStepActivePane])
+  const handleStepNext = useCallback(() => onStepActivePane?.(1), [onStepActivePane])
+
   useImperativeHandle(
     ref,
     () => ({
@@ -988,17 +1185,26 @@ function CompareView({
         ? '100%'
         : 'Fit'
 
-  const handleZoomReadoutClick = () => {
-    applyZoom(activeTransform.fitMode === 'fit-screen' ? 'actual' : 'fit')
-  }
-
-  const leftRenderedUrl = usePaneHotSwapUrl(leftImage, transforms.left.fitMode, transforms.left.zoomPercent, leftStageSize)
-  const rightRenderedUrl = usePaneHotSwapUrl(rightImage, transforms.right.fitMode, transforms.right.zoomPercent, rightStageSize)
+  const leftHotSwap = useHotSwapUrl(leftImage, transforms.left.fitMode, transforms.left.zoomPercent, leftStageSize)
+  const rightHotSwap = useHotSwapUrl(rightImage, transforms.right.fitMode, transforms.right.zoomPercent, rightStageSize)
+  const leftRenderedUrl = leftHotSwap.renderedUrl || leftHotSwap.displayUrl
+  const rightRenderedUrl = rightHotSwap.renderedUrl || rightHotSwap.displayUrl
+  // Memoized tag lists: a fresh array per render would break memo(ComparePane).
+  const leftTags = useMemo(
+    () => (leftImage && tagIndex ? (getTagEntry(tagIndex.images, leftImage.name)?.tags ?? NO_TAGS) : NO_TAGS),
+    [leftImage, tagIndex],
+  )
+  const rightTags = useMemo(
+    () => (rightImage && tagIndex ? (getTagEntry(tagIndex.images, rightImage.name)?.tags ?? NO_TAGS) : NO_TAGS),
+    [rightImage, tagIndex],
+  )
 
   // Cleanup for every pending frame/timer.
   useEffect(
     () => () => {
       cancelPendingPanRaf()
+      cancelPendingPinchRaf()
+      pendingPinchRef.current = null
       cancelPendingWheelPanQuiet()
       if (wheelZoomRafRef.current !== null) {
         cancelAnimationFrame(wheelZoomRafRef.current)
@@ -1007,104 +1213,6 @@ function CompareView({
     },
     [],
   )
-
-  const renderPane = (side: CompareSide, image: ImageItem | null, position: string, renderedUrl: string) => {
-    const transform = transforms[side]
-    const isActive = activeSide === side
-    const isFavorite = side === 'left' ? leftIsFavorite : rightIsFavorite
-    const tags = image && tagIndex ? (getTagEntry(tagIndex.images, image.name)?.tags ?? []) : []
-    const natural = getNaturalSize(side)
-    const imgStyle = paneImageStyle(transform, natural)
-    const isZoomed = transform.fitMode !== 'fit-screen'
-    return (
-      <div
-        className={`compare-pane${isActive ? ' compare-pane-active' : ''}${isZoomed ? ' compare-pane-zoomed' : ''}`}
-        onClick={() => onFocusSide(side)}
-        onContextMenu={(event) => {
-          if (image) {
-            onPaneContextMenu(image, event)
-          }
-        }}
-      >
-        {/* Pointer capture and double-click live on the STAGE only: the footer
-            bar holds clickable tag chips, and a pane-wide pointerdown would
-            swallow their clicks (and double-clicks) while zoomed. */}
-        <div
-          className="compare-pane-stage"
-          ref={side === 'left' ? leftStageRef : rightStageRef}
-          style={PANE_STAGE_TOUCH_STYLE}
-          onPointerDown={(event) => handlePanePointerDown(side, event)}
-          onPointerMove={(event) => handlePanePointerMove(side, event)}
-          onPointerUp={(event) => handlePanePointerUp(side, event)}
-          onPointerCancel={(event) => handlePanePointerCancel(side, event)}
-          onDoubleClick={(event) => handlePaneDoubleClick(side, event)}
-        >
-          {image ? (
-            <img
-              ref={side === 'left' ? leftImgRef : rightImgRef}
-              className={`compare-pane-image${isZoomed ? ' compare-pane-image-zoomed' : ''}${isSharpened ? ' viewer-image-sharpened' : ''}`}
-              src={renderedUrl}
-              alt={image.name}
-              style={imgStyle}
-              decoding="async"
-              draggable={false}
-            />
-          ) : null}
-        </div>
-        <span className="compare-pane-badge" aria-hidden="true">
-          {side === 'left' ? 'A' : 'B'}
-        </span>
-        <div className="compare-pane-bar">
-          {onToggleFavorite && !readOnly ? (
-            <button
-              type="button"
-              className={`compare-pane-favorite${isFavorite ? ' compare-pane-favorite-active' : ''}`}
-              aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
-              aria-pressed={isFavorite}
-              title="Favorite (Shift+F)"
-              onClick={(event) => {
-                // The bar lives inside the pane: stop the click from bubbling
-                // into the pane's focus handler.
-                event.stopPropagation()
-                onToggleFavorite(side)
-              }}
-            >
-              <Star
-                size={13}
-                strokeWidth={1.75}
-                fill={isFavorite ? 'currentColor' : 'none'}
-                aria-hidden="true"
-              />
-            </button>
-          ) : null}
-          <span className="compare-pane-pos">{position}</span>
-          <strong className="compare-pane-name" title={image?.name}>
-            {image?.name ?? ''}
-          </strong>
-          <span className="compare-pane-res">{image ? formatResolution(image) : ''}</span>
-          <span className="compare-pane-size">{image ? formatFileSize(image.size) : ''}</span>
-          {tags.length > 0 ? (
-            <span className="compare-pane-tags">
-              {tags.map((tag) => (
-                <button
-                  key={tag}
-                  type="button"
-                  className={`viewer-tag viewer-tag-button${selectedTags.has(tag) ? ' viewer-tag-active' : ''}`}
-                  aria-pressed={selectedTags.has(tag)}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    onTagClick(tag)
-                  }}
-                >
-                  {tag}
-                </button>
-              ))}
-            </span>
-          ) : null}
-        </div>
-      </div>
-    )
-  }
 
   return (
     <div className="compare-view" role="region" aria-label="Compare mode">
@@ -1143,7 +1251,7 @@ function CompareView({
               className="compare-step-btn"
               aria-label="Previous photo"
               title="Previous photo"
-              onClick={() => onStepActivePane(-1)}
+              onClick={handleStepPrev}
             >
               <ChevronLeft size={13} strokeWidth={1.75} aria-hidden="true" />
             </button>
@@ -1152,7 +1260,7 @@ function CompareView({
               className="compare-step-btn"
               aria-label="Next photo"
               title="Next photo"
-              onClick={() => onStepActivePane(1)}
+              onClick={handleStepNext}
             >
               <ChevronRight size={13} strokeWidth={1.75} aria-hidden="true" />
             </button>
@@ -1164,7 +1272,7 @@ function CompareView({
             className="compare-zoom-btn"
             aria-label="Zoom out"
             title="Zoom out"
-            onClick={() => applyZoom('out')}
+            onClick={handleZoomOut}
           >
             <Minus size={13} strokeWidth={1.75} />
           </button>
@@ -1182,7 +1290,7 @@ function CompareView({
             className="compare-zoom-btn"
             aria-label="Zoom in"
             title="Zoom in"
-            onClick={() => applyZoom('in')}
+            onClick={handleZoomIn}
           >
             <Plus size={13} strokeWidth={1.75} />
           </button>
@@ -1191,7 +1299,7 @@ function CompareView({
             className="compare-zoom-btn"
             aria-label="Fit to screen"
             title="Fit to screen"
-            onClick={() => applyZoom('fit')}
+            onClick={handleZoomFit}
           >
             <Maximize size={13} strokeWidth={1.75} />
           </button>
@@ -1201,8 +1309,46 @@ function CompareView({
         </div>
       </div>
       <div className="compare-split">
-        {renderPane('left', leftImage, leftPosition, leftRenderedUrl)}
-        {renderPane('right', rightImage, rightPosition, rightRenderedUrl)}
+        <ComparePane
+          side="left"
+          image={leftImage}
+          position={leftPosition}
+          renderedUrl={leftRenderedUrl}
+          transform={transforms.left}
+          isActive={activeSide === 'left'}
+          isFavorite={leftIsFavorite}
+          tags={leftTags}
+          isSharpened={isSharpened}
+          selectedTags={selectedTags}
+          readOnly={readOnly}
+          stageRef={leftStageRef}
+          imgRef={leftImgRef}
+          gestures={stablePaneGestures}
+          onFocusSide={onFocusSide}
+          onPaneContextMenu={onPaneContextMenu}
+          onToggleFavorite={onToggleFavorite}
+          onTagClick={onTagClick}
+        />
+        <ComparePane
+          side="right"
+          image={rightImage}
+          position={rightPosition}
+          renderedUrl={rightRenderedUrl}
+          transform={transforms.right}
+          isActive={activeSide === 'right'}
+          isFavorite={rightIsFavorite}
+          tags={rightTags}
+          isSharpened={isSharpened}
+          selectedTags={selectedTags}
+          readOnly={readOnly}
+          stageRef={rightStageRef}
+          imgRef={rightImgRef}
+          gestures={stablePaneGestures}
+          onFocusSide={onFocusSide}
+          onPaneContextMenu={onPaneContextMenu}
+          onToggleFavorite={onToggleFavorite}
+          onTagClick={onTagClick}
+        />
       </div>
     </div>
   )

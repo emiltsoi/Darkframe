@@ -1449,6 +1449,56 @@ describe('App composition', () => {
     await waitFor(() => expect(readExif).toHaveBeenCalledTimes(2))
   })
 
+  it('skips the EXIF read while the selected image is still a metadata skeleton', async () => {
+    const readExif = vi.fn(async () => null)
+    let releaseMetadata: (value: Array<{ path: string; size: number; modifiedTime: number; width: number | null; height: number | null; mimeType: string; isAnimated: boolean }>) => void = () => {}
+    api = makeApi({
+      readExif,
+      loadDirectory: vi.fn(async () => ({
+        ok: true as const,
+        images: [
+          {
+            path: '/a/1.jpg',
+            name: '1.jpg',
+            size: 0,
+            modifiedTime: 0,
+            width: null,
+            height: null,
+            resolution: null,
+            mimeType: 'image/jpeg',
+            isAnimated: false,
+            metadataPending: true,
+          },
+        ],
+      })),
+      // Gated so the Phase B hydration lands exactly when the test says.
+      loadMetadata: vi.fn(
+        () =>
+          new Promise<Array<{ path: string; size: number; modifiedTime: number; width: number | null; height: number | null; mimeType: string; isAnimated: boolean }>>((resolve) => {
+            releaseMetadata = resolve
+          }),
+      ),
+    })
+    window.pictureBrowserAPI = api
+    render(<App />)
+    await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 1'))
+
+    // Open the panel while the skeleton is still pending: no IPC read yet —
+    // the cache key would be path|0|0 and the read would repeat the moment
+    // Phase B hydrates the real stats.
+    fireEvent.keyDown(window, { key: 'i' })
+    await waitFor(() => expect(screen.getByRole('complementary', { name: 'Photo information' })).toBeTruthy())
+    expect(readExif).not.toHaveBeenCalled()
+
+    // Phase B hydrates: the real stats land and the single read fires.
+    await act(async () => {
+      releaseMetadata([
+        { path: '/a/1.jpg', size: 2048, modifiedTime: 1000, width: 4000, height: 3000, mimeType: 'image/jpeg', isAnimated: false },
+      ])
+    })
+    await waitFor(() => expect(readExif).toHaveBeenCalledWith('/a/1.jpg'))
+  })
+
   it('hides the cursor and shows the exit pill via direct DOM writes in picture mode', async () => {
     render(<App />)
     await waitFor(() => expect(screen.getByLabelText('Image position')).toHaveTextContent('1 / 2'))

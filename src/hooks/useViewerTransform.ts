@@ -11,26 +11,42 @@ import {
 import { getEffectiveDimensions, type RotationDegrees } from '../utils/rotation'
 import { createWheelAccumulator } from '../utils/wheel'
 import { usePersistedState } from './usePersistedState'
+import {
+  INTERACTIVE_TAP_SELECTOR,
+  TOUCH_DOUBLE_TAP_DISTANCE_PX,
+  TOUCH_DOUBLE_TAP_WINDOW_MS,
+  TOUCH_TAP_MAX_DURATION_MS,
+  TOUCH_TAP_MOVE_THRESHOLD_PX,
+} from '../utils/gesture'
 
 // Quiet period after which a picture-mode wheel-pan gesture commits its live
 // pan into React state. Mirrors the wheel accumulator's quiet window: a new
 // wheel event within this window extends the gesture instead of committing.
 const WHEEL_PAN_QUIET_MS = 150
 
-// Touch tap geometry (docs/MOBILE-SAFARI-DESIGN.md §4.1). iOS Safari suppresses
-// the synthetic dblclick when `touch-action: none` is set, so taps are driven
-// from pointer events instead.
-const TOUCH_TAP_MOVE_THRESHOLD_PX = 10
-const TOUCH_TAP_MAX_DURATION_MS = 350
-const TOUCH_DOUBLE_TAP_WINDOW_MS = 300
-const TOUCH_DOUBLE_TAP_DISTANCE_PX = 36
+// Touch tap geometry (docs/MOBILE-SAFARI-DESIGN.md §4.1) lives in
+// utils/gesture, shared verbatim with the Compare panes.
 const TOUCH_SINGLE_TAP_DELAY_MS = 260
 // A browser that emits BOTH the pointer double-tap and a synthetic dblclick for
 // one gesture must not toggle the zoom twice.
 const TOUCH_SYNTHETIC_DBCLICK_SUPPRESS_MS = 400
-// Taps starting inside any of these never zoom or toggle the chrome.
-const INTERACTIVE_TAP_SELECTOR =
-  'button, a, input, select, .viewer-info-bar, .viewer-zoom-hud, .viewer-nav-chevron, .exif-panel'
+
+// Picture Mode's stage never scrolls (overflow hidden, the img is transformed
+// inside), so pannability and wheel-pan overflow both measure the rendered box
+// against the viewport instead of scrollWidth/scrollHeight.
+function getPictureModeOverflow(
+  stage: HTMLDivElement,
+  effectiveNaturalSize: { width: number; height: number },
+  fitMode: FitMode,
+  customZoomPercent: number,
+): { vertical: boolean; horizontal: boolean } {
+  const viewport = { width: stage.clientWidth, height: stage.clientHeight }
+  const rendered = getRenderedImageSize(effectiveNaturalSize, fitMode, customZoomPercent, viewport)
+  return {
+    vertical: rendered.height > viewport.height + 1,
+    horizontal: rendered.width > viewport.width + 1,
+  }
+}
 
 interface UseViewerTransformOptions {
   isPictureMode: boolean
@@ -51,6 +67,11 @@ interface UseViewerTransformOptions {
    *  not a double-tap, a pinch, a drag, or a tap inside interactive chrome.
    *  Omitted on desktop compositions, which never see a touch pointer. */
   onStageTap?: () => void
+  /** Whether the photo stage is currently mounted in the DOM. App passes
+   *  `viewMode === 'loupe'`; defaults true. Returning from Grid/Compare to
+   *  Loupe on the same selectedPath must rebind the non-passive wheel
+   *  listener and refresh the stage classes on the newly mounted node. */
+  isStageMounted?: boolean
 }
 
 export function useViewerTransform({
@@ -65,7 +86,9 @@ export function useViewerTransform({
   onNavigateNext,
   onNavigatePrev,
   onStageTap,
+  isStageMounted,
 }: UseViewerTransformOptions) {
+  const isStageMountedFlag = isStageMounted ?? true
   const [fitMode, setFitMode] = usePersistedState<FitMode>('pictureBrowser.fitMode', 'fit-screen')
   const [customZoomPercent, setCustomZoomPercent] = useState(100)
   const [picturePan, setPicturePan] = useState({ x: 0, y: 0 })
@@ -85,6 +108,20 @@ export function useViewerTransform({
     () => getEffectiveDimensions(naturalImageSize, rotation),
     [naturalImageSize, rotation],
   )
+
+  // Latest-value mirrors for the stable-identity callbacks below:
+  // getCurrentDisplayZoomPercent and changeFitMode must keep one referential
+  // identity across image navigation (memo(Toolbar) depends on it), so they
+  // read the navigation-varying inputs through refs instead of the render
+  // closure.
+  const selectedPathRef = useRef(selectedPath)
+  const naturalImageSizeRef = useRef(naturalImageSize)
+  const effectiveNaturalSizeRef = useRef(effectiveNaturalSize)
+  useEffect(() => {
+    selectedPathRef.current = selectedPath
+    naturalImageSizeRef.current = naturalImageSize
+    effectiveNaturalSizeRef.current = effectiveNaturalSize
+  })
 
   const livePanRef = useRef({ x: 0, y: 0 })
   const panRafRef = useRef<number | null>(null)
@@ -146,7 +183,7 @@ export function useViewerTransform({
   // Window resize listeners bind once and read latest values from refs; the
   // stage-size guard skips updates when the geometry did not actually change.
   const lastStageSizeRef = useRef({ width: 0, height: 0 })
-  const pannableStateRef = useRef({ isPictureMode })
+  const pannableStateRef = useRef({ isPictureMode, effectiveNaturalSize, fitMode, customZoomPercent })
 
   const cancelPendingPanRaf = useCallback(() => {
     if (panRafRef.current !== null) {
@@ -334,24 +371,25 @@ export function useViewerTransform({
 
   const getCurrentDisplayZoomPercent = useCallback(() => {
     const imageElement = viewerImageRef.current
+    const effective = effectiveNaturalSizeRef.current
     const baseWidth =
-      rotation !== 0
-        ? effectiveNaturalSize.width
-        : imageElement?.naturalWidth ?? naturalImageSize.width
+      rotationRef.current !== 0
+        ? effective.width
+        : imageElement?.naturalWidth ?? naturalImageSizeRef.current.width
     const currentRenderedWidth = imageElement ? imageElement.getBoundingClientRect().width : renderedWidthRef.current
 
     return getDisplayZoomPercent(
-      effectiveNaturalSize,
+      effective,
       fitMode,
       customZoomPercent,
       isPictureMode,
       baseWidth,
       currentRenderedWidth,
     )
-  }, [viewerImageRef, effectiveNaturalSize, naturalImageSize.width, rotation, renderedWidthRef, fitMode, customZoomPercent, isPictureMode])
+  }, [viewerImageRef, renderedWidthRef, fitMode, customZoomPercent, isPictureMode])
 
   const changeFitMode = useCallback((nextFitMode: FitMode) => {
-    if (nextFitMode !== fitMode && selectedPath) {
+    if (nextFitMode !== fitMode && selectedPathRef.current) {
       setCustomZoomPercent(getCurrentDisplayZoomPercent())
     }
 
@@ -364,7 +402,7 @@ export function useViewerTransform({
     setFitMode(nextFitMode)
     cancelPendingPanRaf()
     setPicturePanIfChanged({ x: 0, y: 0 })
-  }, [fitMode, selectedPath, getCurrentDisplayZoomPercent, setFitMode, cancelPendingPanRaf, cancelPendingDoubleClickScrollRaf, cancelPendingZoomAnchorRaf, cancelPendingWheelPanQuiet, cancelPendingWheelZoom, cancelPendingWheelPan, setPicturePanIfChanged])
+  }, [fitMode, getCurrentDisplayZoomPercent, setFitMode, cancelPendingPanRaf, cancelPendingDoubleClickScrollRaf, cancelPendingZoomAnchorRaf, cancelPendingWheelPanQuiet, cancelPendingWheelZoom, cancelPendingWheelPan, setPicturePanIfChanged])
 
   const zoomIn = useCallback(() => {
     if (fitMode === 'custom') {
@@ -397,12 +435,7 @@ export function useViewerTransform({
         horizontal: stage.scrollWidth > stage.clientWidth + 1,
       }
     }
-    const viewport = { width: stage.clientWidth, height: stage.clientHeight }
-    const rendered = getRenderedImageSize(effectiveNaturalSize, fitMode, customZoomPercent, viewport)
-    return {
-      vertical: rendered.height > viewport.height + 1,
-      horizontal: rendered.width > viewport.width + 1,
-    }
+    return getPictureModeOverflow(stage, effectiveNaturalSize, fitMode, customZoomPercent)
   }
 
   function handleViewerWheel(event: WheelEvent) {
@@ -531,8 +564,12 @@ export function useViewerTransform({
     }
 
       if (pointerState.activePointers.size === 1) {
-        const canPanHorizontally = isPictureMode ? true : stage.scrollWidth > stage.clientWidth
-        const canPanVertically = isPictureMode ? true : stage.scrollHeight > stage.clientHeight
+        // Picture Mode's stage never scrolls, so pannability is the rendered
+        // overflow check: at fit-screen a single finger must swipe-navigate
+        // instead of being trapped in a drag that clamps to zero.
+        const overflow = getWheelPanOverflow()
+        const canPanHorizontally = isPictureMode ? overflow.horizontal : stage.scrollWidth > stage.clientWidth
+        const canPanVertically = isPictureMode ? overflow.vertical : stage.scrollHeight > stage.clientHeight
         if (canPanHorizontally || canPanVertically) {
           dragStateRef.current = {
             isDragging: true,
@@ -630,7 +667,15 @@ export function useViewerTransform({
     }
 
     if (pointers.size === 2 && pointers.has(event.pointerId)) {
-      const otherId = Array.from(pointers.keys()).find((id) => id !== event.pointerId)
+      // Find the other pointer by iteration: Array.from allocated a throwaway
+      // array on every pinch move.
+      let otherId: number | undefined
+      for (const id of pointers.keys()) {
+        if (id !== event.pointerId) {
+          otherId = id
+          break
+        }
+      }
       if (otherId === undefined) return
 
       const other = pointers.get(otherId)
@@ -854,14 +899,16 @@ export function useViewerTransform({
   // React registers onWheel as a passive listener at the root, which makes
   // preventDefault() a no-op — bind a native non-passive listener on the stage.
   // Keyed on path (not the item object) so background dimension merges don't
-  // churn the listener subscription.
+  // churn the listener subscription, and on isStageMounted so returning from
+  // Grid/Compare to Loupe on the same selectedPath rebinds onto the newly
+  // mounted stage node.
   useEffect(() => {
     const stage = viewerStageRef.current
     if (!stage) return
     const listener = (event: WheelEvent) => wheelHandlerRef.current(event)
     stage.addEventListener('wheel', listener, { passive: false })
     return () => stage.removeEventListener('wheel', listener)
-  }, [viewerStageRef, selectedPath])
+  }, [viewerStageRef, selectedPath, isStageMountedFlag])
 
   // The gesturestart guard lives in Viewer.tsx keyed on the stage mount: when
   // the app boots in Mobile Grid View the Viewer is unmounted, so a ref-only
@@ -874,9 +921,19 @@ export function useViewerTransform({
     if (!stage) {
       return
     }
-    const canPan = pannableStateRef.current.isPictureMode
-      ? true
-      : stage.scrollWidth > stage.clientWidth || stage.scrollHeight > stage.clientHeight
+    const state = pannableStateRef.current
+    let canPan: boolean
+    if (state.isPictureMode) {
+      const overflow = getPictureModeOverflow(
+        stage,
+        state.effectiveNaturalSize,
+        state.fitMode,
+        state.customZoomPercent,
+      )
+      canPan = overflow.horizontal || overflow.vertical
+    } else {
+      canPan = stage.scrollWidth > stage.clientWidth || stage.scrollHeight > stage.clientHeight
+    }
     stage.classList.toggle('viewer-stage-pannable', canPan)
   }, [viewerStageRef])
 
@@ -907,13 +964,13 @@ export function useViewerTransform({
   }, [viewerStageRef, updatePannableClass, updateRenderedWidth])
 
   useEffect(() => {
-    pannableStateRef.current.isPictureMode = isPictureMode
+    pannableStateRef.current = { isPictureMode, effectiveNaturalSize, fitMode, customZoomPercent }
     updatePannableClass()
-  }, [isPictureMode, fitMode, customZoomPercent, naturalImageSize, selectedPath, updatePannableClass])
+  }, [isPictureMode, effectiveNaturalSize, fitMode, customZoomPercent, selectedPath, isStageMountedFlag, updatePannableClass])
 
   useEffect(() => {
     updateRenderedWidth()
-  }, [fitMode, customZoomPercent, selectedPath, updateRenderedWidth])
+  }, [fitMode, customZoomPercent, selectedPath, isStageMountedFlag, updateRenderedWidth])
 
   useEffect(() => {
     window.addEventListener('resize', handleWindowResize)

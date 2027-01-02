@@ -278,6 +278,12 @@ export function useDirectory({ api, ready = true, onError, onLoaded }: UseDirect
     }
 
     const requestId = ++loadRequestIdRef.current
+    // A new load supersedes any older in-flight one: its scan is fresher than
+    // events that coalesced against the older load, so a pending trailing
+    // reload must not fire for it.
+    if (activeLoadIdsRef.current.size > 0) {
+      watcherReloadPendingRef.current = false
+    }
     activeLoadIdsRef.current.add(requestId)
     setIsLoading(true)
     // Content is stale while a DIFFERENT folder is being loaded — the list
@@ -287,27 +293,19 @@ export function useDirectory({ api, ready = true, onError, onLoaded }: UseDirect
     setContentStale(pathToLoad !== loadedDirectoryPathRef.current)
     setError('')
 
+    // The tag index is auxiliary data and must never block the folder
+    // display: it is fired in parallel with the scan and applied when it
+    // lands. Declared outside the try so every exit path can swallow its
+    // rejection — an unattached rejection would surface as an unhandled
+    // promise error.
+    let tagsPromise: Promise<TagIndex | null> | null = null
     try {
-      // The tag index is auxiliary data: its failure must never take the
-      // folder load down with it. Promise.all would reject the pair if the
-      // index read throws, reporting "failed to load" for a folder that
-      // loaded fine.
-      const [imagesResult, tagsResult] = await Promise.allSettled([
-        api.loadDirectory(pathToLoad),
-        api.readTagIndex(pathToLoad),
-      ])
-
-      if (imagesResult.status === 'rejected') {
-        throw imagesResult.reason
-      }
-      const load = imagesResult.value
-      const tagData = tagsResult.status === 'fulfilled' ? tagsResult.value : null
-      if (tagsResult.status === 'rejected') {
-        console.warn('Tag index unreadable; continuing without tags:', tagsResult.reason)
-      }
+      tagsPromise = api.readTagIndex(pathToLoad)
+      const load = await api.loadDirectory(pathToLoad)
 
       // A newer load superseded this request — drop the stale result.
       if (requestId !== loadRequestIdRef.current) {
+        void tagsPromise.catch(() => {})
         return false
       }
 
@@ -320,14 +318,21 @@ export function useDirectory({ api, ready = true, onError, onLoaded }: UseDirect
         setMetadataStreaming(false)
         setError(load.message)
         onErrorRef.current?.(load.message)
+        void tagsPromise.catch(() => {})
         return false
       }
       const loadedImages = load.images
 
+      // Different folder: the tags on screen belong to the previous folder —
+      // clear them now. A same-folder refresh keeps the current index until
+      // the fresh read lands below.
+      if (pathToLoad !== loadedDirectoryPathRef.current) {
+        setTagIndex(null)
+      }
+
       setDirectoryPath(pathToLoad)
       setLoadedDirectoryPath(pathToLoad)
       setImages(loadedImages)
-      setTagIndex(tagData)
       // Remember where the user was — the next launch restores it.
       try {
         localStorage.setItem('pictureBrowser.lastFolder', pathToLoad)
@@ -343,6 +348,22 @@ export function useDirectory({ api, ready = true, onError, onLoaded }: UseDirect
         syncWebUrl(pathToLoad)
       }
 
+      // Apply the tag index when it lands — a slow _tags.json read never
+      // delays the folder above.
+      void tagsPromise.then(
+        (tagData) => {
+          if (requestId === loadRequestIdRef.current) {
+            setTagIndex(tagData)
+          }
+        },
+        (err) => {
+          console.warn('Tag index unreadable; continuing without tags:', err)
+          if (requestId === loadRequestIdRef.current) {
+            setTagIndex(null)
+          }
+        },
+      )
+
       setMetadataStreaming(true)
       void fillMetadata(api, loadedImages, requestId, loadRequestIdRef, setImages).finally(() => {
         // Only the current request clears the flag; a superseded load leaves it
@@ -353,6 +374,7 @@ export function useDirectory({ api, ready = true, onError, onLoaded }: UseDirect
       })
       return true
     } catch (loadError) {
+      void tagsPromise?.catch(() => {})
       if (requestId !== loadRequestIdRef.current) {
         return false
       }
@@ -371,9 +393,11 @@ export function useDirectory({ api, ready = true, onError, onLoaded }: UseDirect
         setContentStale(false)
         // File events arrived mid-load: the scan that just finished was a
         // snapshot that may predate them, so one trailing reload settles it.
-        // Only when nothing is still in flight — overlapping loads each get
-        // their own snapshot, and the last one covers everything before it.
-        if (watcherReloadPendingRef.current && activeLoadIdsRef.current.size === 0) {
+        // Consume the flag directly — do NOT wait for the in-flight set to
+        // empty: an already-superseded load still settling would otherwise
+        // block the trailing reload forever (its own finally never consumes
+        // it).
+        if (watcherReloadPendingRef.current) {
           watcherReloadPendingRef.current = false
           const path = loadedDirectoryPathRef.current
           if (path) {
@@ -409,6 +433,10 @@ export function useDirectory({ api, ready = true, onError, onLoaded }: UseDirect
     activeLoadIdsRef.current.clear()
     setIsLoading(false)
     setContentStale(false)
+    // A coalesced watcher event belonged to the cancelled load; dropping it
+    // here keeps the superseded load's settling finally from firing a
+    // phantom trailing reload.
+    watcherReloadPendingRef.current = false
     // The cancelled load's fillMetadata finally is superseded and never clears
     // the flag; reset it so warming isn't blocked for the rest of the session.
     setMetadataStreaming(false)

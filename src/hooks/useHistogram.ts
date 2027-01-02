@@ -44,9 +44,17 @@ async function loadHistogram(
 ): Promise<HistogramData | null> {
   if (typeof createImageBitmap !== 'function') return null
   const response = await fetch(getThumbnailUrl(image), { signal })
+  // A navigation that landed mid-fetch must not touch the shared canvas or
+  // the cache: the user has already moved on.
+  if (signal.aborted) return null
   if (!response.ok) return null
   const blob = await response.blob()
+  if (signal.aborted) return null
   const bitmap = await createImageBitmap(blob)
+  if (signal.aborted) {
+    bitmap.close?.()
+    return null
+  }
   try {
     if (typeof document === 'undefined') return null
     const width = Math.min(bitmap.width, MAX_SAMPLE)
@@ -71,6 +79,13 @@ export function useHistogram(isOpen: boolean, image: ImageItem | null): Histogra
 
   useEffect(() => {
     if (!isOpen || !image) {
+      setHistogram(null)
+      return
+    }
+    // Phase A placeholder (metadata not streamed yet): the path|0|0 key
+    // would fetch and cache a duplicate histogram before Phase B hydrates
+    // the real one — wait for the metadata.
+    if (image.metadataPending === true) {
       setHistogram(null)
       return
     }

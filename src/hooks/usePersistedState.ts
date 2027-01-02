@@ -36,11 +36,18 @@ export function usePersistedState<T>(
   // the timer there would never flush. dirtyRef survives that ordering.
   const dirtyRef = useRef(false)
   const latestRef = useRef({ key, value })
+  // The mount write is redundant: the stored value (or the default) is
+  // already what the caller sees. Only post-mount changes need persisting.
+  const isFirstRenderRef = useRef(true)
   useEffect(() => {
     latestRef.current = { key, value }
   })
 
   useEffect(() => {
+    if (isFirstRenderRef.current) {
+      isFirstRenderRef.current = false
+      return
+    }
     if (writeTimerRef.current !== null) {
       window.clearTimeout(writeTimerRef.current)
     }
