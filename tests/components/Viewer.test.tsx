@@ -889,6 +889,19 @@ describe('Viewer Wave 1C enhancements', () => {
     fireEvent.dragStart(img)
     expect(onStartFileDrag).toHaveBeenCalledWith(sampleImage.path)
   })
+
+  it('keeps the EXIF panel close button a stable no-op when onToggleExif is absent', () => {
+    const { rerender } = render(<Viewer {...baseProps} isExifOpen />)
+    expect(screen.getByRole('complementary', { name: 'Photo information' })).toBeInTheDocument()
+
+    // memo(ExifPanel) must never see a fresh onClose closure: the no-op close
+    // must not throw or unmount the panel.
+    fireEvent.click(screen.getByRole('button', { name: 'Close photo info' }))
+    expect(screen.getByRole('complementary', { name: 'Photo information' })).toBeInTheDocument()
+
+    rerender(<Viewer {...baseProps} isExifOpen={false} />)
+    expect(screen.queryByRole('complementary', { name: 'Photo information' })).not.toBeInTheDocument()
+  })
 })
 
 describe('Viewer info-bar edit tags button', () => {

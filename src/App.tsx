@@ -30,11 +30,10 @@ import { useViewport } from './hooks/useViewport'
 import { classifyDroppedPath } from './utils/drop'
 import { resolveComparePairAfterRemoval, stepCompareIndex, type CompareSide } from './utils/compare'
 import { getEscapeAction } from './utils/escape'
-import type { GridDensity } from './utils/grid'
+import { moveGridIndex, type GridDensity, type GridMoveDirection } from './utils/grid'
 import { rotateClockwise, rotateCounterClockwise, type RotationDegrees } from './utils/rotation'
 import { normalizeSlideshowConfig } from './utils/slideshow'
 import { shouldIgnoreKeyEvent } from './utils/keyboard'
-import { getDisplaySelectedIndex } from './utils/image'
 import { getTagEntry, isImageFavorite } from './utils/tags'
 import { getDownloadOriginalUrl } from './utils/urls'
 import { buildSortedOrderCache, reuseCachedSortOrder, sortImages, type SortedOrderCache } from './utils/sort'
@@ -312,6 +311,14 @@ export default function App() {
   // Session-only view rotation per image path (design doc Part 2.2): a
   // non-destructive transform the Viewer applies — files on disk never move.
   const [rotations, setRotations] = useState<Map<string, RotationDegrees>>(() => new Map())
+  // Latest-value mirror for the referentially-stable rotate handler: reading
+  // the live rotation through this ref keeps handleRotate/handleMobileRotate
+  // from being recreated (and busting memo(Viewer) / memo(MobileActionBar))
+  // every time a photo's rotation changes.
+  const rotationsRef = useRef(rotations)
+  useEffect(() => {
+    rotationsRef.current = rotations
+  }, [rotations])
   // Update state machine mirror (design doc Part 3): the main process owns
   // the checks; the renderer only renders the pill and toasts from these.
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ state: 'idle' })
@@ -563,23 +570,26 @@ export default function App() {
   }, [isWebMode, isTouch])
 
   const applyRotationToPath = useCallback((path: string, next: RotationDegrees) => {
-    setRotations((prev) => {
-      const nextMap = new Map(prev)
-      if (next === 0) {
-        nextMap.delete(path)
-      } else {
-        nextMap.set(path, next)
+    // Ref-driven computation: build the next map from the LIVE mirror ref and
+    // commit it synchronously, so two rapid handleRotate calls in the same
+    // tick each read the previous step's result and advance 180° instead of
+    // both reading a stale rotationsRef and dropping the second 90° step.
+    const nextMap = new Map(rotationsRef.current)
+    if (next === 0) {
+      nextMap.delete(path)
+    } else {
+      nextMap.set(path, next)
+    }
+    // FIFO bound: evict the oldest entry once the cap is exceeded.
+    while (nextMap.size > MAX_SESSION_ROTATIONS) {
+      const oldest = nextMap.keys().next().value
+      if (oldest === undefined) {
+        break
       }
-      // FIFO bound: evict the oldest entry once the cap is exceeded.
-      while (nextMap.size > MAX_SESSION_ROTATIONS) {
-        const oldest = nextMap.keys().next().value
-        if (oldest === undefined) {
-          break
-        }
-        nextMap.delete(oldest)
-      }
-      return nextMap
-    })
+      nextMap.delete(oldest)
+    }
+    rotationsRef.current = nextMap
+    setRotations(nextMap)
   }, [])
 
   const handleRotate = useCallback((direction: 'cw' | 'ccw', path?: string) => {
@@ -587,14 +597,16 @@ export default function App() {
     if (!targetPath) {
       return
     }
-    const current = rotations.get(targetPath) ?? 0
+    // Read the live rotation through the mirror ref instead of closing over
+    // `rotations`: rotating one photo must not recreate this handler.
+    const current = rotationsRef.current.get(targetPath) ?? 0
     const next = direction === 'cw' ? rotateClockwise(current) : rotateCounterClockwise(current)
     applyRotationToPath(targetPath, next)
     // Immersive modes hide the toolbar and info bar: confirm with a toast.
     if (isFullscreen || isPictureMode) {
       showToast(next === 0 ? 'Rotation reset' : `Rotated ${next}°`)
     }
-  }, [selectedImage, rotations, applyRotationToPath, isFullscreen, isPictureMode, showToast])
+  }, [selectedImage, applyRotationToPath, isFullscreen, isPictureMode, showToast])
 
   useEffect(() => {
     if (!isExifOpen || !selectedPath) {
@@ -608,6 +620,15 @@ export default function App() {
     if (!readExif) {
       setExifData(null)
       setIsExifLoading(false)
+      return
+    }
+    // Phase A skeletons carry metadataPending: their size/modifiedTime are
+    // placeholders, so the cache key would be path|0|0 and the read would
+    // repeat the moment Phase B hydrates the real stats. Show the loading
+    // state and wait for the batch instead.
+    if (selectedImage?.metadataPending === true) {
+      setIsExifLoading(true)
+      setExifData(null)
       return
     }
     const exifCache = exifCacheRef.current
@@ -650,7 +671,7 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [api, isExifOpen, selectedPath, selectedImage?.modifiedTime, selectedImage?.size])
+  }, [api, isExifOpen, selectedPath, selectedImage?.modifiedTime, selectedImage?.size, selectedImage?.metadataPending])
 
   const sortOrderCacheRef = useRef<SortedOrderCache | null>(null)
   const sortedImages = useMemo(() => {
@@ -725,10 +746,17 @@ export default function App() {
     if (!tagIndex) {
       return false
     }
-    const curated =
-      tagIndex.curatedTags ??
-      [...new Set(Object.values(tagIndex.images).flatMap((entry) => entry.tags))]
-    return curated.length > 0 || Object.values(tagIndex.images).some((entry) => entry.tags.length > 0)
+    if (tagIndex.curatedTags !== undefined && tagIndex.curatedTags.length > 0) {
+      return true
+    }
+    // Short-circuit scan instead of allocating a flattened array + Set: the
+    // first tagged entry answers the question.
+    for (const entry of Object.values(tagIndex.images)) {
+      if (entry.tags.length > 0) {
+        return true
+      }
+    }
+    return false
   }, [tagIndex])
 
   const filteredImages = useMemo(() => {
@@ -748,7 +776,9 @@ export default function App() {
       // §4.1): starred-but-untagged photos carry entry.tags = [], so
       // favoritesOnly + Untagged cleanly surfaces starred winners that have
       // not been tagged yet.
-      if (favoritesOnly && !isImageFavorite(tagIndex?.images, image.name)) {
+      // O(1) lookup against the already-computed favoriteNames set instead of
+      // a per-image tag-entry probe.
+      if (favoritesOnly && !favoriteNames.has(image.name)) {
         return false
       }
 
@@ -776,22 +806,32 @@ export default function App() {
       }
       return selectedTagsArray.some((tag) => tagSet.has(tag))
     })
-  }, [sortedImages, tagSetByKey, selectedTags, tagFilterMode, deferredFilenameQuery, favoritesOnly, tagIndex])
+  }, [sortedImages, tagSetByKey, selectedTags, tagFilterMode, deferredFilenameQuery, favoritesOnly, favoriteNames])
+
+  const {
+    selectFilteredIndex,
+    goToPreviousImage,
+    goToNextImage,
+    directionRef: navigationDirectionRef,
+    imagesIndexByPath,
+    filteredIndexByPath,
+  } = useImageNavigation(images, filteredImages, setSelectedIndex, selectedIndex)
 
   const displaySelectedIndex = useMemo(
-    () => getDisplaySelectedIndex(filteredImages, selectedImage?.path),
-    [filteredImages, selectedImage],
+    // O(1) path-map lookup instead of a findIndex scan over the filtered list.
+    () => (selectedImage ? filteredIndexByPath.get(selectedImage.path) ?? 0 : 0),
+    [filteredIndexByPath, selectedImage],
   )
 
   // Compare mode: derive the pane indices and images from the filtered list by
   // path (design doc §2.2).
   const compareLeftIndex = useMemo(
-    () => (compareLeftPath ? filteredImages.findIndex((img) => img.path === compareLeftPath) : -1),
-    [filteredImages, compareLeftPath],
+    () => (compareLeftPath ? filteredIndexByPath.get(compareLeftPath) ?? -1 : -1),
+    [filteredIndexByPath, compareLeftPath],
   )
   const compareRightIndex = useMemo(
-    () => (compareRightPath ? filteredImages.findIndex((img) => img.path === compareRightPath) : -1),
-    [filteredImages, compareRightPath],
+    () => (compareRightPath ? filteredIndexByPath.get(compareRightPath) ?? -1 : -1),
+    [filteredIndexByPath, compareRightPath],
   )
   const compareLeftImage = compareLeftIndex >= 0 ? filteredImages[compareLeftIndex] : null
   const compareRightImage = compareRightIndex >= 0 ? filteredImages[compareRightIndex] : null
@@ -813,11 +853,12 @@ export default function App() {
     if (viewMode !== 'compare') return
     const activePath = compareActiveSide === 'left' ? compareLeftPath : compareRightPath
     if (!activePath) return
-    const absoluteIndex = images.findIndex((img) => img.path === activePath)
+    // O(1) path-map lookup instead of a findIndex scan over the master list.
+    const absoluteIndex = imagesIndexByPath.get(activePath) ?? -1
     if (absoluteIndex >= 0 && absoluteIndex !== selectedIndex) {
       setSelectedIndex(absoluteIndex)
     }
-  }, [viewMode, compareActiveSide, compareLeftPath, compareRightPath, images, selectedIndex, setSelectedIndex])
+  }, [viewMode, compareActiveSide, compareLeftPath, compareRightPath, imagesIndexByPath, selectedIndex, setSelectedIndex])
 
   // Reconciliation (design doc §2.3): a filter/watcher change while in Compare.
   // Fewer than two images left exits cleanly; one pane's path gone is replaced
@@ -828,8 +869,9 @@ export default function App() {
       setViewMode(returnViewModeRef.current)
       return
     }
-    const leftMissing = compareLeftPath !== null && !filteredImages.some((img) => img.path === compareLeftPath)
-    const rightMissing = compareRightPath !== null && !filteredImages.some((img) => img.path === compareRightPath)
+    // O(1) path-map membership instead of a full scan per pane.
+    const leftMissing = compareLeftPath !== null && !filteredIndexByPath.has(compareLeftPath)
+    const rightMissing = compareRightPath !== null && !filteredIndexByPath.has(compareRightPath)
     if (!leftMissing && !rightMissing) return
     const preferredSide: CompareSide = leftMissing ? 'left' : 'right'
     const previousIndex = leftMissing ? compareLeftIndexRef.current : compareRightIndexRef.current
@@ -846,7 +888,7 @@ export default function App() {
     }
     setCompareLeftPath(resolved.leftPath)
     setCompareRightPath(resolved.rightPath)
-  }, [viewMode, filteredImages, compareLeftPath, compareRightPath, returnViewModeRef])
+  }, [viewMode, filteredImages, filteredIndexByPath, compareLeftPath, compareRightPath, returnViewModeRef])
 
   // When the selection falls outside the filtered list — because a filter
   // excluded it, or because the list came back after a filter was relaxed —
@@ -867,12 +909,6 @@ export default function App() {
       setSelectedIndex(nextIndex)
     }
   }, [filteredImages, selectedImage, images, selectedIndex, setSelectedIndex])
-
-  const { selectFilteredIndex, goToPreviousImage, goToNextImage, directionRef: navigationDirectionRef } = useImageNavigation(
-    images,
-    filteredImages,
-    setSelectedIndex,
-  )
 
   const { naturalImageSize, isImageLoading, imageLoadError, onImageLoad, onImageError } = useImageLoader({
     selectedImage,
@@ -895,6 +931,13 @@ export default function App() {
   } = useViewerTransform({
     isPictureMode,
     naturalImageSize,
+    // Live session rotation: the hook's drag/wheel-pan transform writes read
+    // it through rotationRef, so a rotated photo no longer snaps back to 0
+    // mid-gesture, and pan/zoom bounds measure the rotated box.
+    rotation,
+    // The native wheel listener rebinds whenever the stage mounts — returning
+    // from Grid/Compare to Loupe on the same image must re-attach it.
+    isStageMounted: viewMode === 'loupe',
     selectedPath: selectedImage?.path ?? null,
     selectedIndex,
     viewerStageRef,
@@ -1036,11 +1079,14 @@ export default function App() {
   }, [api])
 
   const handleStartFileDrag = useCallback((filePath: string) => {
-    api?.startFileDrag?.(filePath)
+    // Stamp the drag with the file's stats when it is on screen, so the drop
+    // target can validate without re-statting.
+    const image = imagesListRef.current.find((item) => item.path === filePath)
+    api?.startFileDrag?.(filePath, image ? { mtime: image.modifiedTime, size: image.size } : undefined)
   }, [api])
 
   const handleSidebarItemDragStart = useCallback((image: ImageItem) => {
-    api?.startFileDrag?.(image.path)
+    api?.startFileDrag?.(image.path, { mtime: image.modifiedTime, size: image.size })
   }, [api])
 
   // Grid View drill-down: double-click (or Enter) on a tile opens that photo in
@@ -1050,7 +1096,8 @@ export default function App() {
     (index: number) => {
       const image = filteredImagesRef.current[index]
       if (!image) return
-      const absoluteIndex = imagesListRef.current.findIndex((img) => img.path === image.path)
+      // O(1) path-map lookup instead of a findIndex scan over the master list.
+      const absoluteIndex = imagesIndexByPathRef.current.get(image.path) ?? -1
       if (absoluteIndex >= 0) setSelectedIndex(absoluteIndex)
       setViewMode('loupe')
     },
@@ -1097,7 +1144,8 @@ export default function App() {
       left = selected[0].path
       right = selected[1].path
     } else {
-      const activeIndex = getDisplaySelectedIndex(list, imagesListRef.current[selectedIndexRef.current]?.path)
+      const activePath = imagesListRef.current[selectedIndexRef.current]?.path
+      const activeIndex = activePath ? filteredIndexByPathRef.current.get(activePath) ?? 0 : 0
       const active = list[activeIndex]
       if (!active) return
       left = active.path
@@ -1111,7 +1159,7 @@ export default function App() {
     // Collapse the multi-selection to the active (right) pane.
     setSelectedPaths(new Set([right]))
     setAnchorPath(right)
-    const rightAbsolute = imagesListRef.current.findIndex((img) => img.path === right)
+    const rightAbsolute = imagesIndexByPathRef.current.get(right) ?? -1
     if (rightAbsolute >= 0) setSelectedIndex(rightAbsolute)
     if (viewModeRef.current !== 'compare') {
       returnViewModeRef.current = viewModeRef.current
@@ -1151,12 +1199,12 @@ export default function App() {
   }, [])
 
   const handleToggleCompareSync = useCallback(() => {
-    setCompareSynced((prev) => {
-      const next = !prev
-      showToast(next ? 'Zoom & pan synced' : 'Zoom & pan independent')
-      return next
-    })
-  }, [showToast])
+    // The toast used to fire inside the state updater, which can double-fire
+    // under StrictMode replays. Compute the next value outside and toast once.
+    const next = !compareSynced
+    setCompareSynced(next)
+    showToast(next ? 'Zoom & pan synced' : 'Zoom & pan independent')
+  }, [compareSynced, showToast])
 
   const handleComparePaneContextMenu = useCallback((image: ImageItem, event: ReactMouseEvent<Element>) => {
     event.preventDefault()
@@ -1278,6 +1326,11 @@ export default function App() {
   const compareActiveSideRef = useRef(compareActiveSide)
   const compareLeftPathRef = useRef(compareLeftPath)
   const compareRightPathRef = useRef(compareRightPath)
+  const imagesIndexByPathRef = useRef(imagesIndexByPath)
+  const filteredIndexByPathRef = useRef(filteredIndexByPath)
+  const tagIndexRef = useRef(tagIndex)
+  const isFullscreenRef = useRef(isFullscreen)
+  const isPictureModeRef = useRef(isPictureMode)
   useEffect(() => {
     filteredImagesRef.current = filteredImages
     imagesListRef.current = images
@@ -1289,6 +1342,11 @@ export default function App() {
     compareActiveSideRef.current = compareActiveSide
     compareLeftPathRef.current = compareLeftPath
     compareRightPathRef.current = compareRightPath
+    imagesIndexByPathRef.current = imagesIndexByPath
+    filteredIndexByPathRef.current = filteredIndexByPath
+    tagIndexRef.current = tagIndex
+    isFullscreenRef.current = isFullscreen
+    isPictureModeRef.current = isPictureMode
   })
   const handleSelectImage = useCallback(
     // Accepts either a DOM mouse event (Sidebar) or the plain modifier object
@@ -1297,7 +1355,7 @@ export default function App() {
       const list = filteredImagesRef.current
       const image = list[index]
       if (!image) return
-      const absoluteIndex = imagesListRef.current.findIndex((img) => img.path === image.path)
+      const absoluteIndex = imagesIndexByPathRef.current.get(image.path) ?? -1
       if (event?.ctrlKey || event?.metaKey) {
         selectionIntentRef.current = true
         const next = new Set(selectedPathsRef.current)
@@ -1311,7 +1369,7 @@ export default function App() {
           if (selectedIndexRef.current === absoluteIndex) {
             const remaining = list.find((candidate) => next.has(candidate.path))
             nextActive = remaining
-              ? imagesListRef.current.findIndex((candidate) => candidate.path === remaining.path)
+              ? (imagesIndexByPathRef.current.get(remaining.path) ?? -1)
               : absoluteIndex
           }
         } else {
@@ -1473,13 +1531,17 @@ export default function App() {
       if (targets.length === 0) {
         return
       }
-      const allFavorited = targets.every((image) => isImageFavorite(tagIndex?.images, image.name))
+      // Ref-backed reads keep this handler referentially stable: toggling
+      // fullscreen or editing a tag must not recreate it (and with it
+      // handleViewerToggleFavorite / handleComparePaneFavorite), preserving
+      // memo(Viewer) and memo(CompareView).
+      const allFavorited = targets.every((image) => isImageFavorite(tagIndexRef.current?.images, image.name))
       const favorite = !allFavorited
       const ok = await handleUpdateTags({
         names: targets.map((image) => image.name),
         favorite,
       })
-      if (!ok || !(isFullscreen || isPictureMode)) {
+      if (!ok || !(isFullscreenRef.current || isPictureModeRef.current)) {
         return
       }
       if (targets.length === 1) {
@@ -1488,7 +1550,7 @@ export default function App() {
         showToast(favorite ? `Favorited ${targets.length} images` : `Unfavorited ${targets.length} images`)
       }
     },
-    [handleUpdateTags, tagIndex, isFullscreen, isPictureMode, showToast],
+    [handleUpdateTags, showToast],
   )
 
   // Compare pane star (design doc §3/§5): toggles the ACTIVE pane's image.
@@ -2157,9 +2219,11 @@ export default function App() {
         const current = displaySelectedIndex
         const shift = event.shiftKey
 
-        const moveGridTo = (nextIndex: number, extend: boolean) => {
+        // Direction math lives in the already-tested moveGridIndex helper; this
+        // closure only owns the selection/anchor side effects.
+        const moveGridTo = (direction: GridMoveDirection, extend: boolean, pageRows?: number) => {
           if (count === 0) return
-          const clamped = Math.max(0, Math.min(count - 1, nextIndex))
+          const clamped = moveGridIndex(current, count, columns, direction, pageRows)
           const image = list[clamped]
           if (!image) return
           if (extend) {
@@ -2178,48 +2242,48 @@ export default function App() {
             setSelectedPaths(new Set([image.path]))
             setAnchorPath(image.path)
           }
-          const absoluteIndex = images.findIndex((img) => img.path === image.path)
+          const absoluteIndex = imagesIndexByPathRef.current.get(image.path) ?? -1
           if (absoluteIndex >= 0) setSelectedIndex(absoluteIndex)
         }
 
         switch (event.key) {
           case 'ArrowLeft':
             event.preventDefault()
-            moveGridTo(current - 1, shift)
+            moveGridTo('left', shift)
             return
           case 'ArrowRight':
             event.preventDefault()
-            moveGridTo(current + 1, shift)
+            moveGridTo('right', shift)
             return
           case 'ArrowUp':
             event.preventDefault()
-            moveGridTo(current - columns, shift)
+            moveGridTo('up', shift)
             return
           case 'ArrowDown':
             event.preventDefault()
-            moveGridTo(current + columns, shift)
+            moveGridTo('down', shift)
             return
           case 'PageUp': {
             event.preventDefault()
             const { viewportHeight, rowStep } = gridLayoutRef.current
             const pageRows = rowStep > 0 ? Math.max(1, Math.floor(viewportHeight / rowStep)) : 1
-            moveGridTo(current - pageRows * columns, shift)
+            moveGridTo('page-up', shift, pageRows)
             return
           }
           case 'PageDown': {
             event.preventDefault()
             const { viewportHeight, rowStep } = gridLayoutRef.current
             const pageRows = rowStep > 0 ? Math.max(1, Math.floor(viewportHeight / rowStep)) : 1
-            moveGridTo(current + pageRows * columns, shift)
+            moveGridTo('page-down', shift, pageRows)
             return
           }
           case 'Home':
             event.preventDefault()
-            moveGridTo(0, shift)
+            moveGridTo('home', shift)
             return
           case 'End':
             event.preventDefault()
-            moveGridTo(count - 1, shift)
+            moveGridTo('end', shift)
             return
           case 'Enter': {
             // Buttons and selects own Enter (mirroring the Space guard below);
@@ -2624,7 +2688,16 @@ export default function App() {
     if (!api?.onUpdateStatus) {
       return
     }
-    return api.onUpdateStatus((status) => setUpdateStatus(status))
+    return api.onUpdateStatus((status) =>
+      setUpdateStatus((prev) =>
+        // App never renders `percent`: a download-progress tick carries no
+        // new information for the pill or the toast, so returning the previous
+        // object skips the render storm. Any state/version change still lands.
+        prev.state === 'downloading' && status.state === 'downloading' && prev.version === status.version
+          ? prev
+          : status,
+      ),
+    )
   }, [api])
 
   // The Help menu's auto-check checkbox is the source of truth in main; the
@@ -3188,19 +3261,26 @@ export default function App() {
         ) : null}
       </div>
 
-      <ContextMenu
-        isOpen={contextMenu !== null}
-        x={contextMenu?.x ?? 0}
-        y={contextMenu?.y ?? 0}
-        items={contextMenuItems}
-        onClose={() => setContextMenu(null)}
-      />
-      <RenameDialog
-        isOpen={renameTarget !== null}
-        currentName={renameTarget?.name ?? ''}
-        onSubmit={handleRenameSubmit}
-        onClose={() => setRenameTarget(null)}
-      />
+      {/* Closed dialogs mount nothing: each renders null while closed anyway,
+          so gating on the open state keeps their hooks and layout effects out
+          of every unrelated App render. */}
+      {contextMenu ? (
+        <ContextMenu
+          isOpen
+          x={contextMenu.x}
+          y={contextMenu.y}
+          items={contextMenuItems}
+          onClose={() => setContextMenu(null)}
+        />
+      ) : null}
+      {renameTarget ? (
+        <RenameDialog
+          isOpen
+          currentName={renameTarget.name}
+          onSubmit={handleRenameSubmit}
+          onClose={() => setRenameTarget(null)}
+        />
+      ) : null}
       {isFolderBrowserOpen && api?.listSubdirectories ? (
         <FolderBrowserModal
           isOpen
@@ -3212,13 +3292,15 @@ export default function App() {
           isTouch={isTouch}
         />
       ) : null}
-      <HelpDialog
-        isOpen={isHelpOpen}
-        onClose={() => setIsHelpOpen(false)}
-        isWebMode={isWebMode}
-        readOnly={readOnly}
-        supportsSharpen={supportsSharpen}
-      />
+      {isHelpOpen ? (
+        <HelpDialog
+          isOpen
+          onClose={() => setIsHelpOpen(false)}
+          isWebMode={isWebMode}
+          readOnly={readOnly}
+          supportsSharpen={supportsSharpen}
+        />
+      ) : null}
       {isTagFilterOpen && (
         <Modal title="Tag Filter" onClose={() => setIsTagFilterOpen(false)}>
           <TagFilter
@@ -3235,12 +3317,14 @@ export default function App() {
           />
         </Modal>
       )}
-      <SlideshowConfigDialog
-        config={slideshowConfig}
-        onConfigChange={setSlideshowConfig}
-        isOpen={isSlideshowConfigOpen}
-        onClose={() => setIsSlideshowConfigOpen(false)}
-      />
+      {isSlideshowConfigOpen ? (
+        <SlideshowConfigDialog
+          config={slideshowConfig}
+          onConfigChange={setSlideshowConfig}
+          isOpen
+          onClose={() => setIsSlideshowConfigOpen(false)}
+        />
+      ) : null}
       {isBatchRenameOpen ? (
         <Modal title="Rename sequence" onClose={() => setIsBatchRenameOpen(false)}>
           <form

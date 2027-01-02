@@ -27,6 +27,9 @@ const PREV_URL = `pbprev://local/?path=${encodeURIComponent('/img/a.jpg')}&v=123
 const PREV_SENTINEL_URL = `pbprev://local/?path=${encodeURIComponent('/img/a.jpg')}&v=0&sz=0`
 const THUMB_URL = `pbthumb://local/?path=${encodeURIComponent('/img/a.jpg')}&v=123&sz=456`
 const THUMB_SENTINEL_URL = `pbthumb://local/?path=${encodeURIComponent('/img/a.jpg')}&v=0&sz=0`
+const IMG_INFINITY_URL = `pbimg://local/?path=${encodeURIComponent('/img/a.jpg')}&v=Infinity&sz=Infinity`
+const THUMB_INFINITY_URL = `pbthumb://local/?path=${encodeURIComponent('/img/a.jpg')}&v=Infinity&sz=Infinity`
+const PREV_INFINITY_URL = `pbprev://local/?path=${encodeURIComponent('/img/a.jpg')}&v=Infinity&sz=Infinity`
 
 describe('protocol handlers', () => {
   let deps: ProtocolDeps
@@ -52,6 +55,14 @@ describe('protocol handlers', () => {
     it('sends no caching contract for unversioned or sentinel URLs', async () => {
       expect((await createPbimgHandler(deps)(request(IMAGE_URL))).headers.get('cache-control')).toBeNull()
       expect((await createPbimgHandler(deps)(request(`${IMAGE_URL}&v=0&sz=0`))).headers.get('cache-control')).toBeNull()
+    })
+
+    it('does not treat v=Infinity&sz=Infinity as a content identity', async () => {
+      const response = await createPbimgHandler(deps)(request(IMG_INFINITY_URL))
+      expect(response.status).toBe(200)
+      // Infinity is not a finite identity: no immutable contract rides along.
+      expect(response.headers.get('cache-control')).toBeNull()
+      expect(await response.text()).toBe('original-bytes')
     })
 
     it('rejects non-image extensions and missing paths', async () => {
@@ -92,6 +103,15 @@ describe('protocol handlers', () => {
       expect(deps.scheduleDecode).toHaveBeenCalledWith(TIER_VISIBLE, expect.any(Function))
     })
 
+    it('uses no-store and skips identity lookup for v=Infinity&sz=Infinity', async () => {
+      const response = await createPbthumbHandler(deps)(request(THUMB_INFINITY_URL))
+
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      expect(deps.readThumbnailByIdentity).not.toHaveBeenCalled()
+      expect(deps.getThumbnailJpeg).toHaveBeenCalledWith('/img/a.jpg', undefined)
+    })
+
     it('rejects non-image paths', async () => {
       const url = `pbthumb://local/?path=${encodeURIComponent('/docs/evil.exe')}&v=1&sz=2`
       expect((await createPbthumbHandler(deps)(request(url))).status).toBe(404)
@@ -128,6 +148,22 @@ describe('protocol handlers', () => {
       expect(deps.scheduleDecode).toHaveBeenCalledWith(TIER_VISIBLE, expect.any(Function))
       expect(deps.getThumbnailJpeg).toHaveBeenCalled()
     })
+
+    it('threads the URL identity into generation on a cache miss', async () => {
+      deps.readThumbnailByIdentity = vi.fn(async () => null)
+
+      await createPbthumbHandler(deps)(request(THUMB_URL))
+
+      // The scan identity rides into the generator so the cache key can be
+      // computed without stat-ing the original.
+      expect(deps.getThumbnailJpeg).toHaveBeenCalledWith('/img/a.jpg', { mtimeMs: 123, size: 456 })
+    })
+
+    it('passes no identity for sentinel URLs', async () => {
+      await createPbthumbHandler(deps)(request(THUMB_SENTINEL_URL))
+
+      expect(deps.getThumbnailJpeg).toHaveBeenCalledWith('/img/a.jpg', undefined)
+    })
   })
 
   describe('pbprev', () => {
@@ -156,6 +192,15 @@ describe('protocol handlers', () => {
       expect(unversioned.status).toBe(200)
       expect(unversioned.headers.get('cache-control')).toBe('no-store')
       expect(deps.readPreviewByIdentity).not.toHaveBeenCalled()
+    })
+
+    it('uses no-store and skips identity lookup for v=Infinity&sz=Infinity', async () => {
+      const response = await createPbprevHandler(deps)(request(PREV_INFINITY_URL))
+
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      expect(deps.readPreviewByIdentity).not.toHaveBeenCalled()
+      expect(deps.getPreviewJpeg).toHaveBeenCalledWith('/img/a.jpg', undefined)
     })
 
     it('falls back to original bytes for undecodable interactive views', async () => {
@@ -202,8 +247,16 @@ describe('protocol handlers', () => {
       const response = await createPbprevHandler(deps)(request(PREV_URL))
 
       expect(response.status).toBe(200)
-      expect(deps.getPreviewJpeg).toHaveBeenCalledWith('/img/a.jpg')
+      // The scan identity rides into the generator so the cache key can be
+      // computed without stat-ing the original.
+      expect(deps.getPreviewJpeg).toHaveBeenCalledWith('/img/a.jpg', { mtimeMs: 123, size: 456 })
       expect(deps.scheduleDecode).toHaveBeenCalledWith(TIER_INTERACTIVE, expect.any(Function))
+    })
+
+    it('passes no identity for sentinel URLs', async () => {
+      await createPbprevHandler(deps)(request(PREV_SENTINEL_URL))
+
+      expect(deps.getPreviewJpeg).toHaveBeenCalledWith('/img/a.jpg', undefined)
     })
   })
 })

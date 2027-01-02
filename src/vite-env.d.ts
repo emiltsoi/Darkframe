@@ -21,6 +21,8 @@ declare global {
       getVersion: () => Promise<string>
       getPathForFile: (file: File) => string
       readTagIndex: (directoryPath: string) => Promise<TagIndex | null>
+      // Legacy batch-tagging channel: no runtime caller remains (the preload
+      // no longer exposes it), kept optional for the App test mock.
       addTags?: (directoryPath: string, names: string[], tags: string[]) => Promise<boolean>
       updateTags?: (directoryPath: string, payload: { names: string[]; add?: string[]; remove?: string[]; favorite?: boolean }) => Promise<{ ok: true; index: TagIndex } | { ok: false; message: string }>
       readExif?: (filePath: string) => Promise<ExifMetadata | null>
@@ -29,7 +31,7 @@ declare global {
       revealInExplorer?: (filePath: string) => Promise<boolean>
       renameFile?: (filePath: string, nextName: string) => Promise<RenameResult>
       trashFile?: (filePath: string) => Promise<TrashResult>
-      startFileDrag?: (filePath: string) => void
+      startFileDrag?: (filePath: string, identity?: { mtime?: number; size?: number }) => void
       setRecentFolders?: (folders: string[]) => Promise<void>
       onOpenRecentFolder?: (callback: (folderPath: string) => void) => () => void
       onFileOpenedFromAssociation: (callback: (filePath: string) => void) => () => void

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { promises as fs } from 'node:fs'
+import { promises as fs, type PathLike, type Stats } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { renameImageFile, trashImageFile, validateFileName } from '../../electron/file-ops.js'
@@ -134,6 +134,125 @@ describe('renameImageFile', () => {
     })
     expect(await fs.readFile(target, 'utf8')).toBe('target-content')
     expect(await fs.readFile(source, 'utf8')).toBe('source-content')
+  })
+
+  it('allows a case-only rename of the same file', async () => {
+    const original = path.join(tempDir, 'photo.jpg')
+    await fs.writeFile(original, 'img')
+
+    // Case-insensitive platforms (win32/darwin) address the same entry for
+    // photo.jpg and PHOTO.jpg; the dev+ino check confirms it and the rename
+    // proceeds as a pure case change. On case-sensitive platforms the target
+    // simply does not exist yet, so the rename proceeds too.
+    const result = await renameImageFile(original, 'PHOTO.jpg')
+    expect(result).toEqual({
+      ok: true,
+      newPath: path.join(tempDir, 'PHOTO.jpg'),
+      newName: 'PHOTO.jpg',
+    })
+    await expect(fs.access(path.join(tempDir, 'PHOTO.jpg'))).resolves.toBeUndefined()
+  })
+
+  it.runIf(process.platform !== 'win32')('rejects a case-only rename that would clobber a different file', async () => {
+    // Case-sensitive filesystems (Linux, case-sensitive APFS): photo.jpg and
+    // PHOTO.jpg are two distinct entries — the case-only rename must not
+    // silently overwrite the second one.
+    const source = path.join(tempDir, 'photo.jpg')
+    const target = path.join(tempDir, 'PHOTO.jpg')
+    await fs.writeFile(source, 'source-content')
+    await fs.writeFile(target, 'target-content')
+
+    const result = await renameImageFile(source, 'PHOTO.jpg')
+    expect(result).toEqual({
+      ok: false,
+      message: 'A file with that name already exists.',
+    })
+    expect(await fs.readFile(source, 'utf8')).toBe('source-content')
+    expect(await fs.readFile(target, 'utf8')).toBe('target-content')
+  })
+
+  // The same-file check runs through fs.lstat (bigint dev/ino), not stat or
+  // access: these mocks pin that exact seam so the fail-closed branches are
+  // exercised on every platform, not just case-sensitive ones.
+  it('fails closed on a case-only rename when lstat reports ino === 0n', async () => {
+    const source = path.join(tempDir, 'photo.jpg')
+    await fs.writeFile(source, 'img')
+
+    // An inconclusive inode (zero) must refuse the overwrite: a refused
+    // rename is recoverable, a clobbered file is not.
+    const lstatSpy = vi.spyOn(fs, 'lstat')
+    lstatSpy.mockImplementation((async () => ({ ino: 0n, dev: 1n }) as unknown as Stats) as unknown as typeof fs.lstat)
+    try {
+      const result = await renameImageFile(source, 'PHOTO.jpg')
+      expect(result).toEqual({ ok: false, message: 'A file with that name already exists.' })
+      await expect(fs.access(source)).resolves.toBeUndefined()
+    } finally {
+      lstatSpy.mockRestore()
+    }
+  })
+
+  it('fails closed on a case-only rename when the same-file lstat rejects', async () => {
+    const source = path.join(tempDir, 'photo.jpg')
+    await fs.writeFile(source, 'img')
+
+    // The existence check succeeds but the bigint same-file probe throws:
+    // the inconclusive result must refuse rather than assume a case change.
+    const lstatSpy = vi.spyOn(fs, 'lstat')
+    lstatSpy.mockImplementation((async (_target: PathLike, options?: { bigint?: boolean }) => {
+      if (options?.bigint) {
+        throw new Error('EACCES: permission denied')
+      }
+      return { ino: 7n, dev: 1n } as unknown as Stats
+    }) as unknown as typeof fs.lstat)
+    try {
+      const result = await renameImageFile(source, 'PHOTO.jpg')
+      expect(result).toEqual({ ok: false, message: 'A file with that name already exists.' })
+      await expect(fs.access(source)).resolves.toBeUndefined()
+    } finally {
+      lstatSpy.mockRestore()
+    }
+  })
+
+  it('allows a case-only rename when bigint lstat reports the same inode', async () => {
+    const source = path.join(tempDir, 'photo.jpg')
+    await fs.writeFile(source, 'img')
+
+    // Case-insensitive platforms: photo.jpg and PHOTO.jpg are one entry, so
+    // the dev+ino check confirms it and the pure case rename proceeds.
+    const lstatSpy = vi.spyOn(fs, 'lstat')
+    lstatSpy.mockImplementation((async () => ({ ino: 42n, dev: 7n }) as unknown as Stats) as unknown as typeof fs.lstat)
+    try {
+      const result = await renameImageFile(source, 'PHOTO.jpg')
+      expect(result).toEqual({
+        ok: true,
+        newPath: path.join(tempDir, 'PHOTO.jpg'),
+        newName: 'PHOTO.jpg',
+      })
+    } finally {
+      lstatSpy.mockRestore()
+    }
+  })
+
+  it('refuses a case-only rename when bigint lstat reports distinct inodes', async () => {
+    const source = path.join(tempDir, 'photo.jpg')
+    const target = path.join(tempDir, 'PHOTO.jpg')
+    await fs.writeFile(source, 'source-content')
+
+    // Two distinct entries behind a case-only rename (simulated via lstat so
+    // the test runs identically on case-insensitive Windows/macOS and Linux):
+    // refuse the overwrite and leave the source untouched.
+    const lstatSpy = vi.spyOn(fs, 'lstat')
+    lstatSpy.mockImplementation((async (targetPath: PathLike) => {
+      const base = String(targetPath) === target ? { ino: 2n, dev: 7n } : { ino: 1n, dev: 7n }
+      return base as unknown as Stats
+    }) as unknown as typeof fs.lstat)
+    try {
+      const result = await renameImageFile(source, 'PHOTO.jpg')
+      expect(result).toEqual({ ok: false, message: 'A file with that name already exists.' })
+      expect(await fs.readFile(source, 'utf8')).toBe('source-content')
+    } finally {
+      lstatSpy.mockRestore()
+    }
   })
 
   it('returns an error when the source file does not exist', async () => {

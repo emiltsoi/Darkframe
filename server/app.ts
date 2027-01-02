@@ -4,9 +4,9 @@ import fs from 'node:fs'
 import { promises as fsp } from 'node:fs'
 import path from 'node:path'
 import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import {
-  createPbimgHandler,
   createPbprevHandler,
   createPbthumbHandler,
   type ProtocolDeps,
@@ -18,12 +18,12 @@ import { readExifMetadata } from '../electron/exif.js'
 import { getThumbnailJpeg, readThumbnailByIdentity } from '../electron/thumbnail-cache.js'
 import { getPreviewJpeg, hasPreviewByIdentity, readPreviewByIdentity } from '../electron/preview-cache.js'
 import { isImageFile } from '../electron/file-types.js'
-import { getMimeType } from '../electron/utils.js'
+import { getMimeType, mapWithConcurrency } from '../electron/utils.js'
 import type { DirectoryLoadResult, TagIndex } from '../electron/types.js'
-import { createPathSandbox, SandboxError, type PathSandbox } from './path-sandbox.js'
+import { createPathSandbox, isSystemOrHiddenSegment, SandboxError, type PathSandbox } from './path-sandbox.js'
 import { createIpAllowlist, createTokenAuth, isCsrfSafe, type IpAllowlist, type TokenAuth } from './security.js'
 import { createWatcherHub, type WatcherHub } from './watcher-hub.js'
-import { createTagQueue, type TagQueue, type TagUpdateResult } from './tag-queue.js'
+import { createTagStore, normalizeTagList, type TagStore, type TagUpdateResult } from '../electron/tags-store.js'
 
 // The headless HTTP server: a pure createDarkframeServer(options) factory over
 // node:http, reusing the exact shared core the Electron app uses (scan, exif,
@@ -64,6 +64,7 @@ export interface DarkframeServer {
 const MAX_JSON_BODY_BYTES = 512 * 1024
 const MAX_METADATA_BATCH = 1000
 const MAX_DIMENSIONS_BATCH = 500
+const MAX_WARM_BATCH = 500
 const IMMUTABLE_ASSET_CACHE = 'public, max-age=31536000, immutable'
 
 const STATIC_CONTENT_TYPES: Record<string, string> = {
@@ -109,6 +110,40 @@ function sendError(res: http.ServerResponse, status: number, message: string): v
   sendJson(res, status, { error: message })
 }
 
+// One ETag spelling for every byte-serving route: size plus rounded mtime in
+// hex. Shared by fetchOriginalFile, handleMediaOriginal, and serveStatic so a
+// conditional request always compares against the same digest.
+function etagFor(stats: { size: number; mtimeMs: number }): string {
+  return `"${stats.size.toString(16)}-${Math.round(stats.mtimeMs).toString(16)}"`
+}
+
+// RFC 9110 §8.8.3.2 If-None-Match: a comma-separated list of entity tags or
+// '*'; comparison is weak, so an optional W/ prefix on either side is ignored.
+function matchesIfNoneMatch(header: string | undefined, etag: string): boolean {
+  if (header === undefined) {
+    return false
+  }
+  const bare = etag.startsWith('W/') ? etag.slice(2) : etag
+  for (const part of header.split(',')) {
+    const candidate = part.trim()
+    if (candidate === '*') {
+      return true
+    }
+    const bareCandidate = candidate.startsWith('W/') ? candidate.slice(2) : candidate
+    if (bareCandidate === bare) {
+      return true
+    }
+  }
+  return false
+}
+
+// pipeline() rejects with these when the client hangs up mid-transfer or the
+// destination is torn down: neither is a server error worth reporting.
+function isStreamTeardown(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code
+  return code === 'ERR_STREAM_PREMATURE_CLOSE' || code === 'ERR_STREAM_DESTROYED'
+}
+
 async function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = []
   let total = 0
@@ -136,6 +171,12 @@ async function sendWebResponse(
   response: Response,
   extraHeaders?: Record<string, string>,
 ): Promise<void> {
+  // The client hung up before the handler got here: cancel the body instead
+  // of leaking a half-read stream.
+  if (res.destroyed || res.closed) {
+    void response.body?.cancel().catch(() => {})
+    return
+  }
   const headers: Record<string, string> = {}
   response.headers.forEach((value, key) => {
     headers[key] = value
@@ -151,18 +192,18 @@ async function sendWebResponse(
     return
   }
   const nodeStream = Readable.fromWeb(response.body as unknown as Parameters<typeof Readable.fromWeb>[0])
-  await new Promise<void>((resolve) => {
-    const done = () => {
-      nodeStream.off('end', done)
-      nodeStream.off('error', done)
-      res.off('close', done)
-      resolve()
+  try {
+    await pipeline(nodeStream, res)
+  } catch (error) {
+    if (res.destroyed || res.closed || isStreamTeardown(error)) {
+      // Client aborted mid-transfer: pipeline already tore the source down;
+      // nothing left to clean up or report.
+      return
     }
-    nodeStream.once('end', done)
-    nodeStream.once('error', done)
-    res.once('close', done)
-    nodeStream.pipe(res)
-  })
+    // A real transfer error after the headers are out: destroy the response
+    // so the client never hangs waiting for Content-Length bytes.
+    res.destroy()
+  }
 }
 
 function resolveDefaultVersion(): string {
@@ -214,20 +255,25 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
   const allowlist: IpAllowlist = createIpAllowlist(options.allowCidr)
   const auth: TokenAuth = createTokenAuth(options.token)
   const watcherHub: WatcherHub = options.watcherHub ?? createWatcherHub()
-  const tagQueue: TagQueue = createTagQueue({
-    suppress: (realDir, durationMs) => watcherHub.suppressFor(realDir, durationMs),
+  const tagStore: TagStore = createTagStore({
+    suppress: (realDir, ms) => watcherHub.suppressFor(realDir, ms),
   })
 
   const scheduleDecode = createScheduler(concurrency)
 
-  async function fetchOriginalFile(filePath: string): Promise<Response> {
-    const stats = await fsp.stat(filePath)
+  async function fetchOriginalFile(filePath: string, preStats?: fs.Stats): Promise<Response> {
+    // preStats lets the caller that already stat'd the file (the 304 check in
+    // handleMediaOriginal) hand its stats over instead of paying a second stat.
+    const stats = preStats ?? (await fsp.stat(filePath))
+    if (!stats.isFile()) {
+      return new Response('Not found', { status: 404 })
+    }
     const stream = fs.createReadStream(filePath)
     const body = Readable.toWeb(stream) as unknown as ReadableStream
     const headers = new Headers()
     headers.set('content-type', getMimeType(path.extname(filePath).toLowerCase()))
     headers.set('content-length', String(stats.size))
-    headers.set('etag', `"${stats.size.toString(16)}-${Math.round(stats.mtimeMs).toString(16)}"`)
+    headers.set('etag', etagFor(stats))
     headers.set('cache-control', 'no-cache')
     return new Response(body, { status: 200, headers })
   }
@@ -242,7 +288,6 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
     readPreviewByIdentity,
   }
 
-  const pbimgHandler = createPbimgHandler(protocolDeps)
   const pbthumbHandler = createPbthumbHandler(protocolDeps)
   const pbprevHandler = createPbprevHandler(protocolDeps)
   const warmer = createPreviewWarmer({
@@ -320,28 +365,38 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
   async function handleDirs(res: http.ServerResponse, url: URL): Promise<void> {
     const virtualPath = url.searchParams.get('path') ?? '/'
     const realDir = await sandbox.toReal(virtualPath)
-    const stats = await fsp.stat(realDir)
+    let stats: fs.Stats
+    try {
+      stats = await fsp.stat(realDir)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        sandbox.invalidateDir(path.dirname(realDir))
+        sendError(res, 404, 'No such directory.')
+        return
+      }
+      throw error
+    }
     if (!stats.isDirectory()) {
       sendError(res, 400, 'The selected path is not a directory.')
       return
     }
     const entries = await fsp.readdir(realDir, { withFileTypes: true })
-    const dirs: Array<{ name: string; path: string; hasSubdirs?: boolean }> = []
-    for (const entry of entries) {
+    const visible = entries.filter((entry) => !isSystemOrHiddenSegment(entry.name))
+    // Bounded parallelism: each child probe is a stat plus a readdir on a
+    // possibly network share; a serial loop made deep folders feel dead.
+    const resolved = await mapWithConcurrency(visible, 16, async (entry) => {
       const name = entry.name
-      if (name.startsWith('.') || name === '@eaDir' || name === '#recycle' || name === '#snapshot') {
-        continue
-      }
       let isDirectory = entry.isDirectory()
       if (!isDirectory && entry.isSymbolicLink()) {
         try {
           isDirectory = (await fsp.stat(path.join(realDir, name))).isDirectory()
         } catch {
-          continue
+          return null
         }
       }
       if (!isDirectory) {
-        continue
+        return null
       }
       const realChild = path.join(realDir, name)
       let resolvedChild: string
@@ -350,28 +405,25 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
         // long spelling, which sandbox.contains would then reject.
         resolvedChild = fs.realpathSync(realChild)
       } catch {
-        continue
+        return null
       }
       if (!sandbox.contains(resolvedChild)) {
-        continue
+        return null
       }
       let hasSubdirs: boolean | undefined
       try {
         const children = await fsp.readdir(resolvedChild, { withFileTypes: true })
         hasSubdirs = children.some(
           (child) =>
-            (child.isDirectory() || child.isSymbolicLink()) &&
-            !child.name.startsWith('.') &&
-            child.name !== '@eaDir' &&
-            child.name !== '#recycle' &&
-            child.name !== '#snapshot',
+            (child.isDirectory() || child.isSymbolicLink()) && !isSystemOrHiddenSegment(child.name),
         )
       } catch {
         hasSubdirs = undefined
       }
       const virtualChild = sandbox.realToVirtual(resolvedChild)
-      dirs.push(hasSubdirs === undefined ? { name, path: virtualChild } : { name, path: virtualChild, hasSubdirs })
-    }
+      return hasSubdirs === undefined ? { name, path: virtualChild } : { name, path: virtualChild, hasSubdirs }
+    })
+    const dirs = resolved.filter((dir): dir is { name: string; path: string; hasSubdirs?: boolean } => dir !== null)
     dirs.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
     const parent = virtualPath === '/' ? null : parentVirtualPath(virtualPath)
     sendJson(res, 200, { path: virtualPath, parent, dirs })
@@ -429,14 +481,15 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
     if (paths.length > max) {
       throw new BodyError(400, `Too many '${field}' entries (max ${max}).`)
     }
-    const realPaths: string[] = []
     for (const entry of paths) {
       if (typeof entry !== 'string') {
         throw new BodyError(400, `Every '${field}' entry must be a string.`)
       }
-      realPaths.push(await sandbox.toReal(entry))
     }
-    return realPaths
+    // Bounded parallelism: the sandbox's realpath cache absorbs repeat
+    // lookups, and the remaining misses are independent realpaths that can
+    // overlap instead of serialising a 1000-entry batch.
+    return mapWithConcurrency(paths as string[], 16, (entry) => sandbox.toReal(entry))
   }
 
   async function handleMetadata(res: http.ServerResponse, req: http.IncomingMessage): Promise<void> {
@@ -467,6 +520,9 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
       throw new BodyError(400, "Expected an array of 'items'.")
     }
     const items = (body as Record<string, unknown>).items as unknown[]
+    if (items.length > MAX_WARM_BATCH) {
+      throw new BodyError(400, `Too many 'items' entries (max ${MAX_WARM_BATCH}).`)
+    }
     const warmItems = []
     for (const entry of items) {
       if (typeof entry !== 'object' || entry === null) {
@@ -490,7 +546,7 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
   async function handleTags(res: http.ServerResponse, url: URL): Promise<void> {
     const virtualDir = url.searchParams.get('dir') ?? '/'
     const realDir = await sandbox.toReal(virtualDir)
-    const index: TagIndex | null = await tagQueue.readTagIndex(realDir)
+    const index: TagIndex | null = await tagStore.readTagIndex(realDir)
     sendJson(res, 200, index)
   }
 
@@ -509,7 +565,9 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
     if (typeof body.dir !== 'string') {
       throw new BodyError(400, 'Expected a string dir.')
     }
-    const realDir = await sandbox.toReal(body.dir, { forWrite: true })
+    // The target directory must already exist: forWrite would resolve a
+    // missing dir against its parent and let writes land in the wrong place.
+    const realDir = await sandbox.toReal(body.dir)
     const names = Array.isArray(body.names)
       ? body.names.filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
       : []
@@ -520,17 +578,8 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
     const add = normalizeTagList(body.add)
     const remove = normalizeTagList(body.remove)
     const favorite = typeof body.favorite === 'boolean' ? body.favorite : undefined
-    const result: TagUpdateResult = await tagQueue.updateTags(realDir, { names, add, remove, favorite })
+    const result: TagUpdateResult = await tagStore.updateTags(realDir, { names, add, remove, favorite })
     sendJson(res, result.ok ? 200 : 500, result)
-  }
-
-  function normalizeTagList(value: unknown): string[] {
-    if (!Array.isArray(value)) {
-      return []
-    }
-    return value
-      .filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0)
-      .map((tag) => tag.trim())
   }
 
   async function handleExif(res: http.ServerResponse, url: URL): Promise<void> {
@@ -555,8 +604,18 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
       // sharp could not decode this format and no nativeImage fallback exists
       // in headless Node: stream the original bytes so the browser still shows
       // something instead of a broken image icon.
-      const fallback = await fetchOriginalFile(realPath)
-      await sendWebResponse(res, fallback)
+      try {
+        const fallback = await fetchOriginalFile(realPath)
+        await sendWebResponse(res, fallback)
+      } catch (error) {
+        // The original vanished between the sandbox resolve and this stat: a
+        // clean 404, not an unhandled ENOENT becoming HTTP 500.
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          sendError(res, 404, 'Not found')
+          return
+        }
+        throw error
+      }
       return
     }
     await sendWebResponse(res, response)
@@ -580,16 +639,44 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
       sendError(res, 404, 'Not an image.')
       return
     }
-    const stats = await fsp.stat(realPath)
-    const etag = `"${stats.size.toString(16)}-${Math.round(stats.mtimeMs).toString(16)}"`
-    const ifNoneMatch = req.headers['if-none-match']
-    if (typeof ifNoneMatch === 'string' && ifNoneMatch === etag) {
-      res.writeHead(304, { ETag: etag })
+    // One stat feeds the 304 check and the response body: no second stat. A
+    // file that vanished between the sandbox resolve and here invalidates its
+    // cached resolution instead of surfacing as a 500.
+    let stats: fs.Stats
+    try {
+      stats = await fsp.stat(realPath)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        sandbox.invalidateDir(path.dirname(realPath))
+        sendError(res, 404, 'Not found.')
+        return
+      }
+      throw error
+    }
+    if (!stats.isFile()) {
+      sendError(res, 404, 'Not an image.')
+      return
+    }
+    const etag = etagFor(stats)
+    // Content-addressed identities (positive v and sz) are immutable; the
+    // sentinel or unversioned callers get no contract (mirrors pbimg). The
+    // same policy rides the 304 so conditional reloads stay consistent.
+    const hasIdentity = Number(url.searchParams.get('v')) > 0 && Number(url.searchParams.get('sz')) > 0
+    const cacheControl = hasIdentity ? IMMUTABLE_ASSET_CACHE : 'no-cache'
+    if (matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
+      res.writeHead(304, { ETag: etag, 'Cache-Control': cacheControl })
       res.end()
       return
     }
-    const response = await pbimgHandler(mediaRequest(url, realPath))
-    const extraHeaders: Record<string, string> = { etag }
+    let response: Response
+    try {
+      response = await fetchOriginalFile(realPath, stats)
+    } catch {
+      sendError(res, 404, 'Not found')
+      return
+    }
+    const extraHeaders: Record<string, string> = { etag, 'cache-control': cacheControl }
     if (url.searchParams.get('download') === '1') {
       // RFC 5987: writeHead throws ERR_INVALID_CHAR on non-ASCII filenames and
       // a bare quote breaks the header, so pair an ASCII fallback with the
@@ -605,6 +692,11 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
   async function handleEvents(res: http.ServerResponse, req: http.IncomingMessage, url: URL): Promise<void> {
     const virtualDir = url.searchParams.get('dir') ?? '/'
     const realDir = await sandbox.toReal(virtualDir)
+    // The client may have hung up while the sandbox resolved the path: never
+    // open a watcher for a stream nobody is reading.
+    if (req.destroyed || res.closed) {
+      return
+    }
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
@@ -617,21 +709,30 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
       if (res.writableEnded) {
         return
       }
+      if (event.type === 'change') {
+        // A directory change may have created, removed, or re-pointed entries:
+        // drop cached resolutions at or under it so the next toReal re-reads.
+        sandbox.invalidateDir(realDir)
+      }
       if (event.type === 'keepalive') {
         res.write(': keepalive\n\n')
         return
       }
       res.write(`event: change\ndata: ${JSON.stringify({ dir: virtualDir })}\n\n`)
     })
-    req.on('close', () => {
+    // Cleanup on either side's close: unsubscribe is idempotent, so both
+    // handlers can fire without double-decrementing the watcher refcount.
+    const cleanup = (): void => {
       unsubscribe()
       if (!res.writableEnded) {
         res.end()
       }
-    })
+    }
+    res.once('close', cleanup)
+    req.once('close', cleanup)
   }
 
-  async function serveStatic(res: http.ServerResponse, pathname: string): Promise<void> {
+  async function serveStatic(res: http.ServerResponse, req: http.IncomingMessage, pathname: string): Promise<void> {
     if (staticDir === undefined) {
       sendError(res, 404, 'No static directory configured.')
       return
@@ -650,38 +751,64 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
       sendError(res, 404, 'Not found.')
       return
     }
+    // One stat for the common case: the candidate exists and is a file. Only
+    // the SPA fallback (a miss or a directory) pays for a second stat.
     let filePath = candidate
+    let stats: fs.Stats | null = null
     try {
-      const stats = await fsp.stat(filePath)
-      if (!stats.isFile()) {
+      const first = await fsp.stat(candidate)
+      if (first.isFile()) {
+        stats = first
+      } else {
         filePath = path.join(staticRoot, 'index.html')
       }
     } catch {
       // SPA fallback: unknown routes render index.html and let the router act.
       filePath = path.join(staticRoot, 'index.html')
     }
+    if (stats === null) {
+      try {
+        stats = await fsp.stat(filePath)
+      } catch {
+        sendError(res, 404, 'Not found.')
+        return
+      }
+    }
+    const etag = etagFor(stats)
+    const isAsset = filePath.startsWith(path.join(staticRoot, 'assets') + path.sep)
+    const cacheControl = isAsset ? IMMUTABLE_ASSET_CACHE : 'no-cache'
+    const ifNoneMatch = req.headers['if-none-match']
+    if (matchesIfNoneMatch(ifNoneMatch, etag)) {
+      res.writeHead(304, { ETag: etag, 'Cache-Control': cacheControl })
+      res.end()
+      return
+    }
+    // The client hung up during the stat/etag work: no stream to open.
+    if (res.destroyed || res.closed) {
+      return
+    }
     try {
-      const stats = await fsp.stat(filePath)
-      const isAsset = filePath.startsWith(path.join(staticRoot, 'assets') + path.sep)
       const headers: Record<string, string> = {
         'Content-Type': STATIC_CONTENT_TYPES[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream',
         'Content-Length': String(stats.size),
-        'Cache-Control': isAsset ? IMMUTABLE_ASSET_CACHE : 'no-cache',
-        ETag: `"${stats.size.toString(16)}-${Math.round(stats.mtimeMs).toString(16)}"`,
+        'Cache-Control': cacheControl,
+        ETag: etag,
       }
       const stream = fs.createReadStream(filePath)
       res.writeHead(200, headers)
-      stream.on('error', () => {
+      await pipeline(stream, res)
+    } catch (error) {
+      if (res.destroyed || res.closed || isStreamTeardown(error)) {
+        // Client aborted or the stream was torn down: nothing left to report.
+        return
+      }
+      if (!res.headersSent) {
+        sendError(res, 404, 'Not found.')
+      } else {
+        // Headers are already out: destroy so the client never hangs waiting
+        // for Content-Length bytes that will never arrive.
         res.destroy()
-      })
-      stream.pipe(res)
-      await new Promise<void>((resolve) => {
-        stream.once('end', () => resolve())
-        stream.once('error', () => resolve())
-        res.once('close', () => resolve())
-      })
-    } catch {
-      sendError(res, 404, 'Not found.')
+      }
     }
   }
 
@@ -757,7 +884,12 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
         await handleEvents(res, req, url)
         return
       }
-      await serveStatic(res, pathname)
+      if (pathname.startsWith('/api/') || pathname.startsWith('/media/')) {
+        // Unknown API/media routes are JSON 404s, not the SPA's index.html.
+        sendError(res, 404, 'Not found')
+        return
+      }
+      await serveStatic(res, req, pathname)
       return
     }
 
@@ -836,6 +968,9 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()))
     })
+    // A /api/events request in flight during shutdown could re-subscribe
+    // after the first closeAll: close again so no watcher leaks past shutdown.
+    watcherHub.closeAll()
   }
 
   function activeWatcherCount(): number {

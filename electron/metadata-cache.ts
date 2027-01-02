@@ -27,6 +27,17 @@ const entries = new Map<string, MetadataEntry>()
 let loadPromise: Promise<void> | null = null
 let flushTimer: ReturnType<typeof setTimeout> | null = null
 let dirty = false
+// Monotonic mutation counter: bumped on every dirty mark. lastAttemptedVersion
+// records the mutationVersion of the most recent flush attempt, so a waiter
+// that wakes behind a FAILED flush can tell "the same data is still pending"
+// (no newer mutation — don't retry the failing write) from "new data arrived"
+// (retry the trailing flush).
+let mutationVersion = 0
+let lastAttemptedVersion = 0
+// Serialisation lock for flushMetadataCache: the debounced flush and the
+// quit-time flush can overlap, and two concurrent writeFileAtomic passes
+// would race — an older snapshot could land after a newer one and clobber it.
+let inflightFlush: Promise<void> | null = null
 
 export function getMetadataCachePath(): string {
   return path.join(getCacheRootDir(), 'metadata-cache-v2.json')
@@ -107,6 +118,7 @@ export function setCachedDimensions(
   }
 
   dirty = true
+  mutationVersion++
   scheduleFlush()
 }
 
@@ -124,33 +136,58 @@ function scheduleFlush(): void {
 
 // True while in-memory entries exist that no successful flush has persisted —
 // what the quit handler needs to decide whether intercepting quit is needed.
+// An in-flight write counts too: the quit handler must wait for it, not
+// discard it by exiting mid-write.
 export function hasPendingMetadataFlush(): boolean {
-  return dirty
+  return dirty || inflightFlush !== null
 }
 
 export async function flushMetadataCache(): Promise<void> {
+  // Wait for any active or trailing flush first: concurrent waiters must never
+  // start a second write alongside the in-flight one, and a trailing flush
+  // started by an earlier waiter must complete before this caller returns.
+  let waitedForInflight = false
+  while (inflightFlush) {
+    const inflight = inflightFlush
+    await inflight
+    waitedForInflight = true
+  }
   if (!dirty) {
     return
   }
-  dirty = false
-  try {
-    const serialized: SerializedCache = {}
-    for (const [filePath, entry] of entries) {
-      serialized[filePath] = [entry.size, entry.mtimeMs, entry.width, entry.height]
-    }
-    const cachePath = getMetadataCachePath()
-    await fs.mkdir(path.dirname(cachePath), { recursive: true })
-    // Write-then-rename so a crash mid-write can't corrupt the snapshot.
-    // Unique temp names because the debounced flush and the quit-time flush
-    // can overlap.
-    await writeFileAtomic(cachePath, JSON.stringify(serialized))
-  } catch (error) {
-    // Restore the dirty flag or the data is never flushed again: entries that
-    // failed to persist would silently vanish at quit. The next set() or the
-    // quit-time flush retries.
-    dirty = true
-    console.error('Failed to flush metadata cache:', error)
+  if (waitedForInflight && mutationVersion <= lastAttemptedVersion) {
+    // Woke up behind a flush that failed and restored dirty — but no newer
+    // mutation happened since that attempt, so retrying now would just re-run
+    // the same failing write. The next mutation (or the debounced timer or the
+    // quit-time flush, which call directly) picks the data up.
+    return
   }
+  dirty = false
+  lastAttemptedVersion = mutationVersion
+  const flush = (async () => {
+    try {
+      const serialized: SerializedCache = {}
+      for (const [filePath, entry] of entries) {
+        serialized[filePath] = [entry.size, entry.mtimeMs, entry.width, entry.height]
+      }
+      const cachePath = getMetadataCachePath()
+      await fs.mkdir(path.dirname(cachePath), { recursive: true })
+      // Write-then-rename so a crash mid-write can't corrupt the snapshot.
+      // Unique temp names because the debounced flush and the quit-time flush
+      // can overlap.
+      await writeFileAtomic(cachePath, JSON.stringify(serialized))
+    } catch (error) {
+      // Restore the dirty flag or the data is never flushed again: entries that
+      // failed to persist would silently vanish at quit. The next set() or the
+      // quit-time flush retries.
+      dirty = true
+      console.error('Failed to flush metadata cache:', error)
+    } finally {
+      inflightFlush = null
+    }
+  })()
+  inflightFlush = flush
+  return flush
 }
 
 // Test support: reset all module state.
@@ -158,6 +195,9 @@ export function resetMetadataCacheForTests(): void {
   entries.clear()
   loadPromise = null
   dirty = false
+  mutationVersion = 0
+  lastAttemptedVersion = 0
+  inflightFlush = null
   if (flushTimer) {
     clearTimeout(flushTimer)
     flushTimer = null

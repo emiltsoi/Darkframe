@@ -85,4 +85,45 @@ describe('useImageNavigation direction tracking', () => {
     act(() => result.current.goToNextImage())
     expect(result.current.selectedIndex).toBe(1)
   })
+
+  it('exposes the O(1) path maps and derives jump direction from the live selection prop', () => {
+    const images = [makeImage('/a/1.jpg'), makeImage('/a/2.jpg'), makeImage('/a/3.jpg')]
+    const { result } = renderHook(() => {
+      const [selectedIndex, setSelectedIndex] = useState(0)
+      const nav = useImageNavigation(images, images, setSelectedIndex, selectedIndex)
+      return { selectedIndex, setSelectedIndex, ...nav }
+    })
+
+    // The exported maps answer path lookups without a scan.
+    expect(result.current.imagesIndexByPath.get('/a/3.jpg')).toBe(2)
+    expect(result.current.filteredIndexByPath.get('/a/1.jpg')).toBe(0)
+
+    // The selection moved outside the hook (App's direct setSelectedIndex
+    // writes): the mirror tracks the prop, so a jump backwards from index 2
+    // reports -1 even though the hook itself never committed that selection.
+    act(() => result.current.setSelectedIndex(2))
+    act(() => result.current.selectFilteredIndex(0))
+    expect(result.current.directionRef.current).toBe(-1)
+    expect(result.current.selectedIndex).toBe(0)
+  })
+
+  it('advances two images on double goToNextImage in one act, even for a 3-argument caller starting off zero', () => {
+    const images = [makeImage('/a/1.jpg'), makeImage('/a/2.jpg'), makeImage('/a/3.jpg'), makeImage('/a/4.jpg')]
+    const { result } = renderHook(() => {
+      // Non-zero INITIAL selection with the 3-argument signature: the mirror
+      // never sees the prop, so every move must read the queued index.
+      const [selectedIndex, setSelectedIndex] = useState(1)
+      const nav = useImageNavigation(images, images, setSelectedIndex)
+      return { selectedIndex, ...nav }
+    })
+
+    // Two next-steps inside ONE act block, before effects flush: the
+    // functional updaters queue, so the second reads the first's committed
+    // index and the pair advances by two instead of collapsing into one.
+    act(() => {
+      result.current.goToNextImage()
+      result.current.goToNextImage()
+    })
+    expect(result.current.selectedIndex).toBe(3)
+  })
 })

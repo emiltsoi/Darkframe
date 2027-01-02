@@ -30,6 +30,15 @@ export interface WatcherHub {
 const DEBOUNCE_MS = 250
 const KEEPALIVE_MS = 25_000
 const SUPPRESS_MS = 800
+// Exponential backoff for re-arming a dead fs.watch handle: the first retry
+// after rearmMs, doubling up to REARM_MAX_MS. A permanently failing mount
+// must not spin forever, so retries stop after MAX_REARM_ATTEMPTS.
+const REARM_MS = 2000
+const REARM_MAX_MS = 60_000
+const MAX_REARM_ATTEMPTS = 6
+// Errors that never heal by retrying: the path is gone, the filesystem does
+// not support watching, or permission is denied for good.
+const PERMANENT_REARM_CODES = new Set(['ENOENT', 'ENOTDIR', 'ENOSYS', 'EPERM'])
 
 interface HubEntry {
   watcher: fs.FSWatcher | null
@@ -38,12 +47,20 @@ interface HubEntry {
   debounceTimer: NodeJS.Timeout | null
   suppressUntil: number
   keepaliveTimer: NodeJS.Timeout | null
+  rearmTimer: ReturnType<typeof setTimeout> | null
+  rearmAttempts: number
 }
 
-export function createWatcherHub(options: { debounceMs?: number; keepaliveMs?: number } = {}): WatcherHub {
+export function createWatcherHub(
+  options: { debounceMs?: number; keepaliveMs?: number; rearmMs?: number } = {},
+): WatcherHub {
   const debounceMs = options.debounceMs ?? DEBOUNCE_MS
   const keepaliveMs = options.keepaliveMs ?? KEEPALIVE_MS
+  const rearmMs = options.rearmMs ?? REARM_MS
   const entries = new Map<string, HubEntry>()
+  // Set by closeAll(): a subscribe() arriving after shutdown must not arm a
+  // watcher behind the server's back.
+  let hubClosed = false
 
   function emit(entry: HubEntry, event: WatcherHubEvent): void {
     // Snapshot: a listener may unsubscribe itself during dispatch.
@@ -69,6 +86,79 @@ export function createWatcherHub(options: { debounceMs?: number; keepaliveMs?: n
     entry.debounceTimer.unref?.()
   }
 
+  // A dead handle (error event or failed creation) must not leave SSE clients
+  // silently deaf while keepalives keep the stream alive: an exponentially
+  // backing-off retry re-arms the watcher for as long as any subscriber
+  // remains, up to the attempt cap.
+  function scheduleRearm(key: string, entry: HubEntry): void {
+    // At most one pending retry per entry: a flapping watcher never stacks.
+    if (entry.rearmTimer !== null) {
+      return
+    }
+    // The backoff budget is spent: stop retrying and leave subscribers
+    // connected (the EventSource still keeps the SSE stream alive).
+    if (entry.rearmAttempts >= MAX_REARM_ATTEMPTS) {
+      return
+    }
+    const delay = Math.min(rearmMs * 2 ** entry.rearmAttempts, REARM_MAX_MS)
+    entry.rearmTimer = setTimeout(() => {
+      entry.rearmTimer = null
+      const current = entries.get(key)
+      if (!current || current !== entry || current.refCount <= 0 || current.watcher !== null) {
+        return
+      }
+      current.rearmAttempts++
+      armWatcher(key, current)
+    }, delay)
+    entry.rearmTimer.unref?.()
+  }
+
+  function armWatcher(key: string, entry: HubEntry): void {
+    try {
+      const watcher = fs.watch(key, () => {
+        const current = entries.get(key)
+        // A stale watcher's delayed event must never touch a newer handle.
+        if (!current || current !== entry || current.watcher !== watcher) {
+          return
+        }
+        // The watch works again: the backoff budget resets for the next failure.
+        current.rearmAttempts = 0
+        scheduleChange(key, current)
+      })
+      watcher.on('error', (error: unknown) => {
+        // Network drops, unmounts, permission changes: the handle is dead.
+        // Keep the entry (subscribers stay connected, EventSource reconnects
+        // the stream) but drop the handle and schedule the single re-arm.
+        // The stale-handle guard also stops a delayed error from the old
+        // watcher closing the newly armed one.
+        const current = entries.get(key)
+        if (!current || current !== entry || current.watcher !== watcher) {
+          return
+        }
+        current.watcher?.close()
+        current.watcher = null
+        const code = (error as NodeJS.ErrnoException).code
+        if (code !== undefined && PERMANENT_REARM_CODES.has(code)) {
+          return
+        }
+        scheduleRearm(key, current)
+      })
+      entry.watcher = watcher
+    } catch (error) {
+      // Filesystem doesn't support watching (or a transient spawn failure):
+      // subscribers still connect; retry on the backoff schedule unless the
+      // error is permanent (gone directory, no watch support, denied).
+      entry.watcher = null
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== undefined && PERMANENT_REARM_CODES.has(code)) {
+        return
+      }
+      if (entry.refCount > 0) {
+        scheduleRearm(key, entry)
+      }
+    }
+  }
+
   function closeEntry(key: string, entry: HubEntry): void {
     if (entry.debounceTimer !== null) {
       clearTimeout(entry.debounceTimer)
@@ -78,6 +168,10 @@ export function createWatcherHub(options: { debounceMs?: number; keepaliveMs?: n
       clearInterval(entry.keepaliveTimer)
       entry.keepaliveTimer = null
     }
+    if (entry.rearmTimer !== null) {
+      clearTimeout(entry.rearmTimer)
+      entry.rearmTimer = null
+    }
     entry.watcher?.close()
     entry.watcher = null
     if (entries.get(key) === entry) {
@@ -86,6 +180,10 @@ export function createWatcherHub(options: { debounceMs?: number; keepaliveMs?: n
   }
 
   function subscribe(realDir: string, listener: WatcherHubListener): () => void {
+    // Shutdown already ran: never arm a watcher behind close()'s back.
+    if (hubClosed) {
+      return () => {}
+    }
     let entry = entries.get(realDir)
     if (!entry) {
       entry = {
@@ -95,31 +193,11 @@ export function createWatcherHub(options: { debounceMs?: number; keepaliveMs?: n
         debounceTimer: null,
         suppressUntil: 0,
         keepaliveTimer: null,
+        rearmTimer: null,
+        rearmAttempts: 0,
       }
       entries.set(realDir, entry)
       const key = realDir
-      try {
-        entry.watcher = fs.watch(realDir, () => {
-          const current = entries.get(key)
-          if (current) {
-            scheduleChange(key, current)
-          }
-        })
-        entry.watcher.on('error', () => {
-          // Network drops, unmounts, permission changes: the handle is dead.
-          // Keep the entry (subscribers stay connected, EventSource reconnects
-          // the stream) but drop the handle so a later subscribe re-arms it.
-          const current = entries.get(key)
-          if (current && current.watcher) {
-            current.watcher.close()
-            current.watcher = null
-          }
-        })
-      } catch {
-        // Filesystem doesn't support watching: subscribers still connect, they
-        // just never receive change events.
-        entry.watcher = null
-      }
       entry.keepaliveTimer = setInterval(() => {
         const current = entries.get(key)
         if (current) {
@@ -131,6 +209,11 @@ export function createWatcherHub(options: { debounceMs?: number; keepaliveMs?: n
     const key = realDir
     entry.refCount++
     entry.listeners.add(listener)
+    // First subscriber (or a resubscribe with no handle and no retry pending):
+    // arm now that refCount > 0 makes a failed creation worth retrying.
+    if (entry.watcher === null && entry.rearmTimer === null) {
+      armWatcher(key, entry)
+    }
 
     let closed = false
     return () => {
@@ -175,6 +258,7 @@ export function createWatcherHub(options: { debounceMs?: number; keepaliveMs?: n
   }
 
   function closeAll(): void {
+    hubClosed = true
     for (const [key, entry] of [...entries]) {
       closeEntry(key, entry)
     }

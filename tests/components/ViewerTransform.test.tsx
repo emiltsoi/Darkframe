@@ -1288,3 +1288,111 @@ describe('useViewerTransform touch tap layer', () => {
   // The gesturestart guard lives in Viewer.tsx (keyed on the stage mount) and
   // is asserted in Viewer.test.tsx; the hook harness below never mounts it.
 })
+
+describe('useViewerTransform stage mounting and stable callbacks', () => {
+  it('keeps changeFitMode referentially stable across image navigation', () => {
+    const { stage } = makeStage()
+    const stageRef = { current: stage }
+    const imageRef = { current: null }
+    const renderedWidthRef = { current: 0 }
+    const { result, rerender } = renderHook(
+      (props: { selectedPath: string; naturalImageSize: { width: number; height: number } }) =>
+        useViewerTransform({
+          isPictureMode: false,
+          naturalImageSize: props.naturalImageSize,
+          selectedPath: props.selectedPath,
+          selectedIndex: 0,
+          viewerStageRef: stageRef,
+          viewerImageRef: imageRef,
+          renderedWidthRef,
+          onNavigateNext: vi.fn(),
+          onNavigatePrev: vi.fn(),
+        }),
+      { initialProps: { selectedPath: '/a/1.jpg', naturalImageSize: { width: 4000, height: 3000 } } },
+    )
+    const first = result.current.changeFitMode
+    rerender({ selectedPath: '/a/2.jpg', naturalImageSize: { width: 2000, height: 1000 } })
+    // Navigation must not re-create the callback memo(Toolbar) receives.
+    expect(result.current.changeFitMode).toBe(first)
+  })
+
+  it('rebinds the wheel listener and stage classes when the stage remounts', () => {
+    const stageRef = { current: null as HTMLDivElement | null }
+    const imageRef = { current: null }
+    const renderedWidthRef = { current: 0 }
+    const { rerender } = renderHook(
+      (props: { isStageMounted: boolean }) =>
+        useViewerTransform({
+          isPictureMode: false,
+          naturalImageSize: { width: 4000, height: 3000 },
+          selectedPath: '/a/1.jpg',
+          selectedIndex: 0,
+          viewerStageRef: stageRef,
+          viewerImageRef: imageRef,
+          renderedWidthRef,
+          onNavigateNext: vi.fn(),
+          onNavigatePrev: vi.fn(),
+          isStageMounted: props.isStageMounted,
+        }),
+      { initialProps: { isStageMounted: false } },
+    )
+    // Unmounted stage: nothing bound.
+    const mounted = makeStage({ scrollWidth: 2000 })
+    act(() => {
+      stageRef.current = mounted.stage
+    })
+    rerender({ isStageMounted: true })
+    const wheelAdds = (mounted.stage.addEventListener as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(
+      (call) => call[0] === 'wheel',
+    )
+    expect(wheelAdds).toHaveLength(1)
+    // The pannable affordance lands on the newly mounted stage.
+    expect(mounted.classes.has('viewer-stage-pannable')).toBe(true)
+
+    // Unmount again, then remount onto a second node: the listener rebinds.
+    act(() => {
+      stageRef.current = null
+    })
+    rerender({ isStageMounted: false })
+    const wheelRemoves = (mounted.stage.removeEventListener as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(
+      (call) => call[0] === 'wheel',
+    )
+    expect(wheelRemoves).toHaveLength(1)
+    const remounted = makeStage()
+    act(() => {
+      stageRef.current = remounted.stage
+    })
+    rerender({ isStageMounted: true })
+    const wheelAdds2 = (remounted.stage.addEventListener as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(
+      (call) => call[0] === 'wheel',
+    )
+    expect(wheelAdds2).toHaveLength(1)
+    expect(remounted.classes.has('viewer-stage-pannable')).toBe(false)
+  })
+
+  it('picture-mode single-finger touch swipes to navigate when the image fits', () => {
+    const onNavigateNext = vi.fn()
+    const { result, stage } = setup(
+      { clientWidth: 800, clientHeight: 600 },
+      { isPictureMode: true, naturalImageSize: { width: 800, height: 600 }, onNavigateNext },
+    )
+    // fit-screen renders exactly inside the viewport: no overflow, so the
+    // single finger swipes instead of being trapped in a dead drag-pan.
+    result.current.onPointerDown(pointer({ currentTarget: stage, clientX: 400, clientY: 300 }))
+    result.current.onPointerMove(pointer({ currentTarget: stage, clientX: 250, clientY: 305 }))
+    result.current.onPointerUp(pointer({ currentTarget: stage, clientX: 250, clientY: 305 }))
+    expect(onNavigateNext).toHaveBeenCalledTimes(1)
+  })
+
+  it('picture-mode single-finger touch drags the pan when the image overflows', () => {
+    const { result, stage, classes } = setup(
+      { clientWidth: 800, clientHeight: 600 },
+      { isPictureMode: true, naturalImageSize: { width: 4000, height: 3000 } },
+    )
+    act(() => {
+      result.current.changeFitMode('actual')
+    })
+    result.current.onPointerDown(pointer({ currentTarget: stage, clientX: 400, clientY: 300 }))
+    expect(classes.has('viewer-stage-dragging')).toBe(true)
+  })
+})

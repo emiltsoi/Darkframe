@@ -101,25 +101,30 @@ export default function SlideshowTransition({
 
   // Drive the double-rAF START→END flip and clear `outgoing` when done.
   // Track BOTH outer and inner rAF IDs so cleanup cancels whichever is pending.
+  // The cleanup timer starts INSIDE the second rAF, right after the flip:
+  // starting it before the double-rAF let the two frames eat into the
+  // transition window, so the full slideshowTransitionMs now elapses after
+  // the animation actually begins.
   useEffect(() => {
     if (!outgoing) {
       return
     }
     let raf1 = 0
     let raf2 = 0
+    let timer: ReturnType<typeof setTimeout> | null = null
     raf1 = requestAnimationFrame(() => {
       raf2 = requestAnimationFrame(() => {
         setAnimating(true)
+        timer = setTimeout(() => {
+          setOutgoing(null)
+          setAnimating(false)
+        }, slideshowTransitionMs)
       })
     })
-    const timer = setTimeout(() => {
-      setOutgoing(null)
-      setAnimating(false)
-    }, slideshowTransitionMs)
     return () => {
       if (raf1) cancelAnimationFrame(raf1)
       if (raf2) cancelAnimationFrame(raf2)
-      clearTimeout(timer)
+      if (timer !== null) clearTimeout(timer)
     }
   }, [outgoing, slideshowTransitionMs])
 
@@ -192,8 +197,11 @@ export default function SlideshowTransition({
   }
 
   // During transitions, use the base class (no fit-mode sizing) since we set
-  // explicit per-image pixel dimensions above.
-  const transitionImageClassName = `viewer-image${isPictureMode ? ' viewer-image-picture-mode' : ''}${showCheckerboard ? ' viewer-image-checkerboard' : ''}`
+  // explicit per-image pixel dimensions above. The sharpen filter class is
+  // preserved from viewerClassName (the parent composes fit-mode, picture
+  // mode, checkerboard, and sharpen onto it) so a sharpened folder stays
+  // sharpened on both transition images.
+  const transitionImageClassName = `viewer-image${isPictureMode ? ' viewer-image-picture-mode' : ''}${showCheckerboard ? ' viewer-image-checkerboard' : ''}${viewerClassName.includes('viewer-image-sharpened') ? ' viewer-image-sharpened' : ''}`
 
   return (
     <>

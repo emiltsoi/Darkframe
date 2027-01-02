@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboa
 import { X } from 'lucide-react'
 import type { TagIndex } from '../types'
 import { getTagEntry } from '../utils/tags'
+import { useDismissablePopover } from '../hooks/useDismissablePopover'
 
 export interface TagEditorUpdatePayload {
   names: string[]
@@ -71,13 +72,21 @@ export function TagEditor({ targetNames, title, tagIndex, isPictureMode, onUpdat
       }
     }
     const curated = tagIndex?.curatedTags ?? []
+    // Index maps instead of indexOf: the sort comparator used to scan both
+    // arrays per comparison (O(N^2)); precomputed lookups keep it linear.
+    const curatedIndex = new Map<string, number>()
+    curated.forEach((tag, index) => {
+      if (!curatedIndex.has(tag)) curatedIndex.set(tag, index)
+    })
+    const orderIndex = new Map<string, number>()
+    order.forEach((tag, index) => orderIndex.set(tag, index))
     const ranked = [...order].sort((a, b) => {
-      const ai = curated.indexOf(a)
-      const bi = curated.indexOf(b)
+      const ai = curatedIndex.get(a) ?? -1
+      const bi = curatedIndex.get(b) ?? -1
       if (ai >= 0 && bi >= 0) return ai - bi
       if (ai >= 0) return -1
       if (bi >= 0) return 1
-      return order.indexOf(a) - order.indexOf(b)
+      return (orderIndex.get(a) ?? 0) - (orderIndex.get(b) ?? 0)
     })
     return ranked.map((tag) => {
       const count = presence.get(tag) ?? 0
@@ -87,6 +96,22 @@ export function TagEditor({ targetNames, title, tagIndex, isPictureMode, onUpdat
 
   const solidChips = useMemo(() => chips.filter((chip) => chip.kind === 'solid'), [chips])
   const partialChips = useMemo(() => chips.filter((chip) => chip.kind === 'partial'), [chips])
+
+  // Folder-wide usage counts, keyed ONLY on tagIndex: typing in the draft
+  // re-runs the suggestions filter but never rescans Object.values(images).
+  const tagCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    if (!tagIndex) return counts
+    for (const entry of Object.values(tagIndex.images ?? {})) {
+      const seen = new Set<string>()
+      for (const tag of entry.tags) {
+        if (seen.has(tag)) continue
+        seen.add(tag)
+        counts.set(tag, (counts.get(tag) ?? 0) + 1)
+      }
+    }
+    return counts
+  }, [tagIndex])
 
   // Autocomplete pool: curatedTags with folder-wide usage counts, excluding
   // tags already present on ALL target images, filtered by the draft and
@@ -100,25 +125,15 @@ export function TagEditor({ targetNames, title, tagIndex, isPictureMode, onUpdat
         ? curated
         : [...new Set(Object.values(images).flatMap((entry) => entry.tags))]
 
-    const counts = new Map<string, number>()
-    for (const entry of Object.values(images)) {
-      const seen = new Set<string>()
-      for (const tag of entry.tags) {
-        if (seen.has(tag)) continue
-        seen.add(tag)
-        counts.set(tag, (counts.get(tag) ?? 0) + 1)
-      }
-    }
-
     const onAllTargets = new Set(solidChips.map((chip) => chip.tag))
     const query = draft.trim().toLowerCase()
     return base
       .filter((tag) => !onAllTargets.has(tag))
       .filter((tag) => (query ? tag.toLowerCase().includes(query) : true))
-      .map((tag) => ({ tag, count: counts.get(tag) ?? 0 }))
+      .map((tag) => ({ tag, count: tagCounts.get(tag) ?? 0 }))
       .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
       .slice(0, MAX_SUGGESTIONS)
-  }, [tagIndex, solidChips, draft])
+  }, [tagIndex, solidChips, draft, tagCounts])
 
   const commitTags = (tags: string[]) => {
     const cleaned = [...new Set(tags.map((tag) => tag.trim()).filter(Boolean))]
@@ -153,29 +168,13 @@ export function TagEditor({ targetNames, title, tagIndex, isPictureMode, onUpdat
 
   // Outside mousedown/pointerdown closes the bar (same pattern as the
   // toolbar popovers). Escape is also caught at document level so it works
-  // even when focus sits on a chip button rather than the input.
-  useEffect(() => {
-    const handlePointerOutside = (event: MouseEvent | PointerEvent) => {
-      if (barRef.current && !barRef.current.contains(event.target as Node)) {
-        close()
-      }
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        close()
-      }
-    }
-    document.addEventListener('mousedown', handlePointerOutside)
-    document.addEventListener('pointerdown', handlePointerOutside)
-    document.addEventListener('keydown', handleKeyDown)
-    return () => {
-      document.removeEventListener('mousedown', handlePointerOutside)
-      document.removeEventListener('pointerdown', handlePointerOutside)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [])
+  // even when focus sits on a chip button rather than the input. The bar is
+  // mounted only while open, so isOpen is always true here.
+  useDismissablePopover({
+    isOpen: true,
+    containerRef: barRef,
+    onDismiss: close,
+  })
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Escape') {

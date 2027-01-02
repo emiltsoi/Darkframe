@@ -22,6 +22,7 @@
     "electron/scan.ts",
     "electron/exif.ts",
     "electron/tags-write.ts",
+    "electron/tags-store.ts",
     "electron/fs-utils.ts",
     "electron/scheduler.ts",
     "electron/warming.ts",

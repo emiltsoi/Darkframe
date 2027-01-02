@@ -12,6 +12,10 @@ const MAX_IN_FLIGHT = 4
 // Bound the tracked URL set so long browsing sessions inside huge folders
 // cannot grow the Set without limit.
 const MAX_TRACKED_URLS = 64
+// Rapid customZoomPercent changes during an active zoom gesture must not
+// fire a prefetch burst per keystroke: settle the zoom briefly, then
+// prefetch once at the settled value.
+const ZOOM_SETTLE_MS = 120
 
 // The prefetch MUST request the byte-identical URL the viewer will display:
 // Chromium's memory cache keys on the full URL, so prefetching the preview
@@ -25,14 +29,22 @@ export function getPreloadUrl(
   image: ImageItem,
   fitMode: FitMode,
   customZoomPercent: number,
-  stageRef?: React.RefObject<HTMLDivElement>,
+  stage?: React.RefObject<HTMLDivElement> | { width: number; height: number } | null,
 ): string {
-  const stage = stageRef?.current
-  const stageSize = stage
-    ? { width: stage.clientWidth, height: stage.clientHeight }
-    : typeof window !== 'undefined'
-      ? { width: window.innerWidth, height: window.innerHeight }
-      : undefined
+  // Accepts either the stage element's ref or an already measured size — the
+  // prefetch loop measures the stage once per run and passes the size.
+  let stageSize: { width: number; height: number } | undefined
+  if (stage && 'current' in stage) {
+    const element = stage.current
+    if (element) {
+      stageSize = { width: element.clientWidth, height: element.clientHeight }
+    }
+  } else if (stage) {
+    stageSize = { width: stage.width, height: stage.height }
+  }
+  if (!stageSize && typeof window !== 'undefined') {
+    stageSize = { width: window.innerWidth, height: window.innerHeight }
+  }
   return getDisplayUrl(image, fitMode, customZoomPercent, stageSize)
 }
 
@@ -61,6 +73,12 @@ export function useNeighborPrefetch(
   const preloadedUrlsRef = useRef<Set<string>>(new Set())
   const inFlightRef = useRef(0)
   const mountedRef = useRef(true)
+  // Bumped on folder change and unmount: a decode that outlives its folder
+  // must not decrement the new generation's in-flight count or resume its
+  // walk. Active <img> elements are reset (src='') so the browser drops the
+  // pending fetches.
+  const generationRef = useRef(0)
+  const activeImagesRef = useRef<Set<HTMLImageElement>>(new Set())
   const paramsRef = useRef({
     filteredImages,
     displaySelectedIndex,
@@ -69,11 +87,33 @@ export function useNeighborPrefetch(
     stageRef,
     enabled,
   })
+  // Previous render's inputs: a zoom-only change is settled (debounced)
+  // instead of prefetching per keystroke.
+  const prevParamsRef = useRef<{
+    filteredImages: ImageItem[]
+    displaySelectedIndex: number
+    fitMode: FitMode
+    customZoomPercent: number
+    folderKey: string
+    enabled: boolean
+  } | null>(null)
+  const zoomTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     mountedRef.current = true
+    const activeImages = activeImagesRef.current
     return () => {
       mountedRef.current = false
+      // Invalidate this mount's generation without writing `img.src = ''`
+      // (which triggers empty-URL loads and breaks Image spies in tests):
+      // stale decodes check `gen !== generationRef.current` in `.finally`.
+      generationRef.current += 1
+      activeImages.clear()
+      inFlightRef.current = 0
+      if (zoomTimerRef.current !== null) {
+        window.clearTimeout(zoomTimerRef.current)
+        zoomTimerRef.current = null
+      }
     }
   }, [])
 
@@ -90,6 +130,15 @@ export function useNeighborPrefetch(
       return
     }
     const tracked = preloadedUrlsRef.current
+    const gen = generationRef.current
+    // Measure the stage once per run — reading clientWidth/clientHeight per
+    // neighbour forced a layout flush each time.
+    const stageElement = stage?.current
+    const stageSize: { width: number; height: number } | undefined = stageElement
+      ? { width: stageElement.clientWidth, height: stageElement.clientHeight }
+      : typeof window !== 'undefined'
+        ? { width: window.innerWidth, height: window.innerHeight }
+        : undefined
 
     for (let i = 1; i <= PRELOAD_RANGE; i++) {
       for (const index of [selectedIndex + i, selectedIndex - i]) {
@@ -97,7 +146,12 @@ export function useNeighborPrefetch(
         if (!image) {
           continue
         }
-        const url = getPreloadUrl(image, mode, zoom, stage)
+        // Phase A placeholders (metadata not streamed yet) would decode a
+        // v=0&sz=0 URL that Phase B replaces — skip them entirely.
+        if (image.metadataPending === true || (image.modifiedTime === 0 && image.size === 0)) {
+          continue
+        }
+        const url = getPreloadUrl(image, mode, zoom, stageSize)
         if (tracked.has(url)) {
           // Refresh insertion order so eviction stays LRU.
           tracked.delete(url)
@@ -116,21 +170,30 @@ export function useNeighborPrefetch(
         tracked.add(url)
         inFlightRef.current++
         const img = new Image()
+        activeImagesRef.current.add(img)
         img.src = url
         void img
           .decode()
           .catch(() => {})
           .finally(() => {
-            inFlightRef.current--
-            if (mountedRef.current) {
-              runPrefetch()
+            // Only the current generation resumes the walk: a decode that
+            // outlived a folder change or unmount must not touch the new
+            // generation's counters.
+            if (gen !== generationRef.current || !mountedRef.current) {
+              return
             }
+            activeImagesRef.current.delete(img)
+            inFlightRef.current--
+            runPrefetch()
           })
       }
     }
   }, [])
 
   useEffect(() => {
+    generationRef.current += 1
+    activeImagesRef.current.clear()
+    inFlightRef.current = 0
     preloadedUrlsRef.current.clear()
   }, [folderKey])
 
@@ -142,6 +205,37 @@ export function useNeighborPrefetch(
       customZoomPercent,
       stageRef,
       enabled,
+    }
+    const prev = prevParamsRef.current
+    const zoomOnlyChanged =
+      prev !== null &&
+      prev.filteredImages === filteredImages &&
+      prev.displaySelectedIndex === displaySelectedIndex &&
+      prev.fitMode === fitMode &&
+      prev.folderKey === folderKey &&
+      prev.enabled === enabled &&
+      prev.customZoomPercent !== customZoomPercent
+    prevParamsRef.current = {
+      filteredImages,
+      displaySelectedIndex,
+      fitMode,
+      customZoomPercent,
+      folderKey,
+      enabled,
+    }
+
+    if (zoomTimerRef.current !== null) {
+      window.clearTimeout(zoomTimerRef.current)
+      zoomTimerRef.current = null
+    }
+    if (zoomOnlyChanged) {
+      // Rapid zoom changes during an active gesture: settle briefly, then
+      // prefetch once at the settled value instead of per keystroke.
+      zoomTimerRef.current = window.setTimeout(() => {
+        zoomTimerRef.current = null
+        runPrefetch()
+      }, ZOOM_SETTLE_MS)
+      return
     }
     runPrefetch()
   }, [filteredImages, displaySelectedIndex, fitMode, customZoomPercent, stageRef, folderKey, enabled, runPrefetch])

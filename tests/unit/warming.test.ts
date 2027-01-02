@@ -193,6 +193,62 @@ describe('preview warmer', () => {
     expect(deps.hasPreviewByIdentity).toHaveBeenCalledTimes(2)
   })
 
+  it('memoises only positive existence hits — a negative never sticks', async () => {
+    let cached = false
+    const hasPreviewByIdentity = vi.fn(async () => cached)
+    const getPreviewJpeg = vi.fn(async () => null)
+    const { deps } = makeDeps({
+      hasPreviewByIdentity,
+      // Generation fails, so no positive memo is written for /a.jpg.
+      getPreviewJpeg,
+    })
+    const warmer = createPreviewWarmer(deps)
+
+    warmer.warm([item('/a.jpg')])
+    await flush()
+    expect(getPreviewJpeg).toHaveBeenCalledTimes(1)
+    expect(hasPreviewByIdentity).toHaveBeenCalledTimes(1)
+
+    // The preview appears on disk after the failed walk (e.g. an interactive
+    // request generated it). The negative from the first walk must not have
+    // been memoised — the re-walk re-checks and sees it now exists.
+    cached = true
+    warmer.warm([item('/a.jpg')])
+    await flush()
+
+    expect(hasPreviewByIdentity).toHaveBeenCalledTimes(2)
+    expect(getPreviewJpeg).toHaveBeenCalledTimes(1)
+  })
+
+  it('batches existence checks in chunks and re-checks generation between them', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const hasPreviewByIdentity = vi.fn(async (filePath: string) => {
+      if (filePath === '/late.jpg') {
+        await gate
+      }
+      return false
+    })
+    const { deps, generated } = makeDeps({ hasPreviewByIdentity })
+    const warmer = createPreviewWarmer(deps)
+
+    // 33 items: chunk 1 is exactly the first 32, chunk 2 holds /late.jpg.
+    const items = Array.from({ length: 32 }, (_, i) => item(`/chunk/${i}.jpg`))
+    items.push(item('/late.jpg'))
+    warmer.warm(items)
+    await vi.waitFor(() => expect(generated).toHaveLength(32))
+
+    // Chunk 2's existence check is parked on the gate; supersede the walk.
+    warmer.warm([item('/other.jpg')])
+    release()
+    await flush()
+
+    expect(generated).toContain('/other.jpg')
+    expect(generated).not.toContain('/late.jpg')
+  })
+
   it('evicts only the oldest memo entry at MEMO_LIMIT instead of clearing the whole map', async () => {
     const hasPreviewByIdentity = vi.fn(async () => true)
     const { deps } = makeDeps({ hasPreviewByIdentity })

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { createScheduler, TIER_BACKGROUND, TIER_INTERACTIVE, TIER_VISIBLE } from '../../electron/scheduler.js'
+import { createScheduler, TIER_BACKGROUND, TIER_INTERACTIVE, TIER_VISIBLE, type SchedulerTier } from '../../electron/scheduler.js'
 
 describe('decode scheduler', () => {
   it('runs tasks and resolves results', async () => {
@@ -140,7 +140,9 @@ describe('decode scheduler', () => {
     const bg = schedule(TIER_BACKGROUND, async () => {
       order.push('bg')
     })
-    const unknown = schedule(99, async () => {
+    // 99 is not a SchedulerTier; the cast keeps the "unknown tier routes to
+    // background" runtime behavior under test.
+    const unknown = schedule(99 as unknown as SchedulerTier, async () => {
       order.push('unknown')
     })
     const visible = schedule(TIER_VISIBLE, async () => {

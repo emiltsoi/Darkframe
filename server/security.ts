@@ -271,8 +271,6 @@ export interface TokenAuth {
   readonly authRequired: boolean
   /** True when the cookie header carries a valid session (or no token is set). */
   isAuthenticated(cookieHeader: string | undefined): boolean
-  /** Set-Cookie value granting a session. */
-  sessionCookieValue(): string
   /** Cookie attributes, adding Secure behind TLS or a TLS-terminating proxy. */
   cookieAttributes(context: SessionCookieContext): string
   setSessionCookie(res: ServerResponse, context: SessionCookieContext): void
@@ -302,9 +300,6 @@ export function createTokenAuth(token: string | undefined): TokenAuth {
         return false
       }
       return timingSafeEquals(value, expected)
-    },
-    sessionCookieValue() {
-      return expected ?? ''
     },
     cookieAttributes,
     setSessionCookie(res, context) {

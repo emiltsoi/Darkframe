@@ -5,6 +5,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { configureCacheRuntime } from '../electron/cache-runtime.js'
 import { cleanupPreviewCache } from '../electron/preview-cache.js'
+import { cleanupThumbnailCache } from '../electron/thumbnail-cache.js'
 import { flushMetadataCache, initMetadataCache } from '../electron/metadata-cache.js'
 import { createDarkframeServer } from './app.js'
 
@@ -214,10 +215,14 @@ export async function main(argv: string[] = process.argv.slice(2), env: NodeJS.P
   // Load the metadata cache so cached dimensions survive across restarts.
   await initMetadataCache()
 
-  // Preview cache LRU: enforce the cap at startup, then periodically.
+  // Preview + thumbnail cache LRU: enforce the caps at startup, then
+  // periodically — a long browsing session would otherwise push both caches
+  // past their budgets with no eviction until restart.
   const maxBytes = config.cacheMaxMb * 1024 * 1024
   void cleanupPreviewCache(maxBytes).catch(() => {})
+  void cleanupThumbnailCache().catch(() => {})
   const cleanupTimer = setInterval(() => {
+    void cleanupThumbnailCache().catch(() => {})
     void cleanupPreviewCache(maxBytes).catch(() => {})
   }, CLEANUP_INTERVAL_MS)
   cleanupTimer.unref?.()

@@ -91,30 +91,34 @@ export function getDisplayUrl(
     : getPreviewUrl(image.path, image.modifiedTime, image.size)
 }
 
-function pathParam(url: string): string | null {
-  try {
-    return new URL(url).searchParams.get('path')
-  } catch {
-    return null
-  }
+// Preview/original URL discrimination for BOTH runtimes: Electron's pbprev:/
+// pbimg: custom protocols and the web server's /media/preview? /
+// /media/original? routes (relative or absolute). The path always rides in a
+// `?path=` query param, percent-encoded, so it can never contain a raw
+// `?`/`&`/`=` — the discriminators only ever look at the scheme prefix or the
+// route substring.
+export function isPreviewUrl(url: string): boolean {
+  return url.startsWith('pbprev:') || url.includes('/media/preview?')
+}
+
+export function isOriginalUrl(url: string): boolean {
+  return url.startsWith('pbimg:') || url.includes('/media/original?')
 }
 
 // Phase A streams images with placeholder v=0&sz=0 before Phase B metadata
-// arrives with the real mtime/size. Keep the existing pbprev: URL when only
+// arrives with the real mtime/size. Keep the existing preview URL when only
 // those placeholders hydrate so Chromium does not re-fetch/re-decode the exact
 // same preview. Genuine modifications (where neither v nor sz is 0) still swap.
 //
 // The params are compared by string slicing, not `new URL()`: this runs on
 // every render of the viewer (twice per render for the hot-swap checks), and
 // constructing two URL objects per call was the most expensive thing in the
-// render path. The pbprev URL shape is fixed (`?path=<encoded>&v=<n>&sz=<n>`),
-// the path value is percent-encoded so it can never contain a raw `?`/`&`/`=`,
-// and comparing the encoded path strings is equivalent to comparing their
-// decoded forms.
-function getPbPrevParams(url: string): { path: string | null; v: string | null; sz: string | null } | null {
-  if (!url.startsWith('pbprev:')) {
-    return null
-  }
+// render path — and `new URL()` throws outright on the relative web URLs, so
+// slicing is the only form that works for both runtimes. The URL shape is
+// fixed (`?path=<encoded>&v=<n>&sz=<n>`), the path value is percent-encoded
+// so it can never contain a raw `?`/`&`/`=`, and comparing the encoded path
+// strings is equivalent to comparing their decoded forms.
+function getPreviewParams(url: string): { path: string | null; v: string | null; sz: string | null } | null {
   const queryStart = url.indexOf('?')
   if (queryStart < 0) {
     return null
@@ -137,15 +141,19 @@ function getPbPrevParams(url: string): { path: string | null; v: string | null; 
   return { path, v, sz }
 }
 
-// Shared by the viewer and the compare panes: true when the two pbprev URLs
+// Shared by the viewer and the compare panes: true when the two preview URLs
 // point at the same image and the current one is still the Phase A
-// placeholder, so the hydration must not churn src.
+// placeholder, so the hydration must not churn src. Works for both the
+// Electron pbprev: protocol and the web /media/preview? route.
 export function isSamePreviewMetadataHydration(currentUrl: string, nextUrl: string): boolean {
-  const current = getPbPrevParams(currentUrl)
+  if (!isPreviewUrl(currentUrl) || !isPreviewUrl(nextUrl)) {
+    return false
+  }
+  const current = getPreviewParams(currentUrl)
   if (!current || !current.path) {
     return false
   }
-  const next = getPbPrevParams(nextUrl)
+  const next = getPreviewParams(nextUrl)
   if (!next || next.path !== current.path) {
     return false
   }
@@ -157,10 +165,13 @@ export function isSamePreviewMetadataHydration(currentUrl: string, nextUrl: stri
 // the img element until the much larger original streams and decodes, so the
 // viewer preloads first and keeps the preview on screen meanwhile (same
 // aspect ratio, so the interim is visually seamless bar sharpness).
+// Recognizes both the Electron pbprev:/pbimg: protocols and the web
+// /media/preview? -> /media/original? route pair, relative or absolute.
 export function isPreviewToOriginalUpgrade(currentUrl: string, nextUrl: string): boolean {
-  if (!currentUrl.startsWith('pbprev:') || !nextUrl.startsWith('pbimg:')) {
+  if (!isPreviewUrl(currentUrl) || !isOriginalUrl(nextUrl)) {
     return false
   }
-  const currentPath = pathParam(currentUrl)
-  return currentPath !== null && currentPath === pathParam(nextUrl)
+  const currentPath = getPreviewParams(currentUrl)?.path ?? null
+  const nextPath = getPreviewParams(nextUrl)?.path ?? null
+  return currentPath !== null && currentPath === nextPath
 }

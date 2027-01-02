@@ -22,6 +22,30 @@ function hasControlCharacters(value: string): boolean {
   return false
 }
 
+// Case-only rename safety: on case-sensitive filesystems (Linux, case-sensitive
+// APFS) photo.jpg and PHOTO.jpg are two distinct entries, so the target-exists
+// check must run even when the names differ only in case. Any other pair of
+// paths is a different entry by name — hardlinks and symlinks to the same
+// target included — so the rename must be refused rather than silently
+// no-oping over them. lstat (no symlink following) with bigint dev/ino gives
+// an exact 64-bit comparison; anything inconclusive (stat failure, ino === 0)
+// fails closed — a refused rename is recoverable, a clobbered file is not.
+async function refersToSameFile(a: string, b: string): Promise<boolean> {
+  const isCaseOnly = a.toLowerCase() === b.toLowerCase()
+  if (!isCaseOnly) {
+    return false
+  }
+  try {
+    const [srcStat, dstStat] = await Promise.all([fs.lstat(a, { bigint: true }), fs.lstat(b, { bigint: true })])
+    if (srcStat.ino === 0n || dstStat.ino === 0n) {
+      return false
+    }
+    return srcStat.dev === dstStat.dev && srcStat.ino === dstStat.ino
+  } catch {
+    return false
+  }
+}
+
 export function validateFileName(rawName: string): string | null {
   if (rawName.trim().length === 0) {
     return 'File name cannot be empty.'
@@ -76,19 +100,26 @@ export async function renameImageFile(filePath: string, nextName: string): Promi
     return { ok: true, newPath: filePath, newName: finalName }
   }
 
-  if (filePath.toLowerCase() !== targetPath.toLowerCase()) {
-    try {
-      await fs.access(targetPath)
-      return { ok: false, message: 'A file with that name already exists.' }
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code
-      if (code !== 'ENOENT') {
-        return {
-          ok: false,
-          message: error instanceof Error ? error.message : 'Could not verify the target file name.',
-        }
+  // Always check the target — including case-only renames, which silently
+  // overwrote the other entry on case-sensitive filesystems. lstat (not
+  // access) so a dangling symlink at targetPath counts as existing and is
+  // not silently clobbered.
+  let targetExists = false
+  try {
+    await fs.lstat(targetPath)
+    targetExists = true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    if (code !== 'ENOENT') {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : 'Could not verify the target file name.',
       }
     }
+  }
+
+  if (targetExists && !(await refersToSameFile(filePath, targetPath))) {
+    return { ok: false, message: 'A file with that name already exists.' }
   }
 
   try {

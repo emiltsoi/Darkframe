@@ -57,7 +57,27 @@ export function useViewport(): ViewportState {
       window.matchMedia(TOUCH_QUERY),
       window.matchMedia(PORTRAIT_QUERY),
     ]
-    const onChange = () => setViewport(readPosture())
+    const [mobile, touch, portrait] = queries
+    // Read .matches from the subscribed instances — readPosture() would
+    // allocate three fresh MediaQueryLists via matchMedia on every change.
+    const onChange = () =>
+      setViewport((prev) => {
+        const next: ViewportState = {
+          isMobile: mobile.matches,
+          isTouch: touch.matches,
+          isPortrait: portrait.matches,
+        }
+        // Identical posture: keep the previous object so React bails out of
+        // the re-render instead of diffing a fresh one.
+        if (
+          prev.isMobile === next.isMobile &&
+          prev.isTouch === next.isTouch &&
+          prev.isPortrait === next.isPortrait
+        ) {
+          return prev
+        }
+        return next
+      })
     const unsubscribe = queries.map((mql) => subscribe(mql, onChange))
     return () => {
       for (const off of unsubscribe) off()

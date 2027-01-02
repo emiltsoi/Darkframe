@@ -51,6 +51,20 @@ export function usePreviewWarmer(
       return
     }
 
+    // The metadata stream is in flight: warming now would ship placeholder
+    // URLs and re-walk on every batch. Skip; the settled state re-triggers.
+    // Checked BEFORE the O(N) signature walk, and it disarms any pending
+    // timer and resets the signature so a stale 300ms timer can never fire
+    // mid-stream and warming always re-arms once the stream settles.
+    if (metadataStreaming) {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      lastSignatureRef.current = ''
+      return
+    }
+
     // Cheap signature: O(N) simple arithmetic, no sorting and no per-item
     // string join. Rebuilt per effect run, but the gate below makes the heavy
     // candidate work run only when the signature actually changed.
@@ -66,12 +80,6 @@ export function usePreviewWarmer(
     // identical and skip warming the new neighbours.
     const neighbourPath = (index: number) => images[index]?.path ?? ''
     const signature = `${selectedIndex}|${images.length}|${neighbourPath(selectedIndex - 1)}|${neighbourPath(selectedIndex)}|${neighbourPath(selectedIndex + 1)}|${sizeSum}|${modifiedSum}`
-
-    // The metadata stream is in flight: warming now would ship placeholder
-    // URLs and re-walk on every batch. Skip; the settled state re-triggers.
-    if (metadataStreaming) {
-      return
-    }
 
     if (signature === lastSignatureRef.current) {
       return
@@ -104,7 +112,8 @@ export function usePreviewWarmer(
         mtime: image.modifiedTime,
         size: image.size,
       }))
-      void api.warmPreviews(items)
+      // Never leave a rejection unhandled: warming is fire-and-forget.
+      void api.warmPreviews(items).catch(() => {})
     }, 300)
   }, [images, selectedIndex, metadataStreaming, enabled])
 }

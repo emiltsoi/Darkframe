@@ -490,6 +490,7 @@ describe('CompareView touch gestures', () => {
   })
 
   it('2-finger pinch scales both panes in lockstep while synced', () => {
+    const callbacks = stubRaf()
     const { container } = render(<CompareView {...defaultProps({ isSynced: true })} />)
     const { stages } = stubPaneGeometry(container)
     const imgs = container.querySelectorAll<HTMLImageElement>('.compare-pane-image')
@@ -500,6 +501,12 @@ describe('CompareView touch gestures', () => {
     // 6.67%, which the zoom clamp floors at the 10% minimum, so the pinch lands
     // on 20% → 1200px wide in BOTH panes.
     fireEvent.pointerMove(stages[0] as HTMLElement, touchPointer({ pointerId: 2, clientX: 300, clientY: 150 }))
+    // The pinch is rAF-coalesced like the wheel zoom: nothing commits until
+    // the frame runs.
+    expect(imgs[0].style.width).toBe('')
+    act(() => {
+      for (const cb of callbacks.splice(0)) cb(16)
+    })
 
     expect(imgs[0].style.width).toBe('1200px')
     expect(imgs[1].style.width).toBe('1200px')
@@ -508,6 +515,7 @@ describe('CompareView touch gestures', () => {
   })
 
   it('2-finger pinch scales only the pinched pane while unlocked', () => {
+    const callbacks = stubRaf()
     const { container } = render(<CompareView {...defaultProps({ isSynced: false })} />)
     const { stages } = stubPaneGeometry(container)
     const imgs = container.querySelectorAll<HTMLImageElement>('.compare-pane-image')
@@ -515,10 +523,60 @@ describe('CompareView touch gestures', () => {
     fireEvent.pointerDown(stages[0] as HTMLElement, touchPointer({ pointerId: 1, clientX: 100, clientY: 150 }))
     fireEvent.pointerDown(stages[0] as HTMLElement, touchPointer({ pointerId: 2, clientX: 200, clientY: 150 }))
     fireEvent.pointerMove(stages[0] as HTMLElement, touchPointer({ pointerId: 2, clientX: 300, clientY: 150 }))
+    expect(imgs[0].style.width).toBe('')
+    act(() => {
+      for (const cb of callbacks.splice(0)) cb(16)
+    })
 
     expect(imgs[0].style.width).toBe('1200px')
     // The untouched pane keeps its fit-screen layout: no explicit pixel box.
     expect(imgs[1].style.width).toBe('')
+    expect(imgs[1]).not.toHaveClass('compare-pane-image-zoomed')
+  })
+
+  it('coalesces repeated pinch moves into a single rAF commit', () => {
+    const callbacks = stubRaf()
+    const { container } = render(<CompareView {...defaultProps({ isSynced: false })} />)
+    const { stages } = stubPaneGeometry(container)
+    const imgs = container.querySelectorAll<HTMLImageElement>('.compare-pane-image')
+
+    fireEvent.pointerDown(stages[0] as HTMLElement, touchPointer({ pointerId: 1, clientX: 100, clientY: 150 }))
+    fireEvent.pointerDown(stages[0] as HTMLElement, touchPointer({ pointerId: 2, clientX: 200, clientY: 150 }))
+    // Three samples inside one frame: one scheduled commit, latest sample wins.
+    fireEvent.pointerMove(stages[0] as HTMLElement, touchPointer({ pointerId: 2, clientX: 250, clientY: 150 }))
+    fireEvent.pointerMove(stages[0] as HTMLElement, touchPointer({ pointerId: 2, clientX: 280, clientY: 150 }))
+    fireEvent.pointerMove(stages[0] as HTMLElement, touchPointer({ pointerId: 2, clientX: 300, clientY: 150 }))
+    expect(callbacks).toHaveLength(1)
+    act(() => {
+      for (const cb of callbacks.splice(0)) cb(16)
+    })
+    // Gap 200 against the initial 100 → 10% × 2 = 20% → 1200px wide.
+    expect(imgs[0].style.width).toBe('1200px')
+  })
+
+  it('discards the queued pinch zoom when a pointercancel interrupts mid-pinch', () => {
+    const callbacks = stubRaf()
+    const { container } = render(<CompareView {...defaultProps({ isSynced: true })} />)
+    const { stages } = stubPaneGeometry(container)
+    const imgs = container.querySelectorAll<HTMLImageElement>('.compare-pane-image')
+
+    fireEvent.pointerDown(stages[0] as HTMLElement, touchPointer({ pointerId: 1, clientX: 100, clientY: 150 }))
+    fireEvent.pointerDown(stages[0] as HTMLElement, touchPointer({ pointerId: 2, clientX: 200, clientY: 150 }))
+    // The pinch sample queues one rAF commit — without the cancel it would
+    // land as 20% (1200px wide) in BOTH panes.
+    fireEvent.pointerMove(stages[0] as HTMLElement, touchPointer({ pointerId: 2, clientX: 300, clientY: 150 }))
+    expect(callbacks).toHaveLength(1)
+
+    // A pointercancel mid-pinch discards the queued sample instead of
+    // committing it, even when the scheduled frame still runs.
+    fireEvent.pointerCancel(stages[0] as HTMLElement, touchPointer({ pointerId: 2, clientX: 300, clientY: 150 }))
+    act(() => {
+      for (const cb of callbacks.splice(0)) cb(16)
+    })
+
+    expect(imgs[0].style.width).toBe('')
+    expect(imgs[1].style.width).toBe('')
+    expect(imgs[0]).not.toHaveClass('compare-pane-image-zoomed')
     expect(imgs[1]).not.toHaveClass('compare-pane-image-zoomed')
   })
 

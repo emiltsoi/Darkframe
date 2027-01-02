@@ -127,6 +127,100 @@ describe('metadata cache', () => {
       await flushMetadataCache()
       expect(hasPendingMetadataFlush()).toBe(false)
     })
+
+    it('serialises overlapping flushes so a newer snapshot is never clobbered', async () => {
+      setCachedDimensions('/img/a.jpg', 100, 1000, 1920, 1080)
+
+      // Gate the first flush's write so it stays in flight.
+      let resolveWrite!: () => void
+      const writeGate = new Promise<void>((resolve) => {
+        resolveWrite = resolve
+      })
+      mockFs.writeFile.mockImplementationOnce(() => writeGate)
+
+      const first = flushMetadataCache()
+      // Newer data arrives while the first flush is in flight.
+      setCachedDimensions('/img/b.jpg', 200, 2000, 800, 600)
+      const second = flushMetadataCache()
+
+      resolveWrite()
+      await first
+      await second
+
+      // Two writes: the first snapshot (a only), then the trailing flush
+      // carrying both entries — never an older snapshot landing after newer.
+      expect(mockFs.writeFile).toHaveBeenCalledTimes(2)
+      const firstSnapshot = JSON.parse(mockFs.writeFile.mock.calls[0][1] as string)
+      expect(firstSnapshot[normaliseCachePath('/img/a.jpg')]).toEqual([100, 1000, 1920, 1080])
+      expect(firstSnapshot[normaliseCachePath('/img/b.jpg')]).toBeUndefined()
+      const secondSnapshot = JSON.parse(mockFs.writeFile.mock.calls[1][1] as string)
+      expect(secondSnapshot[normaliseCachePath('/img/a.jpg')]).toEqual([100, 1000, 1920, 1080])
+      expect(secondSnapshot[normaliseCachePath('/img/b.jpg')]).toEqual([200, 2000, 800, 600])
+      expect(hasPendingMetadataFlush()).toBe(false)
+    })
+
+    it('collapses a concurrent flush with no new data into the in-flight one', async () => {
+      setCachedDimensions('/img/a.jpg', 100, 1000, 1920, 1080)
+
+      const first = flushMetadataCache()
+      const second = flushMetadataCache()
+      await first
+      await second
+
+      expect(mockFs.writeFile).toHaveBeenCalledTimes(1)
+      expect(hasPendingMetadataFlush()).toBe(false)
+    })
+
+    it('reports pending while a write is in flight and clears once it finishes', async () => {
+      setCachedDimensions('/img/a.jpg', 100, 1000, 1920, 1080)
+
+      // Gate the write so it stays in flight: the quit handler must see the
+      // flush as pending and wait for it instead of exiting mid-write.
+      let resolveWrite!: () => void
+      const writeGate = new Promise<void>((resolve) => {
+        resolveWrite = resolve
+      })
+      mockFs.writeFile.mockImplementationOnce(() => writeGate)
+
+      const flush = flushMetadataCache()
+      expect(hasPendingMetadataFlush()).toBe(true)
+
+      resolveWrite()
+      await flush
+      expect(hasPendingMetadataFlush()).toBe(false)
+    })
+
+    it('does not re-run a failed write for a waiter when no new mutation occurred', async () => {
+      setCachedDimensions('/img/a.jpg', 100, 1000, 1920, 1080)
+
+      let rejectWrite!: (error: Error) => void
+      const writeGate = new Promise<void>((_resolve, reject) => {
+        rejectWrite = reject
+      })
+      mockFs.writeFile.mockImplementationOnce(() => writeGate)
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+      const first = flushMetadataCache()
+      // A concurrent waiter queues behind the in-flight write.
+      const second = flushMetadataCache()
+
+      rejectWrite(new Error('disk full'))
+      await first
+      await second
+
+      // The failed flush restored dirty, but the waiter woke with no newer
+      // mutation: retrying would just re-run the same failing write.
+      expect(mockFs.writeFile).toHaveBeenCalledTimes(1)
+      expect(hasPendingMetadataFlush()).toBe(true)
+
+      // A newer mutation picks the data up again on the next flush.
+      setCachedDimensions('/img/b.jpg', 200, 2000, 800, 600)
+      await flushMetadataCache()
+      expect(mockFs.writeFile).toHaveBeenCalledTimes(2)
+      expect(hasPendingMetadataFlush()).toBe(false)
+
+      consoleSpy.mockRestore()
+    })
   })
 
   describe('initMetadataCache', () => {

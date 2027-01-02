@@ -115,7 +115,7 @@ const ThumbnailItem = memo(function ThumbnailItem({
       aria-selected={isSelected}
       aria-label={`${image.name} - ${formatResolution(image)}`}
     >
-      <img className="thumbnail-image" src={thumbnailUrl} alt={image.name} loading="lazy" />
+      <img className="thumbnail-image" src={thumbnailUrl} alt={image.name} loading="lazy" decoding="async" />
       {isFavorite ? (
         // Absolute on the already-positioned card: never shifts card height
         // or the virtualization row math.
@@ -188,9 +188,11 @@ function Sidebar({
   const [typeaheadText, setTypeaheadText] = useState('')
   // Roving focus index for arrow navigation: mirrors the selection but keeps
   // moving even when the parent has not re-rendered with the new index yet.
-  const [navIndex, setNavIndex] = useState(selectedIndex)
+  // A ref, not state: the mirror exists only for keyboard navigation, so a
+  // parent selection change must not re-render the whole filmstrip for it.
+  const navIndexRef = useRef(selectedIndex)
   useEffect(() => {
-    setNavIndex(selectedIndex)
+    navIndexRef.current = selectedIndex
   }, [selectedIndex])
   const rowHeight = thumbnailSize.height + CARD_VERTICAL_EXTRA
   const rowStep = rowHeight + ROW_GAP
@@ -372,18 +374,18 @@ function Sidebar({
         event.stopPropagation()
         const count = images.length
         if (count === 0) return
-        let next = navIndex
+        let next = navIndexRef.current
         if (event.key === 'ArrowDown') {
-          next = Math.min(count - 1, navIndex + 1)
+          next = Math.min(count - 1, navIndexRef.current + 1)
         } else if (event.key === 'ArrowUp') {
-          next = Math.max(0, navIndex - 1)
+          next = Math.max(0, navIndexRef.current - 1)
         } else if (event.key === 'Home') {
           next = 0
         } else {
           next = count - 1
         }
-        if (next !== navIndex) {
-          setNavIndex(next)
+        if (next !== navIndexRef.current) {
+          navIndexRef.current = next
           onImageSelect(next)
         }
         return
@@ -420,15 +422,23 @@ function Sidebar({
       }, 1000)
 
       const normalized = nextQuery.toLowerCase()
-      let matchIndex = images.findIndex((image) => image.name.toLowerCase().startsWith(normalized))
-      if (matchIndex === -1) {
-        matchIndex = images.findIndex((image) => image.name.toLowerCase().includes(normalized))
+      // Single pass: the first startsWith match wins, falling back to the
+      // first includes match. Two findIndex passes used to scan the list
+      // twice for every keystroke.
+      let firstStarts = -1
+      let firstIncludes = -1
+      for (let i = 0; i < images.length; i += 1) {
+        const name = images[i].name.toLowerCase()
+        if (firstStarts === -1 && name.startsWith(normalized)) firstStarts = i
+        if (firstIncludes === -1 && name.includes(normalized)) firstIncludes = i
+        if (firstStarts !== -1 && firstIncludes !== -1) break
       }
+      const matchIndex = firstStarts !== -1 ? firstStarts : firstIncludes
       if (matchIndex !== -1) {
         onImageSelect(matchIndex)
       }
     },
-    [images, onImageSelect, navIndex],
+    [images, onImageSelect],
   )
 
   if (isHidden) {

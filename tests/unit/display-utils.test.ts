@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest'
-import { PREVIEW_LONG_EDGE, getDisplayUrl, isPreviewToOriginalUpgrade, shouldUseOriginal } from '../../src/utils/display'
+import {
+  PREVIEW_LONG_EDGE,
+  getDisplayUrl,
+  isOriginalUrl,
+  isPreviewToOriginalUpgrade,
+  isPreviewUrl,
+  isSamePreviewMetadataHydration,
+  shouldUseOriginal,
+} from '../../src/utils/display'
 import type { ImageItem } from '../../src/types'
 
 function makeImage(overrides: Partial<ImageItem> = {}): ImageItem {
@@ -120,6 +128,91 @@ describe('isPreviewToOriginalUpgrade', () => {
   })
 
   it('is not an upgrade going original-to-preview (zooming back out)', () => {
+    expect(isPreviewToOriginalUpgrade(original, preview)).toBe(false)
+  })
+})
+
+describe('web-mode URL discrimination', () => {
+  it('recognizes pbprev:/pbimg: and /media/preview?//media/original? (relative or absolute)', () => {
+    expect(isPreviewUrl('pbprev://local/?path=%2Fa.jpg')).toBe(true)
+    expect(isPreviewUrl('/media/preview?path=%2Fa.jpg&v=1&sz=2')).toBe(true)
+    expect(isPreviewUrl('http://localhost:8080/media/preview?path=%2Fa.jpg')).toBe(true)
+    expect(isPreviewUrl('/media/original?path=%2Fa.jpg')).toBe(false)
+    expect(isPreviewUrl('pbimg://local/?path=%2Fa.jpg')).toBe(false)
+
+    expect(isOriginalUrl('pbimg://local/?path=%2Fa.jpg')).toBe(true)
+    expect(isOriginalUrl('/media/original?path=%2Fa.jpg&v=1&sz=2')).toBe(true)
+    expect(isOriginalUrl('https://example.com/media/original?path=%2Fa.jpg')).toBe(true)
+    expect(isOriginalUrl('/media/preview?path=%2Fa.jpg')).toBe(false)
+    expect(isOriginalUrl('pbprev://local/?path=%2Fa.jpg')).toBe(false)
+  })
+})
+
+describe('isSamePreviewMetadataHydration — web mode', () => {
+  const encoded = encodeURIComponent('/img/photo.jpg')
+
+  it('holds the placeholder preview URL while only v/sz hydrate', () => {
+    const placeholder = `/media/preview?path=${encoded}&v=0&sz=0`
+    const hydrated = `/media/preview?path=${encoded}&v=1704067200000&sz=10000000`
+    expect(isSamePreviewMetadataHydration(placeholder, hydrated)).toBe(true)
+  })
+
+  it('swaps when the metadata is a genuine modification, not a placeholder', () => {
+    const real = `/media/preview?path=${encoded}&v=1&sz=10`
+    const newer = `/media/preview?path=${encoded}&v=2&sz=20`
+    expect(isSamePreviewMetadataHydration(real, newer)).toBe(false)
+  })
+
+  it('does not hold across different images', () => {
+    const placeholder = `/media/preview?path=${encoded}&v=0&sz=0`
+    const other = `/media/preview?path=${encodeURIComponent('/img/other.jpg')}&v=1&sz=1`
+    expect(isSamePreviewMetadataHydration(placeholder, other)).toBe(false)
+  })
+
+  it('works across the runtime boundary (pbprev placeholder -> web preview)', () => {
+    const placeholder = `pbprev://local/?path=${encoded}&v=0&sz=0`
+    const web = `/media/preview?path=${encoded}&v=1704067200000&sz=10000000`
+    expect(isSamePreviewMetadataHydration(placeholder, web)).toBe(true)
+  })
+
+  it('rejects non-preview URLs on either side', () => {
+    const placeholder = `/media/preview?path=${encoded}&v=0&sz=0`
+    expect(isSamePreviewMetadataHydration(placeholder, `/media/original?path=${encoded}`)).toBe(false)
+    expect(isSamePreviewMetadataHydration(`/media/original?path=${encoded}`, placeholder)).toBe(false)
+  })
+})
+
+describe('isPreviewToOriginalUpgrade — web mode', () => {
+  const encoded = encodeURIComponent('/img/photo.jpg')
+  const preview = `/media/preview?path=${encoded}&v=123&sz=10000000`
+  const original = `/media/original?path=${encoded}&v=123&sz=10000000`
+
+  it('detects a same-image preview-to-original upgrade on the web route', () => {
+    expect(isPreviewToOriginalUpgrade(preview, original)).toBe(true)
+  })
+
+  it('detects the upgrade across absolute URLs', () => {
+    expect(
+      isPreviewToOriginalUpgrade(
+        `http://localhost:8080${preview}`,
+        `http://localhost:8080${original}`,
+      ),
+    ).toBe(true)
+  })
+
+  it('detects the upgrade across the runtime boundary (pbprev -> web original)', () => {
+    expect(
+      isPreviewToOriginalUpgrade(`pbprev://local/?path=${encoded}&v=123`, original),
+    ).toBe(true)
+    expect(
+      isPreviewToOriginalUpgrade(preview, `pbimg://local/?path=${encoded}&v=123`),
+    ).toBe(true)
+  })
+
+  it('is not an upgrade across different images or between two previews', () => {
+    const otherOriginal = `/media/original?path=${encodeURIComponent('/img/b.jpg')}&v=123`
+    expect(isPreviewToOriginalUpgrade(preview, otherOriginal)).toBe(false)
+    expect(isPreviewToOriginalUpgrade(preview, `/media/preview?path=${encoded}&v=999`)).toBe(false)
     expect(isPreviewToOriginalUpgrade(original, preview)).toBe(false)
   })
 })

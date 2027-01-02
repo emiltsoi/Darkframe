@@ -1,4 +1,4 @@
-import { memo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { buildHistogramPath, type HistogramData } from '../utils/histogram'
 
 type HistogramMode = 'rgb' | 'luma'
@@ -18,12 +18,25 @@ function Histogram({ data }: HistogramProps) {
   const [mode, setMode] = useState<HistogramMode>('rgb')
   const toggleMode = () => setMode((prev) => (prev === 'rgb' ? 'luma' : 'rgb'))
 
-  const rgbRed = buildHistogramPath(data.r, data.maxChannel, VIEW_WIDTH, VIEW_HEIGHT)
-  const rgbGreen = buildHistogramPath(data.g, data.maxChannel, VIEW_WIDTH, VIEW_HEIGHT)
-  const rgbBlue = buildHistogramPath(data.b, data.maxChannel, VIEW_WIDTH, VIEW_HEIGHT)
-  const lumaHairline = buildHistogramPath(data.luma, data.maxLuma, VIEW_WIDTH, VIEW_HEIGHT, false)
-  const lumaFill = buildHistogramPath(data.luma, data.maxLuma, VIEW_WIDTH, VIEW_HEIGHT)
-  const lumaStroke = buildHistogramPath(data.luma, data.maxLuma, VIEW_WIDTH, VIEW_HEIGHT, false)
+  // Paths memoized per (data, mode) and built ONLY for the active mode: the
+  // old code rebuilt all six paths on every render, including a duplicate
+  // identical buildHistogramPath(data.luma, ...) for fill and stroke.
+  const paths = useMemo(() => {
+    if (mode === 'rgb') {
+      return {
+        kind: 'rgb' as const,
+        rgbRed: buildHistogramPath(data.r, data.maxChannel, VIEW_WIDTH, VIEW_HEIGHT),
+        rgbGreen: buildHistogramPath(data.g, data.maxChannel, VIEW_WIDTH, VIEW_HEIGHT),
+        rgbBlue: buildHistogramPath(data.b, data.maxChannel, VIEW_WIDTH, VIEW_HEIGHT),
+        lumaHairline: buildHistogramPath(data.luma, data.maxLuma, VIEW_WIDTH, VIEW_HEIGHT, false),
+      }
+    }
+    return {
+      kind: 'luma' as const,
+      lumaFill: buildHistogramPath(data.luma, data.maxLuma, VIEW_WIDTH, VIEW_HEIGHT),
+      lumaStroke: buildHistogramPath(data.luma, data.maxLuma, VIEW_WIDTH, VIEW_HEIGHT, false),
+    }
+  }, [data, mode])
 
   return (
     <div className="histogram-card">
@@ -48,17 +61,17 @@ function Histogram({ data }: HistogramProps) {
           <line className="histogram-guide" x1={64} y1={0} x2={64} y2={VIEW_HEIGHT} />
           <line className="histogram-guide" x1={128} y1={0} x2={128} y2={VIEW_HEIGHT} />
           <line className="histogram-guide" x1={192} y1={0} x2={192} y2={VIEW_HEIGHT} />
-          {mode === 'rgb' ? (
+          {paths.kind === 'rgb' ? (
             <>
-              <path className="histogram-fill histogram-fill-r" d={rgbRed} />
-              <path className="histogram-fill histogram-fill-g" d={rgbGreen} />
-              <path className="histogram-fill histogram-fill-b" d={rgbBlue} />
-              <path className="histogram-hairline" d={lumaHairline} />
+              <path className="histogram-fill histogram-fill-r" d={paths.rgbRed} />
+              <path className="histogram-fill histogram-fill-g" d={paths.rgbGreen} />
+              <path className="histogram-fill histogram-fill-b" d={paths.rgbBlue} />
+              <path className="histogram-hairline" d={paths.lumaHairline} />
             </>
           ) : (
             <>
-              <path className="histogram-fill-luma" d={lumaFill} />
-              <path className="histogram-stroke-luma" d={lumaStroke} />
+              <path className="histogram-fill-luma" d={paths.lumaFill} />
+              <path className="histogram-stroke-luma" d={paths.lumaStroke} />
             </>
           )}
         </svg>
