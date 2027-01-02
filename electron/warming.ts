@@ -1,4 +1,4 @@
-import { TIER_BACKGROUND } from './scheduler.js'
+import { TIER_BACKGROUND, type SchedulerTier } from './scheduler.js'
 import { mapWithConcurrency, normaliseCachePath } from './utils.js'
 
 // Main-process preview warming. The renderer sends the distance-ordered
@@ -43,7 +43,7 @@ export interface WarmerDeps {
   // Cheap existence check keyed by scan-observed identity — no original-file
   // access, no payload read.
   hasPreviewByIdentity: (filePath: string, mtime: number, size: number) => Promise<boolean>
-  scheduleDecode: <T>(tier: number, run: () => Promise<T>) => Promise<T>
+  scheduleDecode: <T>(tier: SchedulerTier, run: () => Promise<T>) => Promise<T>
   getPreviewJpeg: (filePath: string) => Promise<Buffer | null>
 }
 
@@ -79,6 +79,11 @@ export function createPreviewWarmer(deps: WarmerDeps): PreviewWarmer {
     return `${normaliseCachePath(item.path)}|${item.mtime}|${item.size}`
   }
 
+  // In-flight existence checks, keyed by memoKey: rapid navigation re-walks
+  // the same candidates before the first walk's checks land, and without this
+  // each re-walk would blast another burst of fs.access onto the libuv pool.
+  const inflightExists = new Map<string, Promise<boolean>>()
+
   function setMemo(key: string, value: boolean): void {
     if (memo.has(key)) {
       memo.delete(key)
@@ -97,25 +102,39 @@ export function createPreviewWarmer(deps: WarmerDeps): PreviewWarmer {
     if (memoised !== undefined) {
       return memoised
     }
-    let result = false
-    try {
-      result = await deps.hasPreviewByIdentity(item.path, item.mtime, item.size)
-    } catch {
-      // Existence check itself failed — treat as missing and try to generate.
-      result = false
+    const running = inflightExists.get(key)
+    if (running) {
+      return running
     }
-    // Memoise ONLY positive hits: a negative must never stick, or a preview
-    // generated interactively after this walk would be treated as missing
-    // forever and re-submitted on every re-walk.
-    if (result) {
-      setMemo(key, true)
-    }
-    return result
+    const check = (async () => {
+      let result = false
+      try {
+        result = await deps.hasPreviewByIdentity(item.path, item.mtime, item.size)
+      } catch {
+        // Existence check itself failed — treat as missing and try to generate.
+        result = false
+      }
+      // Memoise ONLY positive hits: a negative must never stick, or a preview
+      // generated interactively after this walk would be treated as missing
+      // forever and re-submitted on every re-walk.
+      if (result) {
+        setMemo(key, true)
+      }
+      return result
+    })()
+    inflightExists.set(key, check)
+    void check.finally(() => {
+      inflightExists.delete(key)
+    })
+    return check
   }
 
   async function walk(items: WarmItem[], myGeneration: number): Promise<void> {
     // Phase A sentinel entries have no content identity yet; skip them.
-    const candidates = items.filter((item) => item.mtime > 0 && item.size > 0)
+    // Strict validation: NaN/Infinity identities must not reach the cache.
+    const candidates = items.filter(
+      (item) => Number.isFinite(item.mtime) && item.mtime > 0 && Number.isFinite(item.size) && item.size > 0,
+    )
     for (let start = 0; start < candidates.length; start += EXISTS_CHUNK_SIZE) {
       if (myGeneration !== generation) {
         return

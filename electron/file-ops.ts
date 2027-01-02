@@ -24,21 +24,25 @@ function hasControlCharacters(value: string): boolean {
 
 // Case-only rename safety: on case-sensitive filesystems (Linux, case-sensitive
 // APFS) photo.jpg and PHOTO.jpg are two distinct entries, so the target-exists
-// check must run even when the names differ only in case. On case-insensitive
-// platforms (win32, darwin) a case-only rename addresses the same entry — the
-// dev+ino comparison confirms it, and an inconclusive comparison (stat failure,
-// ino === 0) falls back to allowing the rename there, where it can never
-// clobber a different file.
+// check must run even when the names differ only in case. Any other pair of
+// paths is a different entry by name — hardlinks and symlinks to the same
+// target included — so the rename must be refused rather than silently
+// no-oping over them. lstat (no symlink following) with bigint dev/ino gives
+// an exact 64-bit comparison; anything inconclusive (stat failure, ino === 0)
+// fails closed — a refused rename is recoverable, a clobbered file is not.
 async function refersToSameFile(a: string, b: string): Promise<boolean> {
   const isCaseOnly = a.toLowerCase() === b.toLowerCase()
+  if (!isCaseOnly) {
+    return false
+  }
   try {
-    const [srcStat, dstStat] = await Promise.all([fs.stat(a), fs.stat(b)])
-    if (srcStat.ino === 0 || dstStat.ino === 0) {
-      return isCaseOnly && (process.platform === 'win32' || process.platform === 'darwin')
+    const [srcStat, dstStat] = await Promise.all([fs.lstat(a, { bigint: true }), fs.lstat(b, { bigint: true })])
+    if (srcStat.ino === 0n || dstStat.ino === 0n) {
+      return false
     }
     return srcStat.dev === dstStat.dev && srcStat.ino === dstStat.ino
   } catch {
-    return isCaseOnly && (process.platform === 'win32' || process.platform === 'darwin')
+    return false
   }
 }
 
@@ -97,10 +101,12 @@ export async function renameImageFile(filePath: string, nextName: string): Promi
   }
 
   // Always check the target — including case-only renames, which silently
-  // overwrote the other entry on case-sensitive filesystems.
+  // overwrote the other entry on case-sensitive filesystems. lstat (not
+  // access) so a dangling symlink at targetPath counts as existing and is
+  // not silently clobbered.
   let targetExists = false
   try {
-    await fs.access(targetPath)
+    await fs.lstat(targetPath)
     targetExists = true
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code

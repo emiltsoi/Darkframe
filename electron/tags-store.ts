@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { isTagIndexShape, updateTagsInIndex, type TagUpdateOptions } from './tags-write.js'
 import { writeFileAtomic } from './fs-utils.js'
+import { normaliseCachePath } from './utils.js'
 import type { TagIndex } from './types.js'
 
 // The single _tags.json store, shared byte-for-byte by the Electron main
@@ -41,7 +42,9 @@ export function createTagStore({ suppress }: TagStoreDeps): TagStore {
   const queues = new Map<string, Promise<unknown>>()
 
   function enqueue<T>(directoryPath: string, fn: () => Promise<T>): Promise<T> {
-    const key = path.resolve(directoryPath)
+    // Normalised so Windows path spellings (C:\Photos vs c:\photos) chain on
+    // the same queue instead of racing each other.
+    const key = normaliseCachePath(directoryPath)
     const previous = queues.get(key) ?? Promise.resolve()
     // A failed predecessor must not deadlock the folder: the task runs either way.
     const current = previous.then(fn, fn)
@@ -66,8 +69,10 @@ export function createTagStore({ suppress }: TagStoreDeps): TagStore {
     return enqueue(directoryPath, async () => {
       const tagsPath = path.join(directoryPath, TAGS_FILE)
       let existing: unknown = null
+      let fileExisted = false
       try {
         existing = await readTagFile(tagsPath)
+        fileExisted = true
       } catch (error) {
         // Only a missing file means "start fresh". A locked share, an EBUSY, or
         // corrupt JSON must abort rather than silently replace the user's tags.
@@ -77,6 +82,12 @@ export function createTagStore({ suppress }: TagStoreDeps): TagStore {
           console.error('Failed to read tags index:', error)
           return { ok: false, message: 'Could not read the tags index.' }
         }
+      }
+      if (fileExisted && !isTagIndexShape(existing)) {
+        // The file exists but is not a valid index (truncated write, hand
+        // edit): updating over it would silently wipe whatever tags it held.
+        console.error('Tag index has an unexpected shape; refusing to overwrite:', tagsPath)
+        return { ok: false, message: 'Could not read the tags index.' }
       }
       try {
         const index = updateTagsInIndex(existing, payload)
@@ -91,7 +102,15 @@ export function createTagStore({ suppress }: TagStoreDeps): TagStore {
   }
 
   async function readTagIndex(directoryPath: string): Promise<TagIndex | null> {
+    const key = normaliseCachePath(directoryPath)
     const tagsPath = path.join(directoryPath, TAGS_FILE)
+    // A refresh racing an active write must not read stale pre-write tags:
+    // wait for the folder's queue tail first (a failed predecessor never
+    // deadlocks it — the catch keeps a rejected write from propagating here).
+    const pending = queues.get(key)
+    if (pending) {
+      await pending.catch(() => {})
+    }
     try {
       const parsed = await readTagFile(tagsPath)
       if (!isTagIndexShape(parsed)) {

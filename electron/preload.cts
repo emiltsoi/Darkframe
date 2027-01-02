@@ -30,8 +30,8 @@ const api = {
   renameFile: (filePath: string, nextName: string) =>
     ipcRenderer.invoke('file:rename', filePath, nextName) as Promise<RenameResult>,
   trashFile: (filePath: string) => ipcRenderer.invoke('file:trash', filePath) as Promise<TrashResult>,
-  startFileDrag: (filePath: string) => {
-    ipcRenderer.send('file:start-drag', filePath)
+  startFileDrag: (filePath: string, identity?: { mtime?: number; size?: number }) => {
+    ipcRenderer.send('file:start-drag', filePath, identity)
   },
   setRecentFolders: (folders: string[]) =>
     ipcRenderer.invoke('menu:set-recent-folders', folders) as Promise<void>,

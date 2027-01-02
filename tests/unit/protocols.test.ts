@@ -27,6 +27,9 @@ const PREV_URL = `pbprev://local/?path=${encodeURIComponent('/img/a.jpg')}&v=123
 const PREV_SENTINEL_URL = `pbprev://local/?path=${encodeURIComponent('/img/a.jpg')}&v=0&sz=0`
 const THUMB_URL = `pbthumb://local/?path=${encodeURIComponent('/img/a.jpg')}&v=123&sz=456`
 const THUMB_SENTINEL_URL = `pbthumb://local/?path=${encodeURIComponent('/img/a.jpg')}&v=0&sz=0`
+const IMG_INFINITY_URL = `pbimg://local/?path=${encodeURIComponent('/img/a.jpg')}&v=Infinity&sz=Infinity`
+const THUMB_INFINITY_URL = `pbthumb://local/?path=${encodeURIComponent('/img/a.jpg')}&v=Infinity&sz=Infinity`
+const PREV_INFINITY_URL = `pbprev://local/?path=${encodeURIComponent('/img/a.jpg')}&v=Infinity&sz=Infinity`
 
 describe('protocol handlers', () => {
   let deps: ProtocolDeps
@@ -52,6 +55,14 @@ describe('protocol handlers', () => {
     it('sends no caching contract for unversioned or sentinel URLs', async () => {
       expect((await createPbimgHandler(deps)(request(IMAGE_URL))).headers.get('cache-control')).toBeNull()
       expect((await createPbimgHandler(deps)(request(`${IMAGE_URL}&v=0&sz=0`))).headers.get('cache-control')).toBeNull()
+    })
+
+    it('does not treat v=Infinity&sz=Infinity as a content identity', async () => {
+      const response = await createPbimgHandler(deps)(request(IMG_INFINITY_URL))
+      expect(response.status).toBe(200)
+      // Infinity is not a finite identity: no immutable contract rides along.
+      expect(response.headers.get('cache-control')).toBeNull()
+      expect(await response.text()).toBe('original-bytes')
     })
 
     it('rejects non-image extensions and missing paths', async () => {
@@ -90,6 +101,15 @@ describe('protocol handlers', () => {
       expect(response.headers.get('cache-control')).toBe('no-store')
       expect(deps.readThumbnailByIdentity).not.toHaveBeenCalled()
       expect(deps.scheduleDecode).toHaveBeenCalledWith(TIER_VISIBLE, expect.any(Function))
+    })
+
+    it('uses no-store and skips identity lookup for v=Infinity&sz=Infinity', async () => {
+      const response = await createPbthumbHandler(deps)(request(THUMB_INFINITY_URL))
+
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      expect(deps.readThumbnailByIdentity).not.toHaveBeenCalled()
+      expect(deps.getThumbnailJpeg).toHaveBeenCalledWith('/img/a.jpg', undefined)
     })
 
     it('rejects non-image paths', async () => {
@@ -172,6 +192,15 @@ describe('protocol handlers', () => {
       expect(unversioned.status).toBe(200)
       expect(unversioned.headers.get('cache-control')).toBe('no-store')
       expect(deps.readPreviewByIdentity).not.toHaveBeenCalled()
+    })
+
+    it('uses no-store and skips identity lookup for v=Infinity&sz=Infinity', async () => {
+      const response = await createPbprevHandler(deps)(request(PREV_INFINITY_URL))
+
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      expect(deps.readPreviewByIdentity).not.toHaveBeenCalled()
+      expect(deps.getPreviewJpeg).toHaveBeenCalledWith('/img/a.jpg', undefined)
     })
 
     it('falls back to original bytes for undecodable interactive views', async () => {

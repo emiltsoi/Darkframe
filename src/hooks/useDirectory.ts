@@ -219,7 +219,7 @@ export function useDirectory({ api, ready = true, onError, onLoaded }: UseDirect
   // whether this load is a same-folder reload (isSameFolder) or a new folder.
   const lastLoadedPathRef = useRef<string | null>(null)
   const [selectedIndex, setSelectedIndex] = useState(0)
-  const [tagIndex, setTagIndex] = useState<TagIndex | null>(null)
+  const [tagIndex, setTagIndexState] = useState<TagIndex | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState('')
   const loadRequestIdRef = useRef(0)
@@ -252,6 +252,16 @@ export function useDirectory({ api, ready = true, onError, onLoaded }: UseDirect
   // stack up — the in-flight scan is a snapshot that may miss them, so one
   // trailing reload runs after it completes.
   const watcherReloadPendingRef = useRef(false)
+
+  // Every in-session tag write bumps this version. A load's pending _tags.json
+  // apply captures the version at attach time and re-checks it when the read
+  // lands, so a late-resolving read can never clobber tags/favorites the user
+  // edited while the folder was loading.
+  const tagWriteVersionRef = useRef(0)
+  const setTagIndex = useCallback((next: TagIndex | null) => {
+    tagWriteVersionRef.current += 1
+    setTagIndexState(next)
+  }, [])
 
   const loadDirectory = useCallback(async (
     nextPath?: string,
@@ -295,17 +305,20 @@ export function useDirectory({ api, ready = true, onError, onLoaded }: UseDirect
 
     // The tag index is auxiliary data and must never block the folder
     // display: it is fired in parallel with the scan and applied when it
-    // lands. Declared outside the try so every exit path can swallow its
-    // rejection — an unattached rejection would surface as an unhandled
-    // promise error.
-    let tagsPromise: Promise<TagIndex | null> | null = null
+    // lands. The read is wrapped SYNCHRONOUSLY at creation so a fast
+    // rejection — landing before loadDirectory resolves — can never surface
+    // as an unhandled promise error; the result carries its own ok/error
+    // side instead of rejecting.
+    const tagVersion = ++tagWriteVersionRef.current
+    const tagsResultPromise = Promise.resolve(api.readTagIndex(pathToLoad)).then(
+      (data) => ({ ok: true as const, data }),
+      (error: unknown) => ({ ok: false as const, error }),
+    )
     try {
-      tagsPromise = api.readTagIndex(pathToLoad)
       const load = await api.loadDirectory(pathToLoad)
 
       // A newer load superseded this request — drop the stale result.
       if (requestId !== loadRequestIdRef.current) {
-        void tagsPromise.catch(() => {})
         return false
       }
 
@@ -318,17 +331,27 @@ export function useDirectory({ api, ready = true, onError, onLoaded }: UseDirect
         setMetadataStreaming(false)
         setError(load.message)
         onErrorRef.current?.(load.message)
-        void tagsPromise.catch(() => {})
         return false
       }
       const loadedImages = load.images
+
+      const nextSelectedIndex = preferredFilePath ? getSelectedImageIndex(loadedImages, preferredFilePath) : 0
 
       // Different folder: the tags on screen belong to the previous folder —
       // clear them now. A same-folder refresh keeps the current index until
       // the fresh read lands below.
       if (pathToLoad !== loadedDirectoryPathRef.current) {
-        setTagIndex(null)
+        setTagIndexState(null)
       }
+
+      // Mirror into the latest-value refs SYNCHRONOUSLY, alongside the state
+      // writes below: when a watcher event coalesces into this load's
+      // finally, the trailing reload reads these refs — without the
+      // synchronous update it would reload the PREVIOUS folder's path over
+      // the newly loaded images.
+      loadedDirectoryPathRef.current = pathToLoad
+      imagesRef.current = loadedImages
+      selectedIndexRef.current = nextSelectedIndex
 
       setDirectoryPath(pathToLoad)
       setLoadedDirectoryPath(pathToLoad)
@@ -342,27 +365,28 @@ export function useDirectory({ api, ready = true, onError, onLoaded }: UseDirect
       const isSameFolder = pathToLoad === lastLoadedPathRef.current
       onLoadedRef.current?.(pathToLoad, { hasPreferredFile: fileTrigger, isSameFolder })
       lastLoadedPathRef.current = pathToLoad
-      setSelectedIndex(preferredFilePath ? getSelectedImageIndex(loadedImages, preferredFilePath) : 0)
+      setSelectedIndex(nextSelectedIndex)
       // Web deep-link sync (§4.4): the URL always points at the loaded folder.
       if (isWebRuntime()) {
         syncWebUrl(pathToLoad)
       }
 
       // Apply the tag index when it lands — a slow _tags.json read never
-      // delays the folder above.
-      void tagsPromise.then(
-        (tagData) => {
-          if (requestId === loadRequestIdRef.current) {
-            setTagIndex(tagData)
+      // delays the folder above. The version captured when the read started
+      // lets in-session tag/favorite edits at any point after the snapshot
+      // was requested invalidate this late apply instead of being clobbered.
+      void tagsResultPromise.then((result) => {
+        if (result.ok) {
+          if (requestId === loadRequestIdRef.current && tagVersion === tagWriteVersionRef.current) {
+            setTagIndex(result.data)
           }
-        },
-        (err) => {
-          console.warn('Tag index unreadable; continuing without tags:', err)
-          if (requestId === loadRequestIdRef.current) {
-            setTagIndex(null)
-          }
-        },
-      )
+          return
+        }
+        console.warn('Tag index unreadable; continuing without tags:', result.error)
+        if (requestId === loadRequestIdRef.current && tagVersion === tagWriteVersionRef.current) {
+          setTagIndex(null)
+        }
+      })
 
       setMetadataStreaming(true)
       void fillMetadata(api, loadedImages, requestId, loadRequestIdRef, setImages).finally(() => {
@@ -374,7 +398,6 @@ export function useDirectory({ api, ready = true, onError, onLoaded }: UseDirect
       })
       return true
     } catch (loadError) {
-      void tagsPromise?.catch(() => {})
       if (requestId !== loadRequestIdRef.current) {
         return false
       }
@@ -407,7 +430,7 @@ export function useDirectory({ api, ready = true, onError, onLoaded }: UseDirect
         }
       }
     }
-  }, [api, ready])
+  }, [api, ready, setTagIndex])
 
   const browseDirectory = useCallback(async () => {
     if (ready === false) {
@@ -546,7 +569,8 @@ export function useDirectory({ api, ready = true, onError, onLoaded }: UseDirect
     tagIndex,
     // Direct in-memory tag updates from the tags:update IPC result: applying
     // the returned index here keeps caches, scroll, and selection untouched
-    // (no loadDirectory rescan).
+    // (no loadDirectory rescan). Wrapped so every write bumps the tag version
+    // and a late _tags.json read can never clobber it.
     setTagIndex,
     isLoading,
     metadataStreaming,

@@ -310,6 +310,46 @@ describe('GridView', () => {
     }
   })
 
+  it('re-centers the selected row when recovering from filtered-empty with the same selection', () => {
+    // happy-dom has no layout: give every element a viewport height so the
+    // centering math has something to read (same stub as the mount test).
+    let owner: object | null = HTMLElement.prototype
+    let descriptor: PropertyDescriptor | undefined
+    while (owner) {
+      descriptor = Object.getOwnPropertyDescriptor(owner, 'clientHeight')
+      if (descriptor) break
+      owner = Object.getPrototypeOf(owner)
+    }
+    expect(owner).not.toBeNull()
+    Object.defineProperty(owner as object, 'clientHeight', { value: 500, configurable: true })
+    try {
+      const { container, rerender } = render(<GridView {...defaultProps({ selectedIndex: 100 })} />)
+      const scroll = container.querySelector('.grid-scroll') as HTMLElement
+      expect(scroll.scrollTop).toBeGreaterThan(16000)
+
+      // Filters narrow the folder to nothing: the virtualized container is
+      // replaced by the empty card and the scroll-to-selection key resets.
+      rerender(<GridView {...defaultProps({ images: [], hasActiveFilters: true, selectedIndex: 100 })} />)
+      expect(screen.getByRole('heading', { name: 'No matches' })).toBeInTheDocument()
+
+      // The browser clamps the displaced scroll container to 0; happy-dom has
+      // no layout to do that, so simulate the clamp by hand.
+      scroll.scrollTop = 0
+
+      // The filters clear and the SAME selection returns: the effect must
+      // re-center the selected row instead of stranding the view at the top.
+      // Row 100 top = 16900; centered -> 16900 - (500 - 161) / 2 = 16730.5.
+      rerender(<GridView {...defaultProps({ selectedIndex: 100 })} />)
+      const recovered = container.querySelector('.grid-scroll') as HTMLElement
+      expect(recovered).toBe(scroll)
+      expect(recovered.scrollTop).toBeGreaterThan(16000)
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(owner as object, 'clientHeight', descriptor)
+      }
+    }
+  })
+
   it('steps density on Ctrl+wheel over the grid and ignores plain wheel', () => {
     const onDensityChange = vi.fn()
     const { container, rerender } = render(

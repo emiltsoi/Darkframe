@@ -376,7 +376,7 @@ function GridView({
   // an unchanged key means no scroll at all.
   const lastScrolledKeyRef = useRef('')
   useEffect(() => {
-    if (disruptContent) {
+    if (!hasVirtualizedList) {
       lastScrolledKeyRef.current = ''
       return
     }
@@ -399,7 +399,7 @@ function GridView({
     } else if (rowBottom > viewBottom) {
       el.scrollTop = rowBottom - el.clientHeight
     }
-  }, [disruptContent, selectedIndex, columns, rowStep, rowHeight])
+  }, [hasVirtualizedList, selectedIndex, columns, rowStep, rowHeight])
 
   // Ctrl+wheel steps density (up = larger tiles, mirroring Loupe zoom).
   // Non-passive so preventDefault actually stops the page/browser zoom.

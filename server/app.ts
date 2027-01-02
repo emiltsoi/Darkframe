@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import { promises as fsp } from 'node:fs'
 import path from 'node:path'
 import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import {
   createPbprevHandler,
@@ -116,6 +117,33 @@ function etagFor(stats: { size: number; mtimeMs: number }): string {
   return `"${stats.size.toString(16)}-${Math.round(stats.mtimeMs).toString(16)}"`
 }
 
+// RFC 9110 §8.8.3.2 If-None-Match: a comma-separated list of entity tags or
+// '*'; comparison is weak, so an optional W/ prefix on either side is ignored.
+function matchesIfNoneMatch(header: string | undefined, etag: string): boolean {
+  if (header === undefined) {
+    return false
+  }
+  const bare = etag.startsWith('W/') ? etag.slice(2) : etag
+  for (const part of header.split(',')) {
+    const candidate = part.trim()
+    if (candidate === '*') {
+      return true
+    }
+    const bareCandidate = candidate.startsWith('W/') ? candidate.slice(2) : candidate
+    if (bareCandidate === bare) {
+      return true
+    }
+  }
+  return false
+}
+
+// pipeline() rejects with these when the client hangs up mid-transfer or the
+// destination is torn down: neither is a server error worth reporting.
+function isStreamTeardown(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code
+  return code === 'ERR_STREAM_PREMATURE_CLOSE' || code === 'ERR_STREAM_DESTROYED'
+}
+
 async function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = []
   let total = 0
@@ -143,6 +171,12 @@ async function sendWebResponse(
   response: Response,
   extraHeaders?: Record<string, string>,
 ): Promise<void> {
+  // The client hung up before the handler got here: cancel the body instead
+  // of leaking a half-read stream.
+  if (res.destroyed || res.closed) {
+    void response.body?.cancel().catch(() => {})
+    return
+  }
   const headers: Record<string, string> = {}
   response.headers.forEach((value, key) => {
     headers[key] = value
@@ -158,26 +192,18 @@ async function sendWebResponse(
     return
   }
   const nodeStream = Readable.fromWeb(response.body as unknown as Parameters<typeof Readable.fromWeb>[0])
-  await new Promise<void>((resolve) => {
-    function finish(): void {
-      nodeStream.off('end', finish)
-      nodeStream.off('error', finish)
-      res.off('close', onClose)
-      resolve()
+  try {
+    await pipeline(nodeStream, res)
+  } catch (error) {
+    if (res.destroyed || res.closed || isStreamTeardown(error)) {
+      // Client aborted mid-transfer: pipeline already tore the source down;
+      // nothing left to clean up or report.
+      return
     }
-    function onClose(): void {
-      if (!res.writableEnded) {
-        // Client aborted mid-transfer: destroy the source read stream so the
-        // transfer does not keep reading to EOF behind the dead socket.
-        nodeStream.destroy()
-      }
-      finish()
-    }
-    nodeStream.once('end', finish)
-    nodeStream.once('error', finish)
-    res.once('close', onClose)
-    nodeStream.pipe(res)
-  })
+    // A real transfer error after the headers are out: destroy the response
+    // so the client never hangs waiting for Content-Length bytes.
+    res.destroy()
+  }
 }
 
 function resolveDefaultVersion(): string {
@@ -234,15 +260,14 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
   })
 
   const scheduleDecode = createScheduler(concurrency)
-  // ProtocolDeps and WarmerDeps type the tier as a plain number (shared with
-  // the Electron build); the scheduler's narrower SchedulerTier parameter
-  // crosses that boundary through this one bridge.
-  const scheduleDecodeForDeps = scheduleDecode as ProtocolDeps['scheduleDecode']
 
   async function fetchOriginalFile(filePath: string, preStats?: fs.Stats): Promise<Response> {
     // preStats lets the caller that already stat'd the file (the 304 check in
     // handleMediaOriginal) hand its stats over instead of paying a second stat.
     const stats = preStats ?? (await fsp.stat(filePath))
+    if (!stats.isFile()) {
+      return new Response('Not found', { status: 404 })
+    }
     const stream = fs.createReadStream(filePath)
     const body = Readable.toWeb(stream) as unknown as ReadableStream
     const headers = new Headers()
@@ -256,7 +281,7 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
   const protocolDeps: ProtocolDeps = {
     isImageFile,
     fetchOriginalFile,
-    scheduleDecode: scheduleDecodeForDeps,
+    scheduleDecode,
     getThumbnailJpeg: (filePath) => getThumbnailJpeg(filePath),
     getPreviewJpeg: (filePath) => getPreviewJpeg(filePath),
     readThumbnailByIdentity,
@@ -267,7 +292,7 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
   const pbprevHandler = createPbprevHandler(protocolDeps)
   const warmer = createPreviewWarmer({
     hasPreviewByIdentity,
-    scheduleDecode: scheduleDecodeForDeps,
+    scheduleDecode,
     getPreviewJpeg: (filePath) => getPreviewJpeg(filePath),
   })
 
@@ -340,7 +365,18 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
   async function handleDirs(res: http.ServerResponse, url: URL): Promise<void> {
     const virtualPath = url.searchParams.get('path') ?? '/'
     const realDir = await sandbox.toReal(virtualPath)
-    const stats = await fsp.stat(realDir)
+    let stats: fs.Stats
+    try {
+      stats = await fsp.stat(realDir)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        sandbox.invalidateDir(path.dirname(realDir))
+        sendError(res, 404, 'No such directory.')
+        return
+      }
+      throw error
+    }
     if (!stats.isDirectory()) {
       sendError(res, 400, 'The selected path is not a directory.')
       return
@@ -529,7 +565,9 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
     if (typeof body.dir !== 'string') {
       throw new BodyError(400, 'Expected a string dir.')
     }
-    const realDir = await sandbox.toReal(body.dir, { forWrite: true })
+    // The target directory must already exist: forWrite would resolve a
+    // missing dir against its parent and let writes land in the wrong place.
+    const realDir = await sandbox.toReal(body.dir)
     const names = Array.isArray(body.names)
       ? body.names.filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
       : []
@@ -601,12 +639,33 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
       sendError(res, 404, 'Not an image.')
       return
     }
-    // One stat feeds the 304 check and the response body: no second stat.
-    const stats = await fsp.stat(realPath)
+    // One stat feeds the 304 check and the response body: no second stat. A
+    // file that vanished between the sandbox resolve and here invalidates its
+    // cached resolution instead of surfacing as a 500.
+    let stats: fs.Stats
+    try {
+      stats = await fsp.stat(realPath)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        sandbox.invalidateDir(path.dirname(realPath))
+        sendError(res, 404, 'Not found.')
+        return
+      }
+      throw error
+    }
+    if (!stats.isFile()) {
+      sendError(res, 404, 'Not an image.')
+      return
+    }
     const etag = etagFor(stats)
-    const ifNoneMatch = req.headers['if-none-match']
-    if (typeof ifNoneMatch === 'string' && ifNoneMatch === etag) {
-      res.writeHead(304, { ETag: etag })
+    // Content-addressed identities (positive v and sz) are immutable; the
+    // sentinel or unversioned callers get no contract (mirrors pbimg). The
+    // same policy rides the 304 so conditional reloads stay consistent.
+    const hasIdentity = Number(url.searchParams.get('v')) > 0 && Number(url.searchParams.get('sz')) > 0
+    const cacheControl = hasIdentity ? IMMUTABLE_ASSET_CACHE : 'no-cache'
+    if (matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
+      res.writeHead(304, { ETag: etag, 'Cache-Control': cacheControl })
       res.end()
       return
     }
@@ -617,12 +676,7 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
       sendError(res, 404, 'Not found')
       return
     }
-    const extraHeaders: Record<string, string> = { etag }
-    // Content-addressed identities (positive v and sz) are immutable; the
-    // sentinel or unversioned callers get no contract (mirrors pbimg).
-    if (Number(url.searchParams.get('v')) > 0 && Number(url.searchParams.get('sz')) > 0) {
-      extraHeaders['cache-control'] = IMMUTABLE_ASSET_CACHE
-    }
+    const extraHeaders: Record<string, string> = { etag, 'cache-control': cacheControl }
     if (url.searchParams.get('download') === '1') {
       // RFC 5987: writeHead throws ERR_INVALID_CHAR on non-ASCII filenames and
       // a bare quote breaks the header, so pair an ASCII fallback with the
@@ -638,6 +692,11 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
   async function handleEvents(res: http.ServerResponse, req: http.IncomingMessage, url: URL): Promise<void> {
     const virtualDir = url.searchParams.get('dir') ?? '/'
     const realDir = await sandbox.toReal(virtualDir)
+    // The client may have hung up while the sandbox resolved the path: never
+    // open a watcher for a stream nobody is reading.
+    if (req.destroyed || res.closed) {
+      return
+    }
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
@@ -661,12 +720,16 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
       }
       res.write(`event: change\ndata: ${JSON.stringify({ dir: virtualDir })}\n\n`)
     })
-    req.on('close', () => {
+    // Cleanup on either side's close: unsubscribe is idempotent, so both
+    // handlers can fire without double-decrementing the watcher refcount.
+    const cleanup = (): void => {
       unsubscribe()
       if (!res.writableEnded) {
         res.end()
       }
-    })
+    }
+    res.once('close', cleanup)
+    req.once('close', cleanup)
   }
 
   async function serveStatic(res: http.ServerResponse, req: http.IncomingMessage, pathname: string): Promise<void> {
@@ -715,9 +778,13 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
     const isAsset = filePath.startsWith(path.join(staticRoot, 'assets') + path.sep)
     const cacheControl = isAsset ? IMMUTABLE_ASSET_CACHE : 'no-cache'
     const ifNoneMatch = req.headers['if-none-match']
-    if (typeof ifNoneMatch === 'string' && ifNoneMatch === etag) {
+    if (matchesIfNoneMatch(ifNoneMatch, etag)) {
       res.writeHead(304, { ETag: etag, 'Cache-Control': cacheControl })
       res.end()
+      return
+    }
+    // The client hung up during the stat/etag work: no stream to open.
+    if (res.destroyed || res.closed) {
       return
     }
     try {
@@ -729,31 +796,19 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
       }
       const stream = fs.createReadStream(filePath)
       res.writeHead(200, headers)
-      stream.on('error', () => {
+      await pipeline(stream, res)
+    } catch (error) {
+      if (res.destroyed || res.closed || isStreamTeardown(error)) {
+        // Client aborted or the stream was torn down: nothing left to report.
+        return
+      }
+      if (!res.headersSent) {
+        sendError(res, 404, 'Not found.')
+      } else {
+        // Headers are already out: destroy so the client never hangs waiting
+        // for Content-Length bytes that will never arrive.
         res.destroy()
-      })
-      stream.pipe(res)
-      await new Promise<void>((resolve) => {
-        function finish(): void {
-          stream.off('end', finish)
-          stream.off('error', finish)
-          res.off('close', onClose)
-          resolve()
-        }
-        function onClose(): void {
-          if (!res.writableEnded) {
-            // Client aborted mid-transfer: stop reading the source instead of
-            // draining it to EOF behind the dead socket.
-            stream.destroy()
-          }
-          finish()
-        }
-        stream.once('end', finish)
-        stream.once('error', finish)
-        res.once('close', onClose)
-      })
-    } catch {
-      sendError(res, 404, 'Not found.')
+      }
     }
   }
 
@@ -913,6 +968,9 @@ export function createDarkframeServer(options: DarkframeServerOptions): Darkfram
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()))
     })
+    // A /api/events request in flight during shutdown could re-subscribe
+    // after the first closeAll: close again so no watcher leaks past shutdown.
+    watcherHub.closeAll()
   }
 
   function activeWatcherCount(): number {

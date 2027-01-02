@@ -1,4 +1,4 @@
-import { TIER_INTERACTIVE, TIER_VISIBLE } from './scheduler.js'
+import { TIER_INTERACTIVE, TIER_VISIBLE, type SchedulerTier } from './scheduler.js'
 import type { FileIdentity } from './thumbnail-cache.js'
 
 // Custom image protocol handlers, extracted from main.ts as dependency-
@@ -10,9 +10,10 @@ export interface ProtocolDeps {
   isImageFile: (filePath: string) => boolean
   // Streams the original file bytes (net.fetch of a file:// URL in production).
   fetchOriginalFile: (filePath: string) => Promise<Response>
-  scheduleDecode: <T>(tier: number, run: () => Promise<T>) => Promise<T>
+  scheduleDecode: <T>(tier: SchedulerTier, run: () => Promise<T>) => Promise<T>
   // Miss generation threads the URL's scan identity through so the generator
-  // can skip its stat roundtrip and key the cache entry directly.
+  // can probe the identity-keyed cache entry first and dedup inflight requests;
+  // on a miss it stats the original so the cache key matches the bytes decoded.
   getThumbnailJpeg: (filePath: string, identity?: FileIdentity) => Promise<Buffer>
   getPreviewJpeg: (filePath: string, identity?: FileIdentity) => Promise<Buffer | null>
   // Zero-roundtrip fast paths: cache reads keyed by the scan-observed content
@@ -62,7 +63,11 @@ export function createPbimgHandler(deps: ProtocolDeps) {
       const upstream = await deps.fetchOriginalFile(filePath)
       // Only real content-addressed identities (positive v and sz) are
       // immutable; sentinel (v=0&sz=0) or unversioned callers get no contract.
-      const hasIdentity = Number(url.searchParams.get('v')) > 0 && Number(url.searchParams.get('sz')) > 0
+      // Strict validation: NaN/Infinity (a malformed ?v=Infinity&sz=Infinity
+      // URL) must not count as an identity.
+      const v = Number(url.searchParams.get('v'))
+      const sz = Number(url.searchParams.get('sz'))
+      const hasIdentity = Number.isFinite(v) && v > 0 && Number.isFinite(sz) && sz > 0
       if (hasIdentity) {
         const headers = new Headers(upstream.headers)
         headers.set('cache-control', IMMUTABLE_CACHE)
@@ -90,7 +95,9 @@ export function createPbthumbHandler(deps: ProtocolDeps) {
     // blocks behind CPU decode lanes.
     const mtime = Number(url.searchParams.get('v'))
     const size = Number(url.searchParams.get('sz'))
-    const hasIdentity = mtime > 0 && size > 0
+    // Strict validation: NaN/Infinity (a malformed ?v=Infinity&sz=Infinity
+    // URL) must not count as an identity.
+    const hasIdentity = Number.isFinite(mtime) && mtime > 0 && Number.isFinite(size) && size > 0
     const cacheControl = hasIdentity ? IMMUTABLE_CACHE : 'no-store'
     if (hasIdentity) {
       const hit = await deps.readThumbnailByIdentity(filePath, mtime, size)
@@ -138,7 +145,9 @@ export function createPbprevHandler(deps: ProtocolDeps) {
     // which stats the file anyway and self-corrects for changed content.
     const mtime = Number(url.searchParams.get('v'))
     const size = Number(url.searchParams.get('sz'))
-    const hasIdentity = mtime > 0 && size > 0
+    // Strict validation: NaN/Infinity (a malformed ?v=Infinity&sz=Infinity
+    // URL) must not count as an identity.
+    const hasIdentity = Number.isFinite(mtime) && mtime > 0 && Number.isFinite(size) && size > 0
     const cacheControl = hasIdentity ? IMMUTABLE_CACHE : 'no-store'
     if (hasIdentity) {
       const hit = await deps.readPreviewByIdentity(filePath, mtime, size)

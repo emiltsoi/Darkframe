@@ -357,6 +357,15 @@ describe('tags', () => {
     expect(response.status).toBe(403)
   })
 
+  it('404s tags/update for a nonexistent dir without poisoning reads', async () => {
+    const update = await postJson('/api/tags/update', { dir: '/nowhere', names: ['a.jpg'], add: ['x'] })
+    expect(update.status).toBe(404)
+    // The failed write left no stranded resolution behind: the missing dir
+    // still reads as a clean 404 and the real root still reads fine.
+    expect((await getJson('/api/tags?dir=/nowhere')).status).toBe(404)
+    expect((await getJson('/api/tags?dir=/')).status).toBe(200)
+  })
+
   it('returns 403 under readOnly', async () => {
     const readOnlyRoot = makeTmpDir('pb-server-readonly-')
     fs.writeFileSync(path.join(readOnlyRoot, 'a.jpg'), Buffer.from('x'))
@@ -538,6 +547,46 @@ describe('media edge cases', () => {
     expect(second.status).toBe(304)
     expect(second.headers.get('etag')).toBe(etag)
   })
+
+  it('304s /media/original for weak, comma-list, and wildcard If-None-Match', async () => {
+    const first = await fetch(`${baseUrl}/media/original?path=/small.png`)
+    expect(first.status).toBe(200)
+    const etag = first.headers.get('etag') as string
+    expect(etag).toBeTruthy()
+    await first.text()
+
+    // Weak comparison: an optional W/ prefix on either side is ignored.
+    const weak = await fetch(`${baseUrl}/media/original?path=/small.png`, {
+      headers: { 'If-None-Match': `W/${etag}` },
+    })
+    expect(weak.status).toBe(304)
+    expect(weak.headers.get('etag')).toBe(etag)
+    // The 304 rides the same cache policy as the 200 (no identity here).
+    expect(weak.headers.get('cache-control')).toBe('no-cache')
+
+    const list = await fetch(`${baseUrl}/media/original?path=/small.png`, {
+      headers: { 'If-None-Match': `"other", ${etag}` },
+    })
+    expect(list.status).toBe(304)
+
+    const wildcard = await fetch(`${baseUrl}/media/original?path=/small.png`, {
+      headers: { 'If-None-Match': '*' },
+    })
+    expect(wildcard.status).toBe(304)
+  })
+
+  it('404s /media/original for a directory named folder.jpg', async () => {
+    const dir = path.join(root, 'folder.jpg')
+    fs.mkdirSync(dir, { recursive: true })
+    try {
+      // The extension says image, the stat says directory: a clean 404, not
+      // a 500 from EISDIR or a 200 streaming directory bytes.
+      const response = await fetch(`${baseUrl}/media/original?path=/folder.jpg`)
+      expect(response.status).toBe(404)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('POST /api/previews/warm', () => {
@@ -560,6 +609,20 @@ describe('static SPA: conditional requests', () => {
     expect(second.headers.get('etag')).toBe(etag)
     expect(second.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
     expect(await second.text()).toBe('')
+  })
+
+  it('returns 304 for weak, comma-list, and wildcard If-None-Match on static assets', async () => {
+    const first = await fetch(`${baseUrl}/assets/app.js`)
+    expect(first.status).toBe(200)
+    const etag = first.headers.get('etag') as string
+    expect(etag).toBeTruthy()
+    await first.text()
+    for (const header of [`W/${etag}`, `"other", ${etag}`, '*']) {
+      const response = await fetch(`${baseUrl}/assets/app.js`, { headers: { 'If-None-Match': header } })
+      expect(response.status).toBe(304)
+      expect(response.headers.get('etag')).toBe(etag)
+      expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    }
   })
 })
 

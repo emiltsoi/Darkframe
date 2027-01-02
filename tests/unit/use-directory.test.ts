@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import { useDirectory } from '../../src/hooks/useDirectory'
-import type { DirectoryLoadResult, ImageItem } from '../../src/types'
+import type { DirectoryLoadResult, ImageItem, TagIndex } from '../../src/types'
 
 function makeImage(path: string, withDimensions = true): ImageItem {
   return {
@@ -233,6 +233,70 @@ describe('useDirectory', () => {
     })
 
     // The folder load succeeds — the tag index is auxiliary data.
+    expect(result.current.images).toHaveLength(1)
+    expect(result.current.error).toBe('')
+    expect(result.current.tagIndex).toBeNull()
+  })
+
+  it('keeps an in-session setTagIndex edit when the pending readTagIndex resolves later', async () => {
+    // The user edits tags while the folder's _tags.json read is still in
+    // flight: the late apply must detect the version bump and leave the
+    // edit on screen instead of clobbering it with the stale read result.
+    const images = [makeImage('/a/1.jpg')]
+    const tagGate = deferred<TagIndex | null>()
+    const api = makeApi({
+      loadDirectory: vi.fn(async () => ok(images)),
+      readTagIndex: vi.fn(() => tagGate.promise),
+    })
+    const { result } = renderHook(() => useDirectory({ api }))
+
+    await act(async () => {
+      await result.current.loadDirectory('/a')
+    })
+
+    const edited: TagIndex = { version: 1, totalImages: 1, curatedTags: ['mine'], images: {} }
+    act(() => {
+      result.current.setTagIndex(edited)
+    })
+    expect(result.current.tagIndex).toBe(edited)
+
+    // The earlier read lands after the edit: the version guard must drop it.
+    const stale: TagIndex = { version: 1, totalImages: 1, curatedTags: ['stale-read'], images: {} }
+    await act(async () => {
+      tagGate.resolve(stale)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(result.current.tagIndex).toBe(edited)
+  })
+
+  it('loads the folder cleanly when readTagIndex rejects before the scan resolves', async () => {
+    // A fast rejection — landing before loadDirectory resolves — must be
+    // absorbed by the synchronous wrap around the read: the folder still
+    // loads, tagIndex stays null, and nothing surfaces as an unhandled
+    // rejection (vitest fails the run on one).
+    const images = [makeImage('/a/1.jpg')]
+    const loadGate = deferred<DirectoryLoadResult>()
+    const api = makeApi({
+      loadDirectory: vi.fn(() => loadGate.promise),
+      readTagIndex: vi.fn(() => Promise.reject(new Error('corrupt _tags.json'))),
+    })
+    const { result } = renderHook(() => useDirectory({ api }))
+
+    let loadPromise: Promise<boolean> = Promise.resolve(true)
+    act(() => {
+      loadPromise = result.current.loadDirectory('/a')
+    })
+    // Let the rejection land while the scan is still in flight.
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    await act(async () => {
+      loadGate.resolve(ok(images))
+      await loadPromise
+    })
+
     expect(result.current.images).toHaveLength(1)
     expect(result.current.error).toBe('')
     expect(result.current.tagIndex).toBeNull()
@@ -637,18 +701,19 @@ describe('useDirectory', () => {
       expect((api.loadDirectory as ReturnType<typeof vi.fn>).mock.calls.length).toBe(settled + 1)
     })
 
-    it('coalesces an event arriving during a DIFFERENT folder load into a trailing reload of the loaded folder', async () => {
+    it('coalesces an event arriving during a DIFFERENT folder load into a trailing reload of the newly loaded folder', async () => {
       // The in-flight load is for /b while /a is what is loaded on screen.
       // The event must not reload /b twice nor target the in-flight path:
-      // once /b settles, the trailing reload settles on /a, the folder the
-      // user is actually browsing.
+      // once /b SUCCEEDS the user is on /b, so the trailing reload settles
+      // on /b — kicking the user back to /a would strand them on a folder
+      // they already left.
       const aImages = [makeImage('/a/1.jpg')]
       const bImages = [makeImage('/b/1.jpg')]
       const gate = deferred<DirectoryLoadResult>()
       const loadMock = vi.fn()
       loadMock.mockImplementationOnce(async () => ok(aImages))
       loadMock.mockImplementationOnce(() => gate.promise)
-      loadMock.mockImplementation(async () => ok(aImages))
+      loadMock.mockImplementation(async () => ok(bImages))
       const api = makeApi({ loadDirectory: loadMock })
       const { result } = renderHook(() => useDirectory({ api }))
 
@@ -675,6 +740,48 @@ describe('useDirectory', () => {
 
       const calls = (loadMock as ReturnType<typeof vi.fn>).mock.calls
       expect(calls.length).toBe(3)
+      // /b succeeded: the user is on /b, and the trailing reload follows them.
+      expect(result.current.loadedDirectoryPath).toBe('/b')
+      expect(calls[2][0]).toBe('/b')
+    })
+
+    it('keeps the trailing reload on the previous folder when the different-folder load fails', async () => {
+      // The companion case: /b fails, so the loaded folder is still /a and
+      // the coalesced event's trailing reload must stay on /a — the failed
+      // load never became the user's folder.
+      const aImages = [makeImage('/a/1.jpg')]
+      const gate = deferred<DirectoryLoadResult>()
+      const loadMock = vi.fn()
+      loadMock.mockImplementationOnce(async () => ok(aImages))
+      loadMock.mockImplementationOnce(() => gate.promise)
+      loadMock.mockImplementation(async () => ok(aImages))
+      const api = makeApi({ loadDirectory: loadMock })
+      const { result } = renderHook(() => useDirectory({ api }))
+
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      await act(async () => {
+        await result.current.loadDirectory('/a')
+      })
+
+      let inflight: Promise<boolean> = Promise.resolve(true)
+      act(() => {
+        inflight = result.current.loadDirectory('/b')
+      })
+      act(() => {
+        captureWatcherCallback(api).fire()
+      })
+      await act(async () => {
+        gate.resolve(fail('Permission denied.'))
+        await inflight
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      const calls = (loadMock as ReturnType<typeof vi.fn>).mock.calls
+      expect(calls.length).toBe(3)
+      expect(result.current.loadedDirectoryPath).toBe('/a')
       expect(calls[2][0]).toBe('/a')
     })
 

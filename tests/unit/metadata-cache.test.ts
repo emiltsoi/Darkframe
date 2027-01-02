@@ -170,6 +170,57 @@ describe('metadata cache', () => {
       expect(mockFs.writeFile).toHaveBeenCalledTimes(1)
       expect(hasPendingMetadataFlush()).toBe(false)
     })
+
+    it('reports pending while a write is in flight and clears once it finishes', async () => {
+      setCachedDimensions('/img/a.jpg', 100, 1000, 1920, 1080)
+
+      // Gate the write so it stays in flight: the quit handler must see the
+      // flush as pending and wait for it instead of exiting mid-write.
+      let resolveWrite!: () => void
+      const writeGate = new Promise<void>((resolve) => {
+        resolveWrite = resolve
+      })
+      mockFs.writeFile.mockImplementationOnce(() => writeGate)
+
+      const flush = flushMetadataCache()
+      expect(hasPendingMetadataFlush()).toBe(true)
+
+      resolveWrite()
+      await flush
+      expect(hasPendingMetadataFlush()).toBe(false)
+    })
+
+    it('does not re-run a failed write for a waiter when no new mutation occurred', async () => {
+      setCachedDimensions('/img/a.jpg', 100, 1000, 1920, 1080)
+
+      let rejectWrite!: (error: Error) => void
+      const writeGate = new Promise<void>((_resolve, reject) => {
+        rejectWrite = reject
+      })
+      mockFs.writeFile.mockImplementationOnce(() => writeGate)
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+      const first = flushMetadataCache()
+      // A concurrent waiter queues behind the in-flight write.
+      const second = flushMetadataCache()
+
+      rejectWrite(new Error('disk full'))
+      await first
+      await second
+
+      // The failed flush restored dirty, but the waiter woke with no newer
+      // mutation: retrying would just re-run the same failing write.
+      expect(mockFs.writeFile).toHaveBeenCalledTimes(1)
+      expect(hasPendingMetadataFlush()).toBe(true)
+
+      // A newer mutation picks the data up again on the next flush.
+      setCachedDimensions('/img/b.jpg', 200, 2000, 800, 600)
+      await flushMetadataCache()
+      expect(mockFs.writeFile).toHaveBeenCalledTimes(2)
+      expect(hasPendingMetadataFlush()).toBe(false)
+
+      consoleSpy.mockRestore()
+    })
   })
 
   describe('initMetadataCache', () => {

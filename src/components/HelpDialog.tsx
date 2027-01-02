@@ -251,12 +251,26 @@ function ShortcutSection({ title, rows }: { title: string; rows: ShortcutRow[] }
   )
 }
 
+// Module-level cache: the dialog unmounts when closed, so without this every
+// reopen would re-run the getVersion() IPC and flicker the version line.
+let cachedAppVersion: string | null = null
+
 export default function HelpDialog({ isOpen, onClose, isWebMode = false, readOnly = false, supportsSharpen = true }: HelpDialogProps) {
-  const [version, setVersion] = useState('')
+  const [version, setVersion] = useState(cachedAppVersion ?? '')
 
   useEffect(() => {
-    if (isOpen && !version) {
-      void window.pictureBrowserAPI?.getVersion().then(setVersion)
+    if (!isOpen || version) {
+      return
+    }
+    let cancelled = false
+    void window.pictureBrowserAPI?.getVersion().then((fetched) => {
+      cachedAppVersion = fetched
+      if (!cancelled) {
+        setVersion(fetched)
+      }
+    })
+    return () => {
+      cancelled = true
     }
   }, [isOpen, version])
 

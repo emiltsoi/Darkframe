@@ -31,7 +31,7 @@ declare global {
       revealInExplorer?: (filePath: string) => Promise<boolean>
       renameFile?: (filePath: string, nextName: string) => Promise<RenameResult>
       trashFile?: (filePath: string) => Promise<TrashResult>
-      startFileDrag?: (filePath: string) => void
+      startFileDrag?: (filePath: string, identity?: { mtime?: number; size?: number }) => void
       setRecentFolders?: (folders: string[]) => Promise<void>
       onOpenRecentFolder?: (callback: (folderPath: string) => void) => () => void
       onFileOpenedFromAssociation: (callback: (filePath: string) => void) => () => void

@@ -554,6 +554,32 @@ describe('CompareView touch gestures', () => {
     expect(imgs[0].style.width).toBe('1200px')
   })
 
+  it('discards the queued pinch zoom when a pointercancel interrupts mid-pinch', () => {
+    const callbacks = stubRaf()
+    const { container } = render(<CompareView {...defaultProps({ isSynced: true })} />)
+    const { stages } = stubPaneGeometry(container)
+    const imgs = container.querySelectorAll<HTMLImageElement>('.compare-pane-image')
+
+    fireEvent.pointerDown(stages[0] as HTMLElement, touchPointer({ pointerId: 1, clientX: 100, clientY: 150 }))
+    fireEvent.pointerDown(stages[0] as HTMLElement, touchPointer({ pointerId: 2, clientX: 200, clientY: 150 }))
+    // The pinch sample queues one rAF commit — without the cancel it would
+    // land as 20% (1200px wide) in BOTH panes.
+    fireEvent.pointerMove(stages[0] as HTMLElement, touchPointer({ pointerId: 2, clientX: 300, clientY: 150 }))
+    expect(callbacks).toHaveLength(1)
+
+    // A pointercancel mid-pinch discards the queued sample instead of
+    // committing it, even when the scheduled frame still runs.
+    fireEvent.pointerCancel(stages[0] as HTMLElement, touchPointer({ pointerId: 2, clientX: 300, clientY: 150 }))
+    act(() => {
+      for (const cb of callbacks.splice(0)) cb(16)
+    })
+
+    expect(imgs[0].style.width).toBe('')
+    expect(imgs[1].style.width).toBe('')
+    expect(imgs[0]).not.toHaveClass('compare-pane-image-zoomed')
+    expect(imgs[1]).not.toHaveClass('compare-pane-image-zoomed')
+  })
+
   it('touch double-tap toggles Fit ↔ 100% and swallows the synthetic dblclick', () => {
     const { container } = render(<CompareView {...defaultProps({ isSynced: true })} />)
     const { stages } = stubPaneGeometry(container)

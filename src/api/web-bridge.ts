@@ -54,12 +54,19 @@ export type DirectoryListing = {
 // --- Low-level fetch helper ------------------------------------------------
 
 // Hung-connection guard: a NAS that accepts the socket but never answers would
-// otherwise wedge the UI forever. The AbortController signal is best-effort —
-// a mocked fetch that ignores it simply never aborts, so existing tests and
-// happy-dom stay green.
+// otherwise wedge the UI forever. The 30s budget covers the whole exchange —
+// headers AND body — so apiFetch hands the caller a release() that clears the
+// timer once the body has been fully consumed; a timeout during the body read
+// aborts it and surfaces as a clear error. The AbortController signal is
+// best-effort — a mocked fetch that ignores it simply never aborts, so
+// existing tests and happy-dom stay green.
 const REQUEST_TIMEOUT_MS = 30_000
+const TIMEOUT_MESSAGE = 'Request timed out after 30 seconds.'
 
-async function apiFetch(url: string, init: RequestInit = {}): Promise<Response> {
+async function apiFetch(
+  url: string,
+  init: RequestInit = {},
+): Promise<{ response: Response; release: () => void }> {
   const headers = new Headers(init.headers)
   if (init.method && init.method.toUpperCase() === 'POST') {
     headers.set(CSRF_HEADER, '1')
@@ -79,6 +86,10 @@ async function apiFetch(url: string, init: RequestInit = {}): Promise<Response> 
       callerSignal.addEventListener('abort', onCallerAbort, { once: true })
     }
   }
+  const release = (): void => {
+    clearTimeout(timeout)
+    callerSignal?.removeEventListener('abort', onCallerAbort)
+  }
   try {
     const response = await fetch(url, {
       ...init,
@@ -97,24 +108,47 @@ async function apiFetch(url: string, init: RequestInit = {}): Promise<Response> 
       }
       throw new Error(message)
     }
-    return response
-  } finally {
-    clearTimeout(timeout)
-    callerSignal?.removeEventListener('abort', onCallerAbort)
+    return { response, release }
+  } catch (error) {
+    release()
+    throw error
   }
 }
 
+// A body read rejected by the guard's own abort (the timer fires while the
+// caller consumes the stream): surface the 30s budget as a clear message
+// instead of a bare AbortError. No bridge caller passes init.signal, so an
+// AbortError here can only be the timeout.
+function bodyReadError(error: unknown): unknown {
+  if (error instanceof Error && error.name === 'AbortError') {
+    return new Error(TIMEOUT_MESSAGE)
+  }
+  return error
+}
+
 async function apiGetJson<T>(url: string): Promise<T> {
-  const response = await apiFetch(url)
-  return (await response.json()) as T
+  const { response, release } = await apiFetch(url)
+  try {
+    return (await response.json()) as T
+  } catch (error) {
+    throw bodyReadError(error)
+  } finally {
+    release()
+  }
 }
 
 async function apiPostJson<T>(url: string, body: unknown): Promise<T> {
-  const response = await apiFetch(url, {
+  const { response, release } = await apiFetch(url, {
     method: 'POST',
     body: JSON.stringify(body),
   })
-  return (await response.json()) as T
+  try {
+    return (await response.json()) as T
+  } catch (error) {
+    throw bodyReadError(error)
+  } finally {
+    release()
+  }
 }
 
 // --- Server config cache ----------------------------------------------------
@@ -167,8 +201,15 @@ export async function submitLogout(): Promise<void> {
 
 // --- SSE directory watcher --------------------------------------------------
 
+// Monotonic load counter: only the most recent loadDirectory() completion may
+// re-point the SSE watcher, so a slow Folder A finishing after Folder B
+// started never steals the stream back.
+let loadSeq = 0
 let activeDirectory: string | null = null
 let eventSource: EventSource | null = null
+// The folder the live EventSource is pointed at: a same-folder ensure must
+// reuse the stream, while a permanently CLOSED one must be revived.
+let eventSourceDir: string | null = null
 const directoryChangedCallbacks = new Set<() => void>()
 
 function ensureEventSource(): void {
@@ -176,9 +217,15 @@ function ensureEventSource(): void {
   if (activeDirectory === null || directoryChangedCallbacks.size === 0) {
     return
   }
+  // A live stream already pointed at the active folder is reused as-is; only
+  // a folder change, a missing stream, or a permanently CLOSED one reconnects.
+  if (eventSource && eventSourceDir === activeDirectory && eventSource.readyState !== EventSource.CLOSED) {
+    return
+  }
   if (eventSource) {
     eventSource.close()
     eventSource = null
+    eventSourceDir = null
   }
   // EventSource reconnects on its own after a dropped connection; a folder
   // change re-points the stream by closing and reopening (§4.2). The server
@@ -190,12 +237,13 @@ function ensureEventSource(): void {
     }
   })
   eventSource = source
+  eventSourceDir = activeDirectory
 }
 
 function trackActiveDirectory(directory: string): void {
-  if (directory === activeDirectory) {
-    return
-  }
+  // Always re-point and re-check: reloading the same folder must revive an
+  // EventSource that went permanently CLOSED (a closed stream never
+  // reconnects on its own), and this call is the only chance to do it.
   activeDirectory = directory
   ensureEventSource()
 }
@@ -222,6 +270,7 @@ export function installWebBridge(): WebBridgeApi {
     pickDirectory: async () => null,
 
     loadDirectory: async (directoryPath: string): Promise<DirectoryLoadResult> => {
+      const seq = ++loadSeq
       try {
         const result = await apiGetJson<DirectoryLoadResult>(
           `/api/directory?path=${encodeURIComponent(directoryPath)}`,
@@ -229,7 +278,9 @@ export function installWebBridge(): WebBridgeApi {
         // Only a successful load re-points the SSE watcher: a failed attempt
         // must not kill the stream that is still serving the previously
         // loaded folder.
-        if (result.ok) {
+        // The sequence check keeps out-of-order completions from overriding a
+        // newer folder's watcher (slow Folder A vs. Folder B).
+        if (result.ok && seq === loadSeq) {
           trackActiveDirectory(directoryPath)
         }
         return result
@@ -333,6 +384,7 @@ export function installWebBridge(): WebBridgeApi {
         if (directoryChangedCallbacks.size === 0 && eventSource) {
           eventSource.close()
           eventSource = null
+          eventSourceDir = null
         }
       }
     },
@@ -349,25 +401,29 @@ export function installWebBridge(): WebBridgeApi {
   if (canCopyImage) {
     api.copyImageToClipboard = async (filePath: string): Promise<boolean> => {
       try {
-        const response = await apiFetch(`/media/original?path=${encodeURIComponent(filePath)}`)
-        let blob = await response.blob()
-        // Browsers' ClipboardItem rejects image/jpeg and image/webp; only
-        // image/png is universally accepted, so convert anything else.
-        if (blob.type !== 'image/png') {
-          const bitmap = await createImageBitmap(blob)
-          const canvas = document.createElement('canvas')
-          canvas.width = bitmap.width
-          canvas.height = bitmap.height
-          canvas.getContext('2d')?.drawImage(bitmap, 0, 0)
-          bitmap.close()
-          const converted = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
-          if (!converted) {
-            return false
+        const { response, release } = await apiFetch(`/media/original?path=${encodeURIComponent(filePath)}`)
+        try {
+          let blob = await response.blob()
+          // Browsers' ClipboardItem rejects image/jpeg and image/webp; only
+          // image/png is universally accepted, so convert anything else.
+          if (blob.type !== 'image/png') {
+            const bitmap = await createImageBitmap(blob)
+            const canvas = document.createElement('canvas')
+            canvas.width = bitmap.width
+            canvas.height = bitmap.height
+            canvas.getContext('2d')?.drawImage(bitmap, 0, 0)
+            bitmap.close()
+            const converted = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+            if (!converted) {
+              return false
+            }
+            blob = converted
           }
-          blob = converted
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+          return true
+        } finally {
+          release()
         }
-        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
-        return true
       } catch {
         return false
       }

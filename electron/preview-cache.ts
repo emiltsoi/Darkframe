@@ -5,9 +5,11 @@ import { getContentCacheKey, readCachedFile, writeCachedFile } from './disk-cach
 import { mapWithConcurrency, normaliseCachePath } from './utils.js'
 import {
   getSharp,
+  isThumbnailInflight,
   getThumbnailCacheKey,
   hasThumbnailByIdentity,
   type SharpLoader,
+  type SharpFactory,
   THUMBNAIL_CANONICAL_HEIGHT,
   THUMBNAIL_CANONICAL_WIDTH,
   writeCachedThumbnail,
@@ -130,6 +132,18 @@ export async function hasPreviewByIdentity(filePath: string, mtime: number, size
 // decoding twice.
 const inflightGenerations = new Map<string, Promise<Buffer | null>>()
 
+// Strict identity validation: NaN and Infinity (e.g. a malformed
+// ?v=Infinity&sz=Infinity URL) must never reach a cache key.
+function hasValidIdentity(identity?: FileIdentity): identity is FileIdentity {
+  return (
+    identity !== undefined &&
+    Number.isFinite(identity.mtimeMs) &&
+    identity.mtimeMs > 0 &&
+    Number.isFinite(identity.size) &&
+    identity.size > 0
+  )
+}
+
 // Returns the preview JPEG bytes, or null when the file can't be previewed
 // (undecodable, or a format Chromium can't rasterize). Callers fall back to
 // streaming the original. Box scaling in createThumbnailFromPath preserves
@@ -139,7 +153,12 @@ export function getPreviewJpeg(
   loadSharp: SharpLoader = getSharp,
   identity?: FileIdentity,
 ): Promise<Buffer | null> {
-  const key = normaliseCachePath(filePath)
+  const normalized = normaliseCachePath(filePath)
+  // Key by the full content identity when one is supplied, so version A
+  // in-flight never serves stale bytes for version B of the same path.
+  const key = hasValidIdentity(identity)
+    ? `${normalized}|${identity.mtimeMs}|${identity.size}`
+    : normalized
   const inflight = inflightGenerations.get(key)
   if (inflight) {
     return inflight
@@ -154,22 +173,27 @@ export function getPreviewJpeg(
 async function generatePreviewJpeg(filePath: string, loadSharp: SharpLoader, identity?: FileIdentity): Promise<Buffer | null> {
   let mtimeMs: number
   let size: number
-  if (identity && identity.mtimeMs > 0 && identity.size > 0) {
-    // Valid scan identity from the URL: key the cache entry directly and
-    // skip the stat roundtrip to the original (a full RTT on network drives).
-    mtimeMs = identity.mtimeMs
-    size = identity.size
-  } else {
-    try {
-      const stats = await fs.stat(filePath)
-      mtimeMs = stats.mtimeMs
-      size = stats.size
-    } catch {
-      return null
+  let cacheKey: string
+  if (hasValidIdentity(identity)) {
+    // The URL identity is a hint: probe its cache entry first so a hit needs
+    // no filesystem access to the original at all.
+    cacheKey = getPreviewCacheKey(filePath, identity.mtimeMs, identity.size)
+    const cached = await readCachedPreview(cacheKey)
+    if (cached) {
+      return cached
     }
   }
-  const cacheKey = getPreviewCacheKey(filePath, mtimeMs, size)
-
+  // Miss (or no usable identity): stat the original — the disk cache key must
+  // always match the exact bytes about to be decoded, and a miss already opens
+  // and reads the file, so the stat adds no extra roundtrip.
+  try {
+    const stats = await fs.stat(filePath)
+    mtimeMs = stats.mtimeMs
+    size = stats.size
+  } catch {
+    return null
+  }
+  cacheKey = getPreviewCacheKey(filePath, mtimeMs, size)
   const cached = await readCachedPreview(cacheKey)
   if (cached) {
     return cached
@@ -191,7 +215,7 @@ async function generatePreviewJpeg(filePath: string, loadSharp: SharpLoader, ide
       // caller is waiting on, and the derivation skips the transcode entirely
       // when a thumbnail for this identity is already on disk. Best-effort: a
       // thumbnail failure must not sink the preview.
-      void deriveThumbnailFromPreview(filePath, jpeg, mtimeMs, size)
+      void deriveThumbnailFromPreview(filePath, jpeg, mtimeMs, size, sharp)
       return jpeg
     }
   } catch (error) {
@@ -224,14 +248,30 @@ async function generatePreviewJpeg(filePath: string, loadSharp: SharpLoader, ide
   return null
 }
 
+// Cap on concurrent background thumbnail derivations: libvips threads are
+// shared with interactive decodes and cold warming fires previews in bursts —
+// two derivations in flight keep the filmstrip warm without saturating the
+// pool. Extra derivations are dropped; the thumbnail is generated on demand.
+const MAX_THUMB_DERIVATIONS = 2
+let activeDerivations = 0
+
 // Fire-and-forget thumbnail derivation, off the preview's return path. Skips
-// the transcode when the identity-keyed thumbnail already exists on disk.
-async function deriveThumbnailFromPreview(filePath: string, jpeg: Buffer, mtimeMs: number, size: number): Promise<void> {
+// the transcode when the identity-keyed thumbnail already exists on disk or a
+// generation for this identity is already in flight. The sharp factory is the
+// one the preview decode just resolved — calling getSharp() again here would
+// bypass an injected test loader.
+async function deriveThumbnailFromPreview(filePath: string, jpeg: Buffer, mtimeMs: number, size: number, sharp: SharpFactory): Promise<void> {
+  if (activeDerivations >= MAX_THUMB_DERIVATIONS) {
+    return // Pool saturated — drop this derivation.
+  }
+  if (isThumbnailInflight(filePath, { mtimeMs, size })) {
+    return // A thumbnail generation for this identity is already running.
+  }
+  activeDerivations++
   try {
     if (await hasThumbnailByIdentity(filePath, mtimeMs, size)) {
       return // Already cached for this identity — no transcode needed.
     }
-    const sharp = await getSharp()
     const thumbBuf = await sharp(jpeg)
       .resize(THUMBNAIL_CANONICAL_WIDTH, THUMBNAIL_CANONICAL_HEIGHT, { fit: 'inside', withoutEnlargement: true })
       .keepIccProfile()
@@ -246,5 +286,7 @@ async function deriveThumbnailFromPreview(filePath: string, jpeg: Buffer, mtimeM
     }
   } catch {
     // Thumbnail derivation is opportunistic — the preview is what matters.
+  } finally {
+    activeDerivations--
   }
 }

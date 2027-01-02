@@ -570,23 +570,26 @@ export default function App() {
   }, [isWebMode, isTouch])
 
   const applyRotationToPath = useCallback((path: string, next: RotationDegrees) => {
-    setRotations((prev) => {
-      const nextMap = new Map(prev)
-      if (next === 0) {
-        nextMap.delete(path)
-      } else {
-        nextMap.set(path, next)
+    // Ref-driven computation: build the next map from the LIVE mirror ref and
+    // commit it synchronously, so two rapid handleRotate calls in the same
+    // tick each read the previous step's result and advance 180° instead of
+    // both reading a stale rotationsRef and dropping the second 90° step.
+    const nextMap = new Map(rotationsRef.current)
+    if (next === 0) {
+      nextMap.delete(path)
+    } else {
+      nextMap.set(path, next)
+    }
+    // FIFO bound: evict the oldest entry once the cap is exceeded.
+    while (nextMap.size > MAX_SESSION_ROTATIONS) {
+      const oldest = nextMap.keys().next().value
+      if (oldest === undefined) {
+        break
       }
-      // FIFO bound: evict the oldest entry once the cap is exceeded.
-      while (nextMap.size > MAX_SESSION_ROTATIONS) {
-        const oldest = nextMap.keys().next().value
-        if (oldest === undefined) {
-          break
-        }
-        nextMap.delete(oldest)
-      }
-      return nextMap
-    })
+      nextMap.delete(oldest)
+    }
+    rotationsRef.current = nextMap
+    setRotations(nextMap)
   }, [])
 
   const handleRotate = useCallback((direction: 'cw' | 'ccw', path?: string) => {
@@ -1076,11 +1079,14 @@ export default function App() {
   }, [api])
 
   const handleStartFileDrag = useCallback((filePath: string) => {
-    api?.startFileDrag?.(filePath)
+    // Stamp the drag with the file's stats when it is on screen, so the drop
+    // target can validate without re-statting.
+    const image = imagesListRef.current.find((item) => item.path === filePath)
+    api?.startFileDrag?.(filePath, image ? { mtime: image.modifiedTime, size: image.size } : undefined)
   }, [api])
 
   const handleSidebarItemDragStart = useCallback((image: ImageItem) => {
-    api?.startFileDrag?.(image.path)
+    api?.startFileDrag?.(image.path, { mtime: image.modifiedTime, size: image.size })
   }, [api])
 
   // Grid View drill-down: double-click (or Enter) on a tile opens that photo in

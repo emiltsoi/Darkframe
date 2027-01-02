@@ -106,4 +106,24 @@ describe('useImageNavigation direction tracking', () => {
     expect(result.current.directionRef.current).toBe(-1)
     expect(result.current.selectedIndex).toBe(0)
   })
+
+  it('advances two images on double goToNextImage in one act, even for a 3-argument caller starting off zero', () => {
+    const images = [makeImage('/a/1.jpg'), makeImage('/a/2.jpg'), makeImage('/a/3.jpg'), makeImage('/a/4.jpg')]
+    const { result } = renderHook(() => {
+      // Non-zero INITIAL selection with the 3-argument signature: the mirror
+      // never sees the prop, so every move must read the queued index.
+      const [selectedIndex, setSelectedIndex] = useState(1)
+      const nav = useImageNavigation(images, images, setSelectedIndex)
+      return { selectedIndex, ...nav }
+    })
+
+    // Two next-steps inside ONE act block, before effects flush: the
+    // functional updaters queue, so the second reads the first's committed
+    // index and the pair advances by two instead of collapsing into one.
+    act(() => {
+      result.current.goToNextImage()
+      result.current.goToNextImage()
+    })
+    expect(result.current.selectedIndex).toBe(3)
+  })
 })

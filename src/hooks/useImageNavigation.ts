@@ -96,35 +96,40 @@ export function useImageNavigation(
 
   const goToPreviousImage = useCallback(() => {
     directionRef.current = -1
-    const {
-      images: currentImages,
-      filteredImages: currentFilteredImages,
-      imagesIndexByPath: currentImagesIndexByPath,
-      filteredIndexByPath: currentFilteredIndexByPath,
-    } = navRef.current
-    const filteredIdx = currentFilteredIndexByPath.get(currentImages[selectedRef.current]?.path ?? '') ?? 0
-    const prevIdx = Math.max(filteredIdx - 1, 0)
-    const target = currentImagesIndexByPath.get(currentFilteredImages[prevIdx]?.path ?? '')
-    if (target !== undefined) {
-      commitSelectedIndex(target)
-    }
-  }, [commitSelectedIndex])
+    // Functional updater: rapid pre-effect calls (and 3-argument callers that
+    // never feed the selectedRef mirror) read the latest QUEUED index instead
+    // of a stale mirror, so two same-tick steps never collapse into one.
+    setSelectedIndex((current) => {
+      const {
+        images: currentImages,
+        filteredImages: currentFilteredImages,
+        imagesIndexByPath: currentImagesIndexByPath,
+        filteredIndexByPath: currentFilteredIndexByPath,
+      } = navRef.current
+      const filteredIdx = currentFilteredIndexByPath.get(currentImages[current]?.path ?? '') ?? 0
+      const prevIdx = Math.max(filteredIdx - 1, 0)
+      const target = currentImagesIndexByPath.get(currentFilteredImages[prevIdx]?.path ?? '')
+      return target !== undefined ? target : current
+    })
+  }, [setSelectedIndex])
 
   const goToNextImage = useCallback(() => {
     directionRef.current = 1
-    const {
-      images: currentImages,
-      filteredImages: currentFilteredImages,
-      imagesIndexByPath: currentImagesIndexByPath,
-      filteredIndexByPath: currentFilteredIndexByPath,
-    } = navRef.current
-    const filteredIdx = currentFilteredIndexByPath.get(currentImages[selectedRef.current]?.path ?? '') ?? 0
-    const nextIdx = Math.min(filteredIdx + 1, currentFilteredImages.length - 1)
-    const target = currentImagesIndexByPath.get(currentFilteredImages[nextIdx]?.path ?? '')
-    if (target !== undefined) {
-      commitSelectedIndex(target)
-    }
-  }, [commitSelectedIndex])
+    // Functional updater: see goToPreviousImage — the direction stays outside
+    // the updater, the index move reads the latest queued value.
+    setSelectedIndex((current) => {
+      const {
+        images: currentImages,
+        filteredImages: currentFilteredImages,
+        imagesIndexByPath: currentImagesIndexByPath,
+        filteredIndexByPath: currentFilteredIndexByPath,
+      } = navRef.current
+      const filteredIdx = currentFilteredIndexByPath.get(currentImages[current]?.path ?? '') ?? 0
+      const nextIdx = Math.min(filteredIdx + 1, currentFilteredImages.length - 1)
+      const target = currentImagesIndexByPath.get(currentFilteredImages[nextIdx]?.path ?? '')
+      return target !== undefined ? target : current
+    })
+  }, [setSelectedIndex])
 
   return {
     selectFilteredIndex,

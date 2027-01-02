@@ -527,7 +527,7 @@ function CompareView({
     if (pinchRafRef.current === null) {
       pinchRafRef.current = requestAnimationFrame(() => {
         pinchRafRef.current = null
-        commitPendingPinch()
+        commitPendingPinchRef.current()
       })
     }
   }
@@ -548,11 +548,32 @@ function CompareView({
     applyZoomAtScale(pending.side, pending.nextScale, pending.midX, pending.midY)
   }
 
+  // Latest-value mirror so the coalesced rAF always runs the current commit
+  // closure, mirroring commitWheelZoomRef.
+  const commitPendingPinchRef = useRef(commitPendingPinch)
+  useEffect(() => {
+    commitPendingPinchRef.current = commitPendingPinch
+  })
+
   const commitLivePans = () => {
-    applyTransforms((current) => ({
-      left: { ...current.left, pan: { x: leftLivePanRef.current.x, y: leftLivePanRef.current.y } },
-      right: { ...current.right, pan: { x: rightLivePanRef.current.x, y: rightLivePanRef.current.y } },
-    }))
+    applyTransforms((current) => {
+      const leftPan = leftLivePanRef.current
+      const rightPan = rightLivePanRef.current
+      // Preserve the untouched pane's object reference so memo(ComparePane)
+      // skips re-rendering it in Independent mode.
+      const left =
+        current.left.pan.x === leftPan.x && current.left.pan.y === leftPan.y
+          ? current.left
+          : { ...current.left, pan: { x: leftPan.x, y: leftPan.y } }
+      const right =
+        current.right.pan.x === rightPan.x && current.right.pan.y === rightPan.y
+          ? current.right
+          : { ...current.right, pan: { x: rightPan.x, y: rightPan.y } }
+      if (left === current.left && right === current.right) {
+        return current
+      }
+      return { left, right }
+    })
   }
 
   // ---- Pointer drag -------------------------------------------------------
@@ -731,6 +752,10 @@ function CompareView({
     if (pointers.size < 2) {
       pinchRef.current = null
     }
+    // A cancelled gesture never commits: drop the queued pinch sample before
+    // the release bookkeeping runs, or handlePanePointerUp would commit it.
+    cancelPendingPinchRaf()
+    pendingPinchRef.current = null
     handlePanePointerUp(side, event)
   }
 
@@ -767,6 +792,9 @@ function CompareView({
 
   // ---- Double-click: fit ↔ 100% anchored at the clicked point --------------
   const applyPaneZoomToggle = (side: CompareSide, clientX: number, clientY: number) => {
+    // An imperative zoom must not be overwritten by a queued pinch sample.
+    cancelPendingPinchRaf()
+    pendingPinchRef.current = null
     const transform = transformsRef.current[side]
     const targets: CompareSide[] = isSyncedRef.current ? ['left', 'right'] : [side]
 
@@ -1086,6 +1114,9 @@ function CompareView({
     if (path === null) {
       return
     }
+    // An image change must not be overwritten by a queued pinch sample.
+    cancelPendingPinchRaf()
+    pendingPinchRef.current = null
     applyTransforms((current) => {
       const transform = current.left
       if (isSyncedRef.current) {
@@ -1105,6 +1136,9 @@ function CompareView({
     if (path === null) {
       return
     }
+    // An image change must not be overwritten by a queued pinch sample.
+    cancelPendingPinchRaf()
+    pendingPinchRef.current = null
     applyTransforms((current) => {
       const transform = current.right
       if (isSyncedRef.current) {
@@ -1117,6 +1151,9 @@ function CompareView({
 
   // ---- Imperative zoom + handle -------------------------------------------
   const applyZoom = (mode: 'fit' | 'actual' | 'in' | 'out') => {
+    // An imperative zoom must not be overwritten by a queued pinch sample.
+    cancelPendingPinchRaf()
+    pendingPinchRef.current = null
     const targets: CompareSide[] = isSyncedRef.current ? ['left', 'right'] : [activeSideRef.current]
     applyTransforms((current) => {
       const next = { ...current }

@@ -15,7 +15,7 @@ import { installApplicationMenu } from './menu.js'
 import { createAppUpdater, getUpdateCapability } from './updater.js'
 import { createScheduler } from './scheduler.js'
 import { createDirectoryWatcher } from './watcher.js'
-import { createPbimgHandler, createPbthumbHandler, createPbprevHandler, type ProtocolDeps } from './protocols.js'
+import { createPbimgHandler, createPbthumbHandler, createPbprevHandler } from './protocols.js'
 import { renameTagEntryInIndex } from './tags-write.js'
 import { createTagStore, normalizeTagList } from './tags-store.js'
 import { renameImageFile, trashImageFile } from './file-ops.js'
@@ -118,10 +118,6 @@ protocol.registerSchemesAsPrivileged([
 // All heavy decode work funnels through one priority-aware scheduler so the
 // image the user is looking at never waits behind background thumbnail churn.
 const scheduleDecode = createScheduler()
-// ProtocolDeps and WarmerDeps type the tier as a plain number (they are
-// shared with the headless server build); the scheduler's narrower
-// SchedulerTier parameter crosses that boundary through this one bridge.
-const scheduleDecodeForDeps = scheduleDecode as ProtocolDeps['scheduleDecode']
 
 // Window-level guards and process-level safety nets. The renderer is a local
 // image viewer: nothing it contains may open a new window or navigate the
@@ -493,12 +489,24 @@ if (!gotTheLock) {
       if (typeof filePath !== 'string' || typeof nextName !== 'string') {
         return { ok: false as const, message: 'Invalid rename request.' }
       }
+      if (!isImageFile(filePath)) {
+        return { ok: false as const, message: 'Only supported image files can be renamed.' }
+      }
       // The rename itself fires fs.watch; suppress the self-triggered reload —
-      // the renderer reloads the folder itself right after a successful rename
-      // (mirrors the tag-write suppression below).
-      directoryWatcher.suppressFor(800)
+      // but only for the folder actually being watched. The renderer reloads
+      // the folder itself right after a successful rename (mirrors the
+      // tag-write suppression below).
+      const suppressReload = directoryWatcher.watchedPath() === path.dirname(filePath)
+      if (suppressReload) {
+        directoryWatcher.suppressFor(800)
+      }
       const result = await renameImageFile(filePath, nextName)
       if (result.ok) {
+        // Re-arm the window: a slow OS rename can outlast the initial 800ms
+        // and the watcher would otherwise fire a duplicate reload after it.
+        if (suppressReload) {
+          directoryWatcher.suppressFor(800)
+        }
         // Best-effort tag migration: the _tags.json entry for the old name
         // moves to the new one. Queued behind any in-flight tag writes for the
         // folder; a sync failure warns but never fails the rename itself.
@@ -518,29 +526,66 @@ if (!gotTheLock) {
       return result
     })
 
-    ipcMain.handle('file:trash', (_event, filePath: unknown) => {
+    ipcMain.handle('file:trash', async (_event, filePath: unknown) => {
       if (typeof filePath !== 'string') {
         return { ok: false as const, message: 'Invalid file path.' }
       }
+      if (!isImageFile(filePath)) {
+        return { ok: false as const, message: 'Only supported image files can be moved to the trash.' }
+      }
       // The trash move fires fs.watch; suppress the self-triggered reload —
-      // the renderer reloads the folder itself right after trashing.
-      directoryWatcher.suppressFor(800)
-      return trashImageFile(filePath, (p) => shell.trashItem(p))
+      // but only for the folder actually being watched. The renderer reloads
+      // the folder itself right after trashing.
+      const suppressReload = directoryWatcher.watchedPath() === path.dirname(filePath)
+      if (suppressReload) {
+        directoryWatcher.suppressFor(800)
+      }
+      const result = await trashImageFile(filePath, (p) => shell.trashItem(p))
+      if (result.ok && suppressReload) {
+        // Re-arm the window: a slow OS Trash move can outlast the initial
+        // 800ms and the watcher would otherwise fire a duplicate reload.
+        directoryWatcher.suppressFor(800)
+      }
+      return result
     })
 
+    // Pre-allocated 1x1 transparent PNG fallback for native drag-out: macOS
+    // rejects nativeImage.createEmpty() on startDrag.
+    const DRAG_FALLBACK_ICON = nativeImage.createFromDataURL(
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    )
+
     // startDrag must run synchronously from the renderer's dragstart handler.
-    ipcMain.on('file:start-drag', (event, filePath: unknown) => {
+    ipcMain.on('file:start-drag', (event, filePath: unknown, identity?: { mtime?: number; size?: number }) => {
       if (typeof filePath !== 'string' || !isImageFile(filePath)) {
         return
       }
       // Never decode the full-resolution original synchronously here: the
       // cached thumbnail (~15 KB) is the icon source, and an uncached file
-      // gets an empty icon instead of a multi-megabyte sync decode that would
-      // stall the dragstart.
-      let icon = nativeImage.createEmpty()
+      // gets the fallback icon instead of a multi-megabyte sync decode that
+      // would stall the dragstart. macOS requires a non-empty icon, so the
+      // fallback is a 1x1 transparent PNG rather than an empty image.
+      let icon = DRAG_FALLBACK_ICON
       try {
-        const stats = statSync(filePath)
-        const cacheKey = getThumbnailCacheKey(filePath, stats.mtimeMs, stats.size)
+        let cacheKey: string
+        const mtime = identity?.mtime
+        const size = identity?.size
+        if (
+          typeof mtime === 'number' &&
+          Number.isFinite(mtime) &&
+          mtime > 0 &&
+          typeof size === 'number' &&
+          Number.isFinite(size) &&
+          size > 0
+        ) {
+          // The renderer already carries the scan identity: compute the
+          // thumbnail cache path directly — no statSync on the original
+          // during dragstart.
+          cacheKey = getThumbnailCacheKey(filePath, mtime, size)
+        } else {
+          const stats = statSync(filePath)
+          cacheKey = getThumbnailCacheKey(filePath, stats.mtimeMs, stats.size)
+        }
         const thumbPath = path.join(getThumbnailCacheDir(), `${cacheKey}.jpg`)
         if (existsSync(thumbPath)) {
           const thumb = nativeImage.createFromPath(thumbPath)
@@ -549,7 +594,7 @@ if (!gotTheLock) {
           }
         }
       } catch {
-        icon = nativeImage.createEmpty()
+        icon = DRAG_FALLBACK_ICON
       }
       try {
         event.sender.startDrag({ file: filePath, icon })
@@ -569,7 +614,7 @@ if (!gotTheLock) {
       installApplicationMenu(() => mainWindow, validFolders, menuUpdateHooks)
     })
 
-    const previewWarmer = createPreviewWarmer({ hasPreviewByIdentity, scheduleDecode: scheduleDecodeForDeps, getPreviewJpeg })
+    const previewWarmer = createPreviewWarmer({ hasPreviewByIdentity, scheduleDecode, getPreviewJpeg })
     ipcMain.handle('previews:warm', (_event, items: unknown) => {
       if (!Array.isArray(items)) {
         return
@@ -616,7 +661,7 @@ if (!gotTheLock) {
     const protocolDeps = {
       isImageFile,
       fetchOriginalFile: (filePath: string) => net.fetch(pathToFileURL(filePath).href),
-      scheduleDecode: scheduleDecodeForDeps,
+      scheduleDecode,
       // Thread the URL's scan identity into miss generation so the generators
       // skip their stat roundtrip; loadSharp stays at its default here.
       getThumbnailJpeg: (filePath: string, identity?: FileIdentity) => getThumbnailJpeg(filePath, getSharp, identity),
